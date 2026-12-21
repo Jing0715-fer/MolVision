@@ -1,30 +1,11 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono, Newsreader } from "next/font/google";
 import { cookies, headers } from "next/headers";
 import "./globals.css";
 import { Toaster } from "@/components/ui/sonner";
 import { ThemeProvider } from "@/components/theme-provider";
 import { I18nProvider } from "@/i18n";
 import { LOCALE_COOKIE, type Locale } from "@/i18n/locales";
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
-
-/* r124 欢迎页「学术期刊扉页」重设计：Newsreader 衬线（正文+斜体）——
-   期刊排印的显示字族；中文回退宋体系（Songti SC / Noto Serif SC / SimSun） */
-const newsreader = Newsreader({
-  variable: "--font-newsreader",
-  subsets: ["latin"],
-  style: ["normal", "italic"],
-  display: "swap",
-});
+// V4-C：字体变量已迁移至 globals.css 本地系统/学术字族栈，构建期零外部 Google Fonts 请求，消除网络抖动失败
 
 /** 服务端语言检测：cookie（用户显式选择）> Accept-Language（首次访问自动适配） */
 async function detectLocale(): Promise<Locale> {
@@ -82,7 +63,7 @@ export default async function RootLayout({
   return (
     <html lang={locale === "en" ? "en" : "zh-CN"} suppressHydrationWarning>
       <body
-        className={`${geistSans.variable} ${geistMono.variable} ${newsreader.variable} antialiased bg-background text-foreground`}
+        className="antialiased bg-background text-foreground font-sans"
       >
         <I18nProvider initialLocale={locale}>
           <ThemeProvider

@@ -124,7 +124,11 @@ export async function POST(req: Request) {
   // ---------- 请求体校验 ----------
   let body: { target?: unknown; render?: unknown; commands?: unknown }
   try {
-    body = JSON.parse(bodyText) as { target?: unknown; render?: unknown; commands?: unknown }
+    const parsed = JSON.parse(bodyText)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return errText('请求体必须是 JSON 对象', 'Request body must be a JSON object', 400)
+    }
+    body = parsed as { target?: unknown; render?: unknown; commands?: unknown }
   } catch {
     return errText('请求体不是合法 JSON', 'Request body is not valid JSON', 400)
   }

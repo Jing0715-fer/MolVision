@@ -115,8 +115,10 @@ export function saveSession(): boolean {
     }
     return false
   }
-  // 序列化结构（预算内）
+  // 序列化结构（预算内），并建立原结构 id → 入档下标映射（防大结构被跳过后 activeIndex / namedSelections 索引错位）
   const structs: SessionStructure[] = []
+  const savedIds: string[] = []
+  const idToSavedIndex = new Map<string, number>()
   let budget = TEXT_BUDGET
   let skipped = 0
   for (const st of s.structures) {
@@ -126,6 +128,8 @@ export function saveSession(): boolean {
       continue
     }
     budget -= text.length
+    idToSavedIndex.set(st.id, structs.length)
+    savedIds.push(st.id)
     structs.push({
       name: st.name,
       format: st.format,
@@ -157,7 +161,7 @@ export function saveSession(): boolean {
         fov: +eng.camera.fov.toFixed(2),
       }
     : null
-  const activeIndex = s.structures.findIndex(x => x.id === s.activeId)
+  const activeIndex = s.activeId !== null ? (idToSavedIndex.get(s.activeId) ?? 0) : -1
   // 密度图设置（仅 SF 来源；栅格重载后自动重算）
   const mapInfo = useMapStore.getState().info
   const map = (mapInfo && mapInfo.source === 'sf' && mapInfo.pdbId && mapInfo.kind)
@@ -181,27 +185,33 @@ export function saveSession(): boolean {
   if (!sc.hydrated) sc.hydrate()
   const views = useViewsStore.getState().bookmarks
   const scenes = useSceneStore.getState().scenes
-  const data: SessionData = {
-    version: 1,
-    savedAt: Date.now(),
-    activeIndex,
-    structures: structs,
-    ...(views.length ? { views } : {}),
-    ...(scenes.length ? { scenes } : {}),
-    // 氢键网络为按需分析叠加层：不随会话自动恢复（否则每次加载结构都会冒出
-    // 青绿虚线网络且用户难以察觉来源——曾连续两轮用户反馈；按 B 可随时重开）。
-    // 参数（距离/含水/仅选择集）仍持久化，只剥离总开关。
-    settings: { ...s.settings, showHBonds: false },
-    camera: cam,
-    map,
-    namedSelections: s.namedSelections.map(ns => ({
-      name: ns.name,
-      structureIndex: s.structures.findIndex(x => x.id === ns.structureId),
-      expr: ns.expr,
-      indices: ns.indices,
-      count: ns.count,
-    })).filter(ns => ns.structureIndex >= 0),
+  const buildData = (keptStructs: SessionStructure[], keptIds: string[]): SessionData => {
+    const idxMap = new Map<string, number>()
+    keptIds.forEach((id, i) => idxMap.set(id, i))
+    return {
+      version: 1,
+      savedAt: Date.now(),
+      activeIndex: s.activeId !== null ? (idxMap.get(s.activeId) ?? 0) : -1,
+      structures: keptStructs,
+      ...(views.length ? { views } : {}),
+      ...(scenes.length ? { scenes } : {}),
+      // 氢键网络为按需分析叠加层：不随会话自动恢复（否则每次加载结构都会冒出
+      // 青绿虚线网络且用户难以察觉来源——曾连续两轮用户反馈；按 B 可随时重开）。
+      // 参数（距离/含水/仅选择集）仍持久化，只剥离总开关。
+      settings: { ...s.settings, showHBonds: false },
+      camera: cam,
+      map,
+      namedSelections: s.namedSelections.map(ns => ({
+        name: ns.name,
+        structureIndex: idxMap.get(ns.structureId) ?? -1,
+        expr: ns.expr,
+        indices: ns.indices,
+        count: ns.count,
+      })).filter(ns => ns.structureIndex >= 0),
+    }
   }
+  const data = buildData(structs, savedIds)
+  void activeIndex
   try {
     localStorage.setItem(KEY, JSON.stringify(data))
     if (skipped > 0) {
@@ -209,11 +219,27 @@ export function saveSession(): boolean {
     }
     return true
   } catch {
-    // 超出 localStorage 容量：去掉大文本重试一次
-    try {
-      const lite: SessionData = { ...data, structures: structs.map(x => ({ ...x, text: '' })) }
-      localStorage.setItem(KEY, JSON.stringify(lite))
-    } catch { /* ignore */ }
+    // 超出 localStorage 容量：先剥离体积较大的场景/书签缩略图，再按体积逐个舍弃最大结构；
+    // 绝不写入 text:'' 的不可恢复死档覆盖旧有效存档
+    const shrinkStructs = [...structs]
+    const shrinkIds = [...savedIds]
+    while (shrinkStructs.length > 0) {
+      try {
+        const candidate = buildData(shrinkStructs, shrinkIds)
+        delete candidate.scenes
+        localStorage.setItem(KEY, JSON.stringify(candidate))
+        return true
+      } catch {
+        // 丢弃当前源文本最大的结构再试
+        let maxI = 0
+        for (let i = 1; i < shrinkStructs.length; i++) {
+          if (shrinkStructs[i].text.length > shrinkStructs[maxI].text.length) maxI = i
+        }
+        shrinkStructs.splice(maxI, 1)
+        shrinkIds.splice(maxI, 1)
+      }
+    }
+    console.warn('[MolVision] 会话超出 localStorage 容量，保留原有存档未覆盖')
     return false
   }
 }
@@ -227,6 +253,86 @@ export function hasSession(): boolean {
 }
 
 /** 恢复会话（localStorage 存档）；返回恢复的结构数量 */
+/** 捕获当前 3D 场景的内存快照（不写 localStorage，用于 Agent 单轮操作前自动 Checkpoint / 一键撤销）。
+ *  空场景也返回快照（structures: []）——首轮从欢迎页加载结构的场景需要「撤销回空白」；
+ *  但结构存在却缺少源文本时返回 null（无法忠实还原，撤销会丢结构，宁可不给撤销入口）。 */
+export function captureSessionData(): SessionData | null {
+  const s = useMolStore.getState()
+  const structs: SessionStructure[] = []
+  const idxMap = new Map<string, number>()
+  for (const st of s.structures) {
+    const text = textRegistry.get(st.id) ?? ''
+    if (!text) continue
+    idxMap.set(st.id, structs.length)
+    structs.push({
+      name: st.name,
+      format: st.format,
+      text,
+      reps: st.reps.map(r => ({ ...r })),
+      colorOverrides: { ...st.colorOverrides },
+      colorBackup: st.colorBackup
+        ? Object.fromEntries(Object.entries(st.colorBackup).map(([k, v]) => [k, { ...v }]))
+        : undefined,
+      visible: st.visible,
+      transform: st.transform
+        ? {
+          quat: [...st.transform.quat] as [number, number, number, number],
+          translation: [...st.transform.translation] as [number, number, number],
+        }
+        : undefined,
+      symmetry: st.symmetry ? { ...st.symmetry } : undefined,
+      hiddenChains: st.hiddenChains?.length ? [...st.hiddenChains] : undefined,
+    })
+  }
+  // 有结构却一个都没抓到源文本 → 无法忠实还原 → 放弃快照（撤销会丢结构）
+  if (s.structures.length && !structs.length) return null
+  const eng = engineRef.current
+  const cam = eng
+    ? {
+      pos: eng.camera.position.toArray() as [number, number, number],
+      target: eng.controls.target.toArray() as [number, number, number],
+      up: eng.camera.up.toArray().map(v => +v.toFixed(4)) as [number, number, number],
+      fov: +eng.camera.fov.toFixed(2),
+    }
+    : null
+  const mapInfo = useMapStore.getState().info
+  const map = (mapInfo && mapInfo.source === 'sf' && mapInfo.pdbId && mapInfo.kind)
+    ? {
+      pdbId: mapInfo.pdbId,
+      kind: mapInfo.kind,
+      iso: mapInfo.iso,
+      isoNeg: mapInfo.isoNeg,
+      mode: mapInfo.mode,
+      color: mapInfo.color,
+      negColor: mapInfo.negColor,
+      opacity: mapInfo.opacity,
+      visible: mapInfo.visible,
+    }
+    : undefined
+  const views = useViewsStore.getState().bookmarks
+  const scenes = useSceneStore.getState().scenes
+  return {
+    version: 1,
+    savedAt: Date.now(),
+    activeIndex: s.activeId !== null ? (idxMap.get(s.activeId) ?? 0) : -1,
+    structures: structs,
+    ...(views.length ? { views: views.map(v => ({ ...v })) } : {}),
+    ...(scenes.length ? { scenes: scenes.map(sc => ({ ...sc })) } : {}),
+    settings: { ...s.settings },
+    camera: cam,
+    map,
+    namedSelections: s.namedSelections
+      .map(ns => ({
+        name: ns.name,
+        structureIndex: idxMap.get(ns.structureId) ?? -1,
+        expr: ns.expr,
+        indices: ns.indices ? [...ns.indices] : null,
+        count: ns.count,
+      }))
+      .filter(ns => ns.structureIndex >= 0),
+  }
+}
+
 export function restoreSession(): number {
   let data: SessionData | null = null
   try {
@@ -274,7 +380,9 @@ export function restoreSessionData(data: SessionData): number {
       restored++
     } catch { /* 单结构失败不阻断 */ }
   })
-  if (restored === 0) return 0
+  // 空快照（Agent 撤销到空白场景）：没有结构可重建，但设置/相机仍要回滚
+  const emptySnapshot = data.structures.length === 0
+  if (restored === 0 && !emptySnapshot) return 0
   // 恢复设置（对旧存档中泄漏的 showHBonds=true 强制关闭——分析叠加层不随会话恢复；
   // 同时把中毒存档的全局氢键语义归位为「仅选择集」，避免重开后又是一屏虚线）
   const archivedHBondsOn = !!data.settings?.showHBonds
@@ -331,7 +439,9 @@ export function restoreSessionData(data: SessionData): number {
       color: m.color, negColor: m.negColor, opacity: m.opacity, visible: m.visible,
     }, host?.id)
   }
-  useMolStore.getState().appendLog('out', tt({ zh: `已恢复上次会话：${restored} 个结构`, en: `Last session restored: ${restored} ${restored === 1 ? 'structure' : 'structures'}` }))
+  if (restored > 0) {
+    useMolStore.getState().appendLog('out', tt({ zh: `已恢复上次会话：${restored} 个结构`, en: `Last session restored: ${restored} ${restored === 1 ? 'structure' : 'structures'}` }))
+  }
   // 视角书签 + 场景快照随会话恢复（r73：替换语义——存档是保存时刻的权威快照；
   // 旧存档无此二字段时不劦本地键，向后兼容）
   if (Array.isArray(data.views) || Array.isArray(data.scenes)) {
@@ -357,6 +467,20 @@ export function restoreSessionData(data: SessionData): number {
 
 export function clearSession() {
   try { localStorage.removeItem(KEY) } catch { /* ignore */ }
+}
+
+/**
+ * 场景替换式恢复（Agent「撤销本轮修改」专用）。
+ *  restoreSessionData 本身是「按快照新建结构」的追加语义（其调用方负责先清空场景，
+ *  见 share-link / importSessionFile 路径）——直接拿来撤销会把当前结构变成重复副本。
+ *  这里先清空全部结构再恢复，得到与快照一致的替换结果；空快照则回到空白场景
+ *  （结构清空 + 设置/相机回滚）。返回恢复的结构数量。
+ */
+export function restoreSceneSnapshot(data: SessionData): number {
+  if (!data || data.version !== 1 || !Array.isArray(data.structures)) return 0
+  const store = useMolStore.getState()
+  for (const st of [...store.structures]) store.removeStructure(st.id)
+  return restoreSessionData(data)
 }
 
 /**

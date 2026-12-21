@@ -10,6 +10,7 @@ import { SlotLane } from './heavy-queue'
 import { parseCcp4 } from './ccp4'
 import { orthoMatrix, type CrystalCell } from './symmetry'
 import type { StructureData } from './parser'
+import { apiFetch } from '@/lib/api/client-fetch'
 
 /** 结构包围盒（Å，含边距）对应的分数范围与体素索引窗口（允许跨胞界——密度周期回绕采样） */
 function cropBounds(
@@ -238,7 +239,7 @@ export async function fetchAndComputeMap(
   }
   const data = phase.data
   try {
-    const res = await fetch(`/api/sf/${pdbId}`)
+    const res = await apiFetch(`/api/sf/${pdbId}`)
     if (!res.ok) {
       const body = (await res.json().catch(() => ({}))) as { error?: string }
       throw new Error(body.error || tt({ zh: `获取失败 (${res.status})`, en: `Fetch failed (${res.status})` }))

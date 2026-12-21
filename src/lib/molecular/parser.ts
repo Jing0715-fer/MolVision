@@ -134,8 +134,10 @@ export class SpatialGrid {
     }
   }
 
-  private ix(v: number) { return Math.floor(v / this.cell) + 2048 }
-  private key(ix: number, iy: number, iz: number) { return (ix << 20) | (iy << 10) | iz }
+  // 53-bit 安全整数无碰撞三维网格键（每轴 17 位：偏移 65536，覆盖 ±393,216 Å；
+  // 修复旧版 2048 偏移 + 10 位移位导致的 32 位高位重叠碰撞）
+  private ix(v: number) { return Math.max(0, Math.min(131071, Math.floor(v / this.cell) + 65536)) }
+  private key(ix: number, iy: number, iz: number) { return ix * 17179869184 + iy * 131072 + iz }
 
   /** 返回半径 r 内的原子索引（不保证排序） */
   query(x: number, y: number, z: number, r: number): number[] {

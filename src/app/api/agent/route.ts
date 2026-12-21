@@ -166,13 +166,22 @@ async function completeWithProvider(
       },
       () => { /* 迟到失败：race 已抛过超时，吞掉防 unhandled rejection */ },
     )
-    const raw = await Promise.race([
-      createP,
-      new Promise<never>((_, rej) => setTimeout(() => {
-        createTimedOut = true
-        rej(zaiTimeoutErr())
-      }, ZAI_IDLE_TIMEOUT_MS)),
-    ])
+    let createTimer: ReturnType<typeof setTimeout> | null = null
+    const raw = await (async () => {
+      try {
+        return await Promise.race([
+          createP,
+          new Promise<never>((_, rej) => {
+            createTimer = setTimeout(() => {
+              createTimedOut = true
+              rej(zaiTimeoutErr())
+            }, ZAI_IDLE_TIMEOUT_MS)
+          }),
+        ])
+      } finally {
+        if (createTimer !== null) clearTimeout(createTimer)
+      }
+    })()
     if (raw instanceof ReadableStream || (raw && typeof raw.getReader === 'function')) {
       const reader = (raw as ReadableStream<Uint8Array>).getReader()
       // SDK 不接受 fetch signal——取消传播只能自管：abort 即刻 cancel 上游 reader
@@ -183,6 +192,18 @@ async function completeWithProvider(
         const decoder = new TextDecoder()
         let buf = ''
         let full = ''
+        const drainEvent = (ev: string) => {
+          for (const line of ev.split(/\r?\n/)) {
+            if (!line.startsWith('data:')) continue
+            const payload = line.slice(5).trim()
+            if (!payload || payload === '[DONE]') continue
+            try {
+              const j = JSON.parse(payload) as { choices?: { delta?: { content?: string }; message?: { content?: string } }[] }
+              const piece = j.choices?.[0]?.delta?.content ?? j.choices?.[0]?.message?.content ?? ''
+              if (piece) { full += piece; opts.onDelta?.(piece) }
+            } catch { /* 忽略不可解析的分片 */ }
+          }
+        }
         // r99-f3：idle 超时读——每次 read() 单独计时（读到数据即重置；与
         // chatCompletionStream 直连分档 120s 对齐）；超时 cancel reader 并抛错，
         // 走既有错误文案路径（流式 t:'err' / 非流式 502）
@@ -199,22 +220,14 @@ async function completeWithProvider(
           const { done, value } = await readWithIdleTimeout()
           if (done) break
           buf += decoder.decode(value, { stream: true })
-          // SSE 行协议：空行分隔事件，data: 前缀承载 JSON（与 OpenAI 兼容端点同构）
-          const events = buf.split('\n\n')
+          // SSE 行协议：空行分隔事件（兼容 LF 与 CRLF），data: 前缀承载 JSON
+          const events = buf.split(/\r?\n\r?\n/)
           buf = events.pop() ?? ''
-          for (const ev of events) {
-            for (const line of ev.split('\n')) {
-              if (!line.startsWith('data:')) continue
-              const payload = line.slice(5).trim()
-              if (!payload || payload === '[DONE]') continue
-              try {
-                const j = JSON.parse(payload) as { choices?: { delta?: { content?: string }; message?: { content?: string } }[] }
-                const piece = j.choices?.[0]?.delta?.content ?? j.choices?.[0]?.message?.content ?? ''
-                if (piece) { full += piece; opts.onDelta?.(piece) }
-              } catch { /* 忽略不可解析的分片 */ }
-            }
-          }
+          for (const ev of events) drainEvent(ev)
         }
+        // 终局 flush：刷新多字节尾段并消费最后一个无尾空行的事件
+        buf += decoder.decode()
+        if (buf.trim()) drainEvent(buf)
         return full
       } catch (e) {
         // idle 超时/读异常：cancel 上游 reader 尽快释放连接（挂起的 read() 随之结算），再抛

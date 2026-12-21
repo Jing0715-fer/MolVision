@@ -7,6 +7,7 @@ import { textRegistry } from './text-registry'
 import { saveSession, importSessionFile, beginFreshSessionIfSkipped } from './session'
 import { loadMapBuffer } from './map-load'
 import { whenEngineReady } from './engine-ready'
+import { apiFetch } from '@/lib/api/client-fetch'
 
 export const EXAMPLE_STRUCTURES: { id: string; title: DualText; desc: DualText }[] = [
   { id: '1CRN', title: { zh: 'Crambin', en: 'Crambin' }, desc: { zh: '小蛋白 · 327 原子 · 高分辨率', en: 'Small protein · 327 atoms · high resolution' } },
@@ -48,15 +49,23 @@ function countAtomRecords(text: string): number {
 }
 
 export async function fetchPdbId(idRaw: string): Promise<void> {
-  const id = idRaw.trim().toUpperCase()
+  const raw = idRaw.trim().toUpperCase()
+  const isAf = /^AF[-:][A-Z0-9]{6,10}$/.test(raw)
+  const isPdb = /^[0-9][A-Z0-9]{3}$/.test(raw)
+  const id = isAf ? raw.replace(':', '-') : raw
   const store = useMolStore.getState()
-  if (!/^[0-9][A-Z0-9]{3}$/.test(id)) {
-    toast.error(tt({ zh: `无效的 PDB 编号: "${id}"（应为 4 位字符，如 4HHB）`, en: `Invalid PDB ID: "${id}" (expected 4 characters, e.g. 4HHB)` }))
+  if (!isPdb && !isAf) {
+    toast.error(tt({ zh: `无效的结构编号: "${raw}"（支持 4 位 PDB ID 如 4HHB，或 AlphaFold ID 如 AF-P69905）`, en: `Invalid structure ID: "${raw}" (expected 4-char PDB ID like 4HHB, or AlphaFold ID like AF-P69905)` }))
     return
   }
-  useMolStore.setState({ loading: true, loadingMsg: tt({ zh: `正在从 RCSB 获取 ${id}…`, en: `Fetching ${id} from RCSB…` }) })
+  useMolStore.setState({
+    loading: true,
+    loadingMsg: isAf
+      ? tt({ zh: `正在从 AlphaFold DB 获取 ${id}…`, en: `Fetching ${id} from AlphaFold DB…` })
+      : tt({ zh: `正在从 RCSB 获取 ${id}…`, en: `Fetching ${id} from RCSB…` }),
+  })
   try {
-    const res = await fetch(`/api/pdb/${id}`)
+    const res = await apiFetch(`/api/pdb/${id}`)
     if (!res.ok) {
       // 优先透传服务端错误文案（如 413 体积护栏的具体提示，随界面语言）
       const err = await res.json().catch(() => null) as { error?: string } | null

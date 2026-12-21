@@ -43,12 +43,26 @@ function titleFrom(text: string): string {
   return t.length > 18 ? `${t.slice(0, 18)}…` : t
 }
 
-/** 页面刷新时被中断的命令 → error 态（带重试按钮）；streaming/image 剥离（体积与态规范） */
+/** SVG 持久化上限：2D 互作图 ~15KB；V3 四面板复合图内嵌视口快照可达 ~150-250KB */
+const PLOT_SVG_MAX_CHARS = 300_000
+/** 配额不足时的回退上限：仅保留轻量 2D SVG */
+const PLOT_SVG_FALLBACK_CHARS = 48_000
+
+/** 仅保留 SVG 类图像以跨刷新持久展示；大体积位图截图剥离以防撑爆 localStorage */
+function keepPersistableImage(image?: string, maxChars: number = PLOT_SVG_MAX_CHARS): string | undefined {
+  return typeof image === 'string' && image.startsWith('data:image/svg+xml') && image.length <= maxChars
+    ? image
+    : undefined
+}
+
+/** 页面刷新时被中断的命令 → error 态（带重试按钮）；streaming/位图 image 剥离（体积与态规范） */
 function normalizeMsgs(list: AgentChatMessage[]): AgentChatMessage[] {
   return list.map(m => ({
     ...m,
     streaming: undefined,
-    image: undefined,
+    image: keepPersistableImage(m.image),
+    plotSvg: keepPersistableImage(m.plotSvg),
+    thinking: undefined,
     commands: m.commands?.map(c =>
       c.status === 'running' || c.status === 'pending'
         ? { ...c, status: 'error' as const, output: tt({ zh: '页面刷新时被中断，可重新执行', en: 'Interrupted by page refresh — you can re-run it' }) }
@@ -116,11 +130,25 @@ function loadSessions(): AgentSession[] {
  *  image/streaming 剥离；超限裁最旧会话）；迁移成功后清旧键 */
 function persistSessions(sessions: AgentSession[]) {
   if (sessions.some(s => s.messages.some(m => m.streaming))) return
+  const build = (svgMax?: number) => JSON.stringify(sessions.slice(0, SESSIONS_MAX).map(s => ({
+    ...s,
+    messages: s.messages.slice(-SESSION_MSGS_MAX).map(({ image, plotSvg, streaming: _st, thinking: _th, ...rest }) => {
+      const kept = keepPersistableImage(image)
+      const keptPlot = svgMax === undefined ? keepPersistableImage(plotSvg) : keepPersistableImage(plotSvg, svgMax)
+      return {
+        ...rest,
+        ...(kept ? { image: kept } : {}),
+        ...(keptPlot ? { plotSvg: keptPlot } : {}),
+      }
+    }),
+  })))
   try {
-    localStorage.setItem(SESSIONS_KEY, JSON.stringify(sessions.slice(0, SESSIONS_MAX).map(s => ({
-      ...s,
-      messages: s.messages.slice(-SESSION_MSGS_MAX).map(({ image: _img, streaming: _st, ...rest }) => rest),
-    }))))
+    try {
+      localStorage.setItem(SESSIONS_KEY, build())
+    } catch {
+      // 配额不足：回退为仅保留轻量 2D SVG（≤48KB），保证会话文本仍能落盘
+      localStorage.setItem(SESSIONS_KEY, build(PLOT_SVG_FALLBACK_CHARS))
+    }
     if (localStorage.getItem(AGENT_CHAT_KEY) !== null) localStorage.removeItem(AGENT_CHAT_KEY)
   } catch { /* 配额满等异常静默 */ }
 }

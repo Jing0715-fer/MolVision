@@ -10,6 +10,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, sta
 import { resolve } from 'node:path'
 import { cookies, headers } from 'next/headers'
 import { LOCALE_COOKIE, type DualText, type Locale } from '@/i18n/locales'
+import { readResponseCapped } from '@/lib/api/read-body'
+import type { ProxyMessage, ProxyStreamEvent, ProxyToolCall, ProxyToolDef } from './protocol'
 
 /** 请求级语言检测（与 api 路由同规则）：cookie > Accept-Language —— 仅在请求上下文内有效
  *  （本模块只被 API 路由 import）；无请求上下文（工具脚本）时回退 zh */
@@ -136,7 +138,7 @@ export const PROVIDER_CATALOG: ProviderProfile[] = [
     ],
     docsUrl: 'https://console.anthropic.com/settings/keys',
     website: 'https://anthropic.com',
-    note: { zh: '原生 /v1/models 列表可自动检测；走 OpenAI 兼容 /chat/completions', en: 'Native /v1/models list can be auto-detected; chat goes through the OpenAI-compatible /chat/completions' },
+    note: { zh: '原生 /v1/models 自动检测；直连原生 /v1/messages 接口（文本与视觉）', en: 'Native /v1/models auto-detection; direct native /v1/messages API (text & vision)' },
   },
   {
     id: 'google',
@@ -701,6 +703,8 @@ export interface ProviderConfig {
   apiKey?: string
   baseURL?: string
   defaultModel?: string
+  /** 可选视觉专用模型：仅在携带视口截图（capture_viewport）的轮次自动切换路由，平时工具调度仍用 defaultModel */
+  visionModel?: string
   /** 流式/非流式补全超时（毫秒，5s-600s）：缺省按模型分档（推理类 120s / 常规 60s） */
   timeoutMs?: number
   /** 最近一次 /models 探测结果（前端合并目录展示） */
@@ -712,7 +716,9 @@ interface StoreShape {
   default: string
 }
 
-const STORE_DIR = resolve(process.cwd(), '.molvision')
+const STORE_DIR = process.env.MOLVISION_DATA_DIR?.trim()
+  ? resolve(process.env.MOLVISION_DATA_DIR.trim())
+  : resolve(process.cwd(), '.molvision')
 const STORE_FILE = resolve(STORE_DIR, 'agent-providers.json')
 
 let cache: StoreShape | null = null
@@ -737,24 +743,21 @@ function loadStore(): StoreShape {
   }
 }
 
-function saveStore(next: StoreShape): void {
-  // r99-f3：原子写——旧版 writeFileSync 直写目标文件，devd SIGKILL 组杀（1.5GB 换血）
-  // 恰在写盘中途会留半截 JSON → loadStore catch → DEFAULT_STORE → 用户全部供应商
-  // API Key 静默蒸发。修法：写同目录临时文件再 renameSync 原子替换（rename 仅跨设备
-  // 才失败，同目录 tmp 无此问题；POSIX 保证读方要么见旧全文要么见新全文）
-  const tmp = STORE_FILE + '.tmp'
+function saveStore(next: StoreShape): boolean {
+  // 原子写 + 唯一临时文件名：避免并发写盘互相覆盖 .tmp 导致 renameSync ENOENT
+  const tmp = `${STORE_FILE}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`
   try {
     if (!existsSync(STORE_DIR)) mkdirSync(STORE_DIR, { recursive: true, mode: 0o700 })
     writeFileSync(tmp, JSON.stringify(next, null, 2), { encoding: 'utf-8', mode: 0o600 })
-    // 已存在的旧临时文件权限可能过宽（mode 仅首次创建生效）——rename 前对 tmp 强制收紧 600
     try { chmodSync(tmp, 0o600) } catch { /* 最佳努力 */ }
     renameSync(tmp, STORE_FILE)
     cache = next
     cacheMtime = statSync(STORE_FILE).mtimeMs
+    return true
   } catch (err) {
-    // 半截 tmp 不影响读方（loadStore 只认 STORE_FILE）；清掉防残留累积
     try { if (existsSync(tmp)) rmSync(tmp) } catch { /* 最佳努力 */ }
     console.error('[providers] saveStore failed:', err)
+    return false
   }
 }
 
@@ -800,7 +803,7 @@ export function sanitizeBaseURL(raw: string): { ok: true; url: string } | { ok: 
 /** 推理/思考类模型生成更长——超时默认分档（ProviderConfig.timeoutMs 可显式覆盖） */
 function defaultTimeoutForModel(modelId: string): number {
   const s = modelId.toLowerCase()
-  if (/\bo[134]\b|\br1\b|thinking|reasoner|deepseek-r|qwq|extended-thinking|glm-4\.[5-9]/.test(s)) return 120_000
+  if (/\bo[134]\b|\br1\b|thinking|reasoner|deepseek-r|deepseek-v4|qwq|extended-thinking|glm-4\.[5-9]/.test(s)) return 120_000
   return 60_000
 }
 
@@ -819,8 +822,7 @@ export function getDefaultProviderId(): string {
 export function setDefaultProviderId(id: string): boolean {
   if (!getProviderProfile(id)) return false
   const store = loadStore()
-  saveStore({ ...store, default: id })
-  return true
+  return saveStore({ ...store, default: id })
 }
 
 /** r99-f3：入库字段 clamp（trim 后截断，空串归 undefined）——超大字符串不再直接写盘。
@@ -852,11 +854,11 @@ export function setProviderConfig(id: string, patch: ProviderConfig): boolean {
     apiKey: clampStored(patch.apiKey === undefined ? prev.apiKey : patch.apiKey, 512),
     baseURL: clampStored(patch.baseURL ?? prev.baseURL, 500),
     defaultModel: clampStored(patch.defaultModel ?? prev.defaultModel, 200),
+    visionModel: clampStored(patch.visionModel === undefined ? prev.visionModel : patch.visionModel, 200),
     timeoutMs: patch.timeoutMs === undefined ? prev.timeoutMs : timeoutMs,
     discoveredModels: patch.discoveredModels === undefined ? prev.discoveredModels : patch.discoveredModels,
   }
-  saveStore({ ...store, configs: { ...store.configs, [id]: next } })
-  return true
+  return saveStore({ ...store, configs: { ...store.configs, [id]: next } })
 }
 
 export function deleteProviderConfig(id: string): boolean {
@@ -865,8 +867,7 @@ export function deleteProviderConfig(id: string): boolean {
   if (!(id in store.configs)) return true
   const configs = { ...store.configs }
   delete configs[id]
-  saveStore({ configs, default: store.default === id ? 'zai' : store.default })
-  return true
+  return saveStore({ configs, default: store.default === id ? 'zai' : store.default })
 }
 
 // ———— 供应商状态（供 GET 返回；Key 掩码，永不回明文） ————
@@ -885,6 +886,8 @@ export interface ProviderStatus extends ProviderProfile {
   hasApiKey: boolean
   hasBaseURLOverride: boolean
   effectiveModel: string
+  /** 可选视觉专用模型（仅在携带截图轮次自动路由） */
+  visionModel?: string
   isDefault: boolean
   maskedKey: string | null
   envKeySource: boolean
@@ -928,6 +931,7 @@ export function listProviderStatus(): ProviderStatus[] {
       hasApiKey: p.id === 'zai' || !!key,
       hasBaseURLOverride: !!(conf?.baseURL?.trim() && conf.baseURL.trim() !== p.baseURL),
       effectiveModel: conf?.defaultModel?.trim() || p.defaultModel,
+      ...(conf?.visionModel?.trim() ? { visionModel: conf.visionModel.trim() } : {}),
       isDefault: store.default === p.id,
       // r99-main：短 key（≤8，本地网关常见）掩码即全文回显——全遮
       maskedKey: key ? (key.length <= 8 ? '••••' : `${key.slice(0, 4)}…${key.slice(-4)}`) : null,
@@ -995,29 +999,98 @@ export interface ChatMessage {
   content: string
 }
 
+/** 判断是否应走 Anthropic 原生 /v1/messages 协议 */
+function isAnthropicNative(providerId: string, baseURL: string): boolean {
+  return providerId === 'anthropic' && !/\/openai(\/|$)/i.test(baseURL)
+}
+
+/** 提取非 2xx 上游错误摘要：流式限长读取 4KB，仅抽取 JSON error.message，拒绝把 HTML/原始敏感体透传客户端 */async function formatUpstreamError(providerId: string, res: Response, locale: Locale): Promise<Error> {
+  let detail = ''
+  try {
+    const capped = await readResponseCapped(res, 4096)
+    const raw = capped.ok ? capped.text : ''
+    if (raw && !raw.trimStart().startsWith('<')) {
+      const parsed = JSON.parse(raw) as { error?: { message?: unknown } | string; message?: unknown }
+      const msg = typeof parsed.error === 'string'
+        ? parsed.error
+        : typeof parsed.error?.message === 'string'
+          ? parsed.error.message
+          : typeof parsed.message === 'string'
+            ? parsed.message
+            : ''
+      if (msg) detail = msg.trim().slice(0, 180)
+    }
+  } catch { /* 非 JSON 或已断流，仅报状态码 */ }
+  return new Error(detail
+    ? bt(locale, `${providerId} HTTP ${res.status}：${detail}`, `${providerId} HTTP ${res.status}: ${detail}`)
+    : bt(locale, `${providerId} HTTP ${res.status}（上游返回异常状态）`, `${providerId} HTTP ${res.status} (upstream returned an error status)`))
+}
+
+/** OpenAI 消息格式 → Anthropic /v1/messages 负载转换（支持文本与 base64 图片） */function toAnthropicBody(
+  model: string,
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string | ContentPart[] }>,
+  stream: boolean,
+): Record<string, unknown> {
+  const sysParts: string[] = []
+  const conv: Array<{ role: 'user' | 'assistant'; content: string | Record<string, unknown>[] }> = []
+  for (const m of messages) {
+    if (m.role === 'system') {
+      if (typeof m.content === 'string' && m.content.trim()) sysParts.push(m.content)
+      continue
+    }
+    if (typeof m.content === 'string') {
+      conv.push({ role: m.role, content: m.content })
+    } else {
+      const blocks: Record<string, unknown>[] = []
+      for (const p of m.content) {
+        if (p.type === 'text') {
+          blocks.push({ type: 'text', text: p.text })
+        } else if (p.type === 'image_url') {
+          const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,(.+)$/i.exec(p.image_url.url)
+          if (match) {
+            blocks.push({ type: 'image', source: { type: 'base64', media_type: match[1].toLowerCase(), data: match[2] } })
+          }
+        }
+      }
+      conv.push({ role: m.role, content: blocks })
+    }
+  }
+  return {
+    model,
+    max_tokens: 4096,
+    temperature: 0.3,
+    stream,
+    ...(sysParts.length ? { system: sysParts.join('\n\n') } : {}),
+    messages: conv,
+  }
+}
+
 /** 直连补全（非流式）：返回完整文本 */
 export async function chatCompletionOnce(
   providerId: string,
   messages: ChatMessage[],
   opts: { timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<string> {
-  const { baseURL, apiKey, headers, model, locale, defaultTimeout } = await prepareRequest(providerId)
+  const { baseURL, headers, model, locale, defaultTimeout } = await prepareRequest(providerId)
   const controller = new AbortController()
-  // 超时中止带 TimeoutError reason（controller.abort(reason)）：与外部 signal 的 AbortError
-  // （客户端取消）区分——调用方对前者可重试、对后者应立即放弃；默认档随模型分档（推理类 120s）
+  if (opts.signal?.aborted) controller.abort()
   const timer = setTimeout(() => controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), opts.timeoutMs ?? defaultTimeout)
   const onAbort = () => controller.abort()
   opts.signal?.addEventListener('abort', onAbort)
   try {
-    const res = await fetch(`${baseURL}/chat/completions`, {
+    const anthropic = isAnthropicNative(providerId, baseURL)
+    const url = anthropic ? `${baseURL}/messages` : `${baseURL}/chat/completions`
+    const payload = anthropic ? toAnthropicBody(model, messages, false) : { model, messages, stream: false, temperature: 0.3 }
+    const res = await fetch(url, {
       method: 'POST',
       headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, messages, stream: false, temperature: 0.3 }),
+      body: JSON.stringify(payload),
       signal: controller.signal,
     })
-    if (!res.ok) {
-      const body = await res.text().catch(() => '')
-      throw new Error(bt(locale, `${providerId} HTTP ${res.status}：${body.slice(0, 300)}`, `${providerId} HTTP ${res.status}: ${body.slice(0, 300)}`))
+    if (!res.ok) throw await formatUpstreamError(providerId, res, locale)
+    if (anthropic) {
+      const data = (await res.json()) as { content?: Array<{ type?: string; text?: string }> }
+      return (data.content ?? []).filter(b => b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('')
     }
     const data = (await res.json()) as { choices?: { message?: { content?: string } }[] }
     return data.choices?.[0]?.message?.content ?? ''
@@ -1033,51 +1106,55 @@ export async function chatCompletionStream(
   messages: ChatMessage[],
   opts: { onDelta?: (piece: string) => void; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<string> {
-  const { baseURL, apiKey, headers, model, locale, defaultTimeout } = await prepareRequest(providerId)
-  // 上游 fetch 兜底超时：外部 signal（客户端取消传播）与分档超时合并——任一触发即中止连接，
-  // 上游挂起时不再占着连接等自然结束（与非流式 chatCompletionOnce 对齐；
-  // Node 20+ 的 AbortSignal.any 直接可用——超时帧经 any 合并后 fetch 以 TimeoutError 拒绝，
-  // 与客户端取消的 AbortError 可区分：前者按上游瞬时故障重试，后者视为主动取消不重试）；
-  // 默认档随模型分档：推理/思考类 120s（长生成），常规 60s——ProviderConfig.timeoutMs 可显式覆盖
+  const { baseURL, headers, model, locale, defaultTimeout } = await prepareRequest(providerId)
   const timeoutSignal = AbortSignal.timeout(opts.timeoutMs ?? defaultTimeout)
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal
-  const res = await fetch(`${baseURL}/chat/completions`, {
+  const anthropic = isAnthropicNative(providerId, baseURL)
+  const url = anthropic ? `${baseURL}/messages` : `${baseURL}/chat/completions`
+  const payload = anthropic ? toAnthropicBody(model, messages, true) : { model, messages, stream: true, temperature: 0.3 }
+  const res = await fetch(url, {
     method: 'POST',
     headers: { ...headers, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-    body: JSON.stringify({ model, messages, stream: true, temperature: 0.3 }),
+    body: JSON.stringify(payload),
     signal,
   })
-  if (!res.ok) {
-    const body = await res.text().catch(() => '')
-    throw new Error(bt(locale, `${providerId} HTTP ${res.status}：${body.slice(0, 300)}`, `${providerId} HTTP ${res.status}: ${body.slice(0, 300)}`))
-  }
+  if (!res.ok) throw await formatUpstreamError(providerId, res, locale)
   if (!res.body) throw new Error(bt(locale, `${providerId} 无响应体`, `${providerId} returned no response body`))
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buf = ''
   let full = ''
+  const drainEvent = (ev: string) => {
+    for (const line of ev.split(/\r?\n/)) {
+      if (!line.startsWith('data:')) continue
+      const raw = line.slice(5).trim()
+      if (!raw || raw === '[DONE]') continue
+      try {
+        if (anthropic) {
+          const j = JSON.parse(raw) as { type?: string; delta?: { type?: string; text?: string } }
+          const piece = j.type === 'content_block_delta' && j.delta?.type === 'text_delta' ? (j.delta.text ?? '') : ''
+          if (piece) { full += piece; opts.onDelta?.(piece) }
+        } else {
+          const j = JSON.parse(raw) as { choices?: { delta?: { content?: string }; message?: { content?: string } }[] }
+          const piece = j.choices?.[0]?.delta?.content ?? j.choices?.[0]?.message?.content ?? ''
+          if (piece) { full += piece; opts.onDelta?.(piece) }
+        }
+      } catch { /* 不可解析分片跳过 */ }
+    }
+  }
   try {
     for (;;) {
       const { done, value } = await reader.read()
       if (done) break
       buf += decoder.decode(value, { stream: true })
-      const events = buf.split('\n\n')
+      const events = buf.split(/\r?\n\r?\n/)
       buf = events.pop() ?? ''
-      for (const ev of events) {
-        for (const line of ev.split('\n')) {
-          if (!line.startsWith('data:')) continue
-          const payload = line.slice(5).trim()
-          if (!payload || payload === '[DONE]') continue
-          try {
-            const j = JSON.parse(payload) as { choices?: { delta?: { content?: string }; message?: { content?: string } }[] }
-            const piece = j.choices?.[0]?.delta?.content ?? j.choices?.[0]?.message?.content ?? ''
-            if (piece) { full += piece; opts.onDelta?.(piece) }
-          } catch { /* 不可解析分片跳过 */ }
-        }
-      }
+      for (const ev of events) drainEvent(ev)
     }
+    // 终局 flush：刷新多字节尾段并消费无尾空行的最后一个事件
+    buf += decoder.decode()
+    if (buf.trim()) drainEvent(buf)
   } catch (e) {
-    // 中止/网络错误路径：主动取消上游 reader，尽快释放连接（多数场景 fetch signal 已代劳）
     try { await reader.cancel() } catch { /* 已关闭 */ }
     throw e
   }
@@ -1097,8 +1174,9 @@ export interface VisionMessage {
 
 /** 视觉能力模型判定（大小写不敏感；前后词边界防子串误伤——glm-4.6 不可被 4.6v 吞、mock-pro 不可被 vl 吞）：
  *  vl / vlm / vision / 4.6v / glm-4v / gpt-4o / gpt-4.1 / omni / gemini / claude / llava / qwen-vl /
- *  internvl / mock-vision 等视觉线命名惯例命中即认为可接受 image_url 多模态输入 */
-const VISION_MODEL_RE = /(^|[^a-z0-9])(vl|vlm|vision|4\.[0-9]v|glm-?4v|gpt-4o|gpt-4\.1|omni|gemini|claude|llava|qwen-?vl|internvl|mock-vision)(?![a-z0-9])/i
+ *  internvl / mock-vision / deepseek-v4（实测 antdigital 网关 deepseek-v4.1-flash-1214 接受 image_url）
+ *  等视觉线命名惯例命中即认为可接受 image_url 多模态输入 */
+const VISION_MODEL_RE = /(^|[^a-z0-9])(vl|vlm|vision|4\.[0-9]v|glm-?4v|gpt-4o|gpt-4\.1|omni|gemini|claude|llava|qwen-?vl|internvl|mock-vision|deepseek-v4)(?![a-z0-9])/i
 
 /** 当前供应商是否具备视觉（多模态）能力。zai 内置通道恒 false——其视觉自查走专用
  *  SDK createVision（由 route 层兜底调用），不经 OpenAI 兼容直连分派 */
@@ -1122,25 +1200,25 @@ export async function visionWithProvider(
   // 超时/取消语义与 chatCompletionOnce 对齐：TimeoutError（上游故障，调用方可回退重试）
   // 与 AbortError（客户端取消）区分
   const controller = new AbortController()
+  if (opts.signal?.aborted) controller.abort()
   const timer = setTimeout(() => controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), opts.timeoutMs ?? defaultTimeout)
   const onAbort = () => controller.abort()
   opts.signal?.addEventListener('abort', onAbort)
   try {
-    const res = await fetch(`${baseURL}/chat/completions`, {
+    const normalized = messages.map((m, i) => (i === 0 && m.role === 'assistant' ? { ...m, role: 'system' as const } : m))
+    const anthropic = isAnthropicNative(providerId, baseURL)
+    const url = anthropic ? `${baseURL}/messages` : `${baseURL}/chat/completions`
+    const payload = anthropic ? toAnthropicBody(model, normalized, false) : { model, messages: normalized, stream: false, temperature: 0.3 }
+    const res = await fetch(url, {
       method: 'POST',
       headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        // 直连端点约定 system 位承载提示词（SDK 习惯 assistant 位）——仅转首位，多轮 assistant 历史不动
-        messages: messages.map((m, i) => (i === 0 && m.role === 'assistant' ? { ...m, role: 'system' as const } : m)),
-        stream: false,
-        temperature: 0.3,
-      }),
+      body: JSON.stringify(payload),
       signal: controller.signal,
     })
-    if (!res.ok) {
-      const body = await res.text().catch(() => '')
-      throw new Error(bt(locale, `${providerId} HTTP ${res.status}：${body.slice(0, 300)}`, `${providerId} HTTP ${res.status}: ${body.slice(0, 300)}`))
+    if (!res.ok) throw await formatUpstreamError(providerId, res, locale)
+    if (anthropic) {
+      const data = (await res.json()) as { content?: Array<{ type?: string; text?: string }> }
+      return (data.content ?? []).filter(b => b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('')
     }
     const data = (await res.json()) as { choices?: { message?: { content?: string } }[] }
     return data.choices?.[0]?.message?.content ?? ''
@@ -1148,6 +1226,392 @@ export async function visionWithProvider(
     clearTimeout(timer)
     opts.signal?.removeEventListener('abort', onAbort)
   }
+}
+
+// ———— 原生 Tool Calling 流式代理（Pi/ReAct 多轮闭环共用，OpenAI 兼容 + Anthropic 原生 + ZAI） ————
+
+function safeParseJsonObject(raw: string): Record<string, unknown> {
+  if (!raw.trim()) return {}
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : { value: parsed }
+  } catch {
+    return { raw }
+  }
+}
+
+function toOpenAiToolMessages(
+  systemPrompt: string,
+  messages: ProxyMessage[],
+  supportsVision: boolean,
+): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = []
+  if (systemPrompt.trim()) out.push({ role: 'system', content: systemPrompt })
+  let pendingImages: string[] = []
+  const flushImages = () => {
+    if (!pendingImages.length) return
+    const parts: ContentPart[] = [
+      { type: 'text', text: '[Viewport screenshot captured by capture_viewport tool for visual inspection]' },
+      ...pendingImages.map(url => ({ type: 'image_url' as const, image_url: { url } })),
+    ]
+    out.push({ role: 'user', content: parts })
+    pendingImages = []
+  }
+
+  for (const m of messages) {
+    if (m.role !== 'tool') flushImages()
+    if (m.role === 'user') {
+      out.push({ role: 'user', content: m.content })
+    } else if (m.role === 'assistant') {
+      const item: Record<string, unknown> = { role: 'assistant', content: m.content || (m.toolCalls?.length ? null : '') }
+      if (m.toolCalls?.length) {
+        item.tool_calls = m.toolCalls.map(tc => ({
+          id: tc.id,
+          type: 'function',
+          function: { name: tc.name, arguments: JSON.stringify(tc.arguments ?? {}) },
+        }))
+      }
+      out.push(item)
+    } else {
+      const content = m.image && !supportsVision
+        ? `${m.content}\n[Note: Active model is text-only, so the viewport image was omitted; rely on cameraDistance and settings metadata above.]`
+        : m.content
+      out.push({
+        role: 'tool',
+        tool_call_id: m.toolCallId,
+        name: m.toolName,
+        content,
+      })
+      if (m.image && supportsVision) pendingImages.push(m.image)
+    }
+  }
+  flushImages()
+  return out
+}
+
+function toAnthropicToolBody(
+  model: string,
+  systemPrompt: string,
+  messages: ProxyMessage[],
+  tools: ProxyToolDef[],
+  supportsVision: boolean,
+): Record<string, unknown> {
+  const conv: Array<{ role: 'user' | 'assistant'; content: Record<string, unknown>[] }> = []
+  for (const m of messages) {
+    if (m.role === 'user') {
+      const prev = conv[conv.length - 1]
+      const block = { type: 'text', text: m.content }
+      if (prev && prev.role === 'user') prev.content.push(block)
+      else conv.push({ role: 'user', content: [block] })
+    } else if (m.role === 'assistant') {
+      const blocks: Record<string, unknown>[] = []
+      if (m.content) blocks.push({ type: 'text', text: m.content })
+      for (const tc of m.toolCalls ?? []) {
+        blocks.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.arguments ?? {} })
+      }
+      if (blocks.length) conv.push({ role: 'assistant', content: blocks })
+    } else {
+      let toolContent: string | Record<string, unknown>[] = m.content
+      if (m.image && supportsVision) {
+        const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,(.+)$/i.exec(m.image)
+        if (match) {
+          toolContent = [
+            { type: 'text', text: m.content },
+            { type: 'image', source: { type: 'base64', media_type: match[1].toLowerCase(), data: match[2] } },
+          ]
+        }
+      }
+      const block: Record<string, unknown> = {
+        type: 'tool_result',
+        tool_use_id: m.toolCallId,
+        content: toolContent,
+        ...(m.isError ? { is_error: true } : {}),
+      }
+      const prev = conv[conv.length - 1]
+      if (prev && prev.role === 'user') prev.content.push(block)
+      else conv.push({ role: 'user', content: [block] })
+    }
+  }
+  return {
+    model,
+    max_tokens: 4096,
+    temperature: 0.2,
+    stream: true,
+    ...(systemPrompt.trim() ? {
+      system: [{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }],
+    } : {}),
+    ...(tools.length ? {
+      tools: tools.map(t => ({ name: t.name, description: t.description, input_schema: t.parameters })),
+    } : {}),
+    messages: conv,
+  }
+}
+
+/** 可被 AbortSignal 打断的等待（429/5xx 退避重试共用；中止/超时立即抛出，不拖到计时结束） */
+function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const abortErr = () => signal.reason ?? new DOMException('The operation was aborted.', 'AbortError')
+    if (signal.aborted) { reject(abortErr()); return }
+    const onAbort = () => { clearTimeout(timer); reject(abortErr()) }
+    const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve() }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/** Tool Calling 流式请求的瞬时失败重试次数（429 限流 / 5xx 网关繁忙） */
+const TOOL_STREAM_MAX_RETRIES = 3
+
+/** 原生 Tool Calling 流式补全（支持 OpenAI 兼容 / Anthropic 原生 / ZAI 内置，含多模态工具结果） */
+export async function chatToolsStream(
+  providerId: string,
+  systemPrompt: string,
+  messages: ProxyMessage[],
+  tools: ProxyToolDef[],
+  opts: {
+    onEvent: (ev: ProxyStreamEvent) => void
+    signal?: AbortSignal
+    timeoutMs?: number
+  },
+): Promise<void> {
+  const { baseURL, headers, model: baseModel, locale, defaultTimeout } = await prepareRequest(providerId)
+  const hasImages = messages.some(m => m.role === 'tool' && Boolean(m.image))
+  const visionOverride = hasImages ? loadStore().configs[providerId]?.visionModel?.trim() : undefined
+  const model = visionOverride || baseModel
+  const timeoutSignal = AbortSignal.timeout(opts.timeoutMs ?? defaultTimeout)
+  const signal = opts.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal
+  const anthropic = isAnthropicNative(providerId, baseURL)
+  const supportsVision = Boolean(visionOverride) || providerSupportsVision(providerId)
+  const url = anthropic ? `${baseURL}/messages` : `${baseURL}/chat/completions`
+  const payload = anthropic
+    ? toAnthropicToolBody(model, systemPrompt, messages, tools, supportsVision)
+    : {
+      model,
+      messages: toOpenAiToolMessages(systemPrompt, messages, supportsVision),
+      ...(tools.length ? {
+        tools: tools.map(t => ({
+          type: 'function',
+          function: { name: t.name, description: t.description, parameters: t.parameters },
+        })),
+        tool_choice: 'auto',
+      } : {}),
+      stream: true,
+      temperature: 0.2,
+    }
+
+  // 上游瞬时失败有限重试 + 指数退避（3s → 6s → 9s，受 signal 约束）：
+  // 复合工作流一轮一次模型调用，几十秒内十几轮可触发网关 RPM 限流（实测 antdigital 15 RPM →
+  // HTTP 429）或 509 service_busy；只在尚未向客户端发出任何流式事件前重试（非 2xx 响应体已读尽丢弃），
+  // 不会产生重复文本或重复工具调用。非瞬时 4xx（Key 错/模型错/参数错）照旧立即失败。
+  let res: Response | null = null
+  for (let attempt = 0; ; attempt++) {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify(payload),
+      signal,
+    })
+    if (res.ok) break
+    const status = res.status
+    const err = await formatUpstreamError(providerId, res, locale)
+    const transient = status === 429 || (status >= 500 && status <= 599)
+    if (transient && attempt < TOOL_STREAM_MAX_RETRIES) {
+      await sleepWithSignal((attempt + 1) * 3000 + Math.floor(Math.random() * 400), signal)
+      continue
+    }
+    throw err
+  }
+  if (!res.body) throw new Error(bt(locale, `${providerId} 无响应体`, `${providerId} returned no response body`))
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buf = ''
+  let emittedToolCalls = 0
+  let promptTokens: number | undefined
+  let completionTokens: number | undefined
+  let totalTokens: number | undefined
+  let cachedTokens: number | undefined
+
+  // OpenAI 分片 tool_calls 累积表（按 index 聚拢）
+  const oaTools = new Map<number, { id: string; name: string; args: string }>()
+  // Anthropic 分片 tool_use 累积表（按 content_block index 聚拢）
+  const anthTools = new Map<number, { id: string; name: string; args: string }>()
+  // 流内错误载荷：部分网关用 HTTP 200 + SSE error 帧报告上游错误（如视觉模型拒绝图片 → 422）。
+  // 旧版忽略该帧 → 整轮以「无内容」静默收尾，用户只看到空气泡；这里捕获后向上抛错。
+  let upstreamStreamError: string | null = null
+
+  const drainEvent = (ev: string) => {
+    for (const line of ev.split(/\r?\n/)) {
+      if (!line.startsWith('data:')) continue
+      const raw = line.slice(5).trim()
+      if (!raw || raw === '[DONE]') continue
+      try {
+        if (anthropic) {
+          const j = JSON.parse(raw) as {
+            type?: string
+            index?: number
+            message?: { usage?: { input_tokens?: number; cache_read_input_tokens?: number } }
+            usage?: { output_tokens?: number }
+            content_block?: { type?: string; id?: string; name?: string }
+            delta?: { type?: string; text?: string; thinking?: string; partial_json?: string }
+            error?: { message?: string } | string
+          }
+          if (j.type === 'error' || j.error) {
+            const e = j.error
+            upstreamStreamError = typeof e === 'string' ? e : (e?.message ?? JSON.stringify(e))
+          }
+          if (j.type === 'message_start' && j.message?.usage) {
+            if (typeof j.message.usage.input_tokens === 'number') promptTokens = j.message.usage.input_tokens
+            if (typeof j.message.usage.cache_read_input_tokens === 'number') cachedTokens = j.message.usage.cache_read_input_tokens
+          } else if (j.type === 'message_delta' && typeof j.usage?.output_tokens === 'number') {
+            completionTokens = j.usage.output_tokens
+          } else if (j.type === 'content_block_start' && j.content_block?.type === 'tool_use' && typeof j.index === 'number') {
+            anthTools.set(j.index, {
+              id: j.content_block.id || `tc_${j.index}_${Date.now()}`,
+              name: j.content_block.name || '',
+              args: '',
+            })
+          } else if (j.type === 'content_block_delta') {
+            if (j.delta?.type === 'thinking_delta' && j.delta.thinking) {
+              opts.onEvent({ type: 'thinking_delta', delta: j.delta.thinking })
+            } else if (j.delta?.type === 'text_delta' && j.delta.text) {
+              opts.onEvent({ type: 'text_delta', delta: j.delta.text })
+            } else if (j.delta?.type === 'input_json_delta' && typeof j.index === 'number' && j.delta.partial_json) {
+              const entry = anthTools.get(j.index)
+              if (entry) entry.args += j.delta.partial_json
+            }
+          } else if (j.type === 'content_block_stop' && typeof j.index === 'number') {
+            const entry = anthTools.get(j.index)
+            if (entry && entry.name) {
+              emittedToolCalls++
+              opts.onEvent({
+                type: 'tool_call',
+                call: { id: entry.id, name: entry.name, arguments: safeParseJsonObject(entry.args) },
+              })
+              anthTools.delete(j.index)
+            }
+          }
+        } else {
+          const j = JSON.parse(raw) as {
+            usage?: {
+              prompt_tokens?: number
+              completion_tokens?: number
+              total_tokens?: number
+              prompt_tokens_details?: { cached_tokens?: number }
+            }
+            choices?: Array<{
+              delta?: {
+                content?: string | null
+                reasoning_content?: string | null
+                tool_calls?: Array<{
+                  index?: number
+                  id?: string
+                  function?: { name?: string; arguments?: string }
+                }>
+              }
+              message?: {
+                content?: string | null
+                reasoning_content?: string | null
+                tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }>
+              }
+            }>
+          }
+          if (j.usage) {
+            if (typeof j.usage.prompt_tokens === 'number') promptTokens = j.usage.prompt_tokens
+            if (typeof j.usage.completion_tokens === 'number') completionTokens = j.usage.completion_tokens
+            if (typeof j.usage.total_tokens === 'number') totalTokens = j.usage.total_tokens
+            if (typeof j.usage.prompt_tokens_details?.cached_tokens === 'number') cachedTokens = j.usage.prompt_tokens_details.cached_tokens
+          }
+          // 流内错误帧（HTTP 200 + error 载荷）：记录后向上抛，避免静默空回复
+          const errPayload = (j as { error?: { message?: string } | string }).error
+          if (errPayload) {
+            upstreamStreamError = typeof errPayload === 'string'
+              ? errPayload
+              : (errPayload.message ?? JSON.stringify(errPayload))
+          }
+          const choice = j.choices?.[0]
+          const delta = choice?.delta
+          if (delta?.reasoning_content) opts.onEvent({ type: 'thinking_delta', delta: delta.reasoning_content })
+          if (delta?.content) opts.onEvent({ type: 'text_delta', delta: delta.content })
+          if (Array.isArray(delta?.tool_calls)) {
+            for (const tc of delta.tool_calls) {
+              const idx = typeof tc.index === 'number' ? tc.index : 0
+              const prev = oaTools.get(idx) ?? { id: `tc_${idx}_${Date.now()}`, name: '', args: '' }
+              if (tc.id) prev.id = tc.id
+              if (tc.function?.name) prev.name += tc.function.name
+              if (tc.function?.arguments) prev.args += tc.function.arguments
+              oaTools.set(idx, prev)
+            }
+          }
+          // 兼容非流式整包回退形态
+          if (!delta && choice?.message) {
+            if (choice.message.reasoning_content) opts.onEvent({ type: 'thinking_delta', delta: choice.message.reasoning_content })
+            if (choice.message.content) opts.onEvent({ type: 'text_delta', delta: choice.message.content })
+            if (Array.isArray(choice.message.tool_calls)) {
+              for (let idx = 0; idx < choice.message.tool_calls.length; idx++) {
+                const tc = choice.message.tool_calls[idx]
+                if (tc.function?.name) {
+                  oaTools.set(idx, {
+                    id: tc.id || `tc_${idx}_${Date.now()}`,
+                    name: tc.function.name,
+                    args: tc.function.arguments || '',
+                  })
+                }
+              }
+            }
+          }
+        }
+      } catch { /* 跳过不可解析分片 */ }
+    }
+  }
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true })
+      const events = buf.split(/\r?\n\r?\n/)
+      buf = events.pop() ?? ''
+      for (const ev of events) drainEvent(ev)
+    }
+    buf += decoder.decode()
+    if (buf.trim()) drainEvent(buf)
+  } catch (e) {
+    try { await reader.cancel() } catch { /* 已关闭 */ }
+    throw e
+  }
+
+  // 冲刷 OpenAI / 未闭合的 tool_calls
+  if (upstreamStreamError) {
+    throw new Error(`${model} 上游返回错误：${upstreamStreamError}`)
+  }
+  for (const [, tc] of [...oaTools.entries()].sort((a, b) => a[0] - b[0])) {
+    if (!tc.name) continue
+    emittedToolCalls++
+    opts.onEvent({
+      type: 'tool_call',
+      call: { id: tc.id, name: tc.name, arguments: safeParseJsonObject(tc.args) },
+    })
+  }
+  for (const [, tc] of [...anthTools.entries()].sort((a, b) => a[0] - b[0])) {
+    if (!tc.name) continue
+    emittedToolCalls++
+    opts.onEvent({
+      type: 'tool_call',
+      call: { id: tc.id, name: tc.name, arguments: safeParseJsonObject(tc.args) },
+    })
+  }
+
+  const computedTotal = totalTokens ?? (promptTokens !== undefined || completionTokens !== undefined ? (promptTokens ?? 0) + (completionTokens ?? 0) : undefined)
+  const hasUsage = promptTokens !== undefined || completionTokens !== undefined || computedTotal !== undefined || cachedTokens !== undefined
+  opts.onEvent({
+    type: 'done',
+    stopReason: emittedToolCalls > 0 ? 'tool_use' : 'stop',
+    provider: providerId,
+    model,
+    ...(hasUsage ? { usage: { promptTokens, completionTokens, totalTokens: computedTotal, cachedTokens } } : {}),
+  })
 }
 
 /** 组装认证请求头 + 校验配置完备（async：错误文案需请求级 locale） */

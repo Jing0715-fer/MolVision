@@ -11,6 +11,7 @@ import type { RepConfig, Settings, RigidTransform } from './types'
 import { useViewsStore, type ViewBookmark } from './views-store'
 import { useMapStore } from './map-store'
 import { restoreSessionData, type SessionData, type SessionStructure, type SessionMap } from './session'
+import { apiFetch } from '@/lib/api/client-fetch'
 
 const SHARE_FORMAT = 'molvision-share'
 /** base64url 编码后的长度上限（跨浏览器保守值：Firefox ~64KB / Safari ~80KB 之上留余量） */
@@ -282,7 +283,7 @@ export async function applyShareSnapshot(snap: ShareSnapshot): Promise<number> {
       const ss = snap.structures[i]
       if (!ss?.pdbId || !PDB_ID_RE.test(ss.pdbId) || !Array.isArray(ss.reps)) { failed++; continue }
       try {
-        const res = await fetch(`/api/pdb/${ss.pdbId}`)
+        const res = await apiFetch(`/api/pdb/${ss.pdbId}`)
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         const format = (res.headers.get('x-mol-format') as 'pdb' | 'cif') ?? ss.format ?? 'pdb'
         const text = await res.text()

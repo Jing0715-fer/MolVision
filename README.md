@@ -83,7 +83,14 @@ map fetch 3ekj · map fofc 3ekj · map isolevel 1.5 · map isolevel pos 3 / neg 
 create pocket = within 5 of resn HEM · split_chains · save model.pdb chain A
 orient chain A · get_view · png 4 · ray 1920 · count_atoms chain A · tour quickstart · tour stop
 set ambient 0.5 · set specular off · set fov 30 · stereo on · util cbaw
+load AF-P69905 · color bfactor, rainbow · color tv_orange chain A · color gray70 polymer
 ```
+
+### 🤖 Autonomous ReAct AI Agent (v3.0)
+Built-in multi-turn tool-calling assistant (`AgentPanel`) with **20 specialized tools**, live mid-run steering, interactive confirmation for destructive commands, one-click scene undo, and dual-model routing (optional dedicated `visionModel` for viewport inspection):
+- **Databases & Structures**: RCSB PDB (`fetch_pdb_metadata`), UniProt (`fetch_uniprot_features`), AlphaFold DB (`fetch_alphafold_info` + `load AF-<UNIPROT>`), and EMDB (`fetch_emdb_info`)
+- **Quantitative Structural Analysis**: **in-silico point mutation simulator** (`simulate_mutation`, χ1 rotamer scan + steric clashes + H-bond/metal loss + stability verdict), ligand contacts (`get_ligand_contacts`), **2D LigPlot-style SVG interaction plots** (`generate_ligand_2d_plot`), **apo pocket detection** (`inspect_pockets`), **multi-structure RMSD / TM-score / mutation comparison** (`compare_structures`), interface ΔSASA (`analyze_interface`), Ramachandran geometry (`check_geometry`), HOLE channel pore (`inspect_pore`), and density map stats (`inspect_density_map`)
+- **Publication Figures & Reproducible Workflows**: one-click **4-panel publication composite SVG** (`compose_figure` — 3D viewport + 2D LigPlot/pockets + Ramachandran + summary), **`.pml` script export**, standalone printable **HTML lab report** (embedding 3D snapshot, 2D/composite SVGs, findings, and `.pml` appendix), persistent multi-session history, and **user custom skill templates** with JSON import/export (see [CHANGELOG.md](CHANGELOG.md))
 
 ### Measurement & annotation
 - **Distance / angle / dihedral** measurement with 3D labels — click atoms in measure mode, or command/agent-driven: `measure dist (resn HEM) (within 5 of resn HEM and protein)` (closest atom pair between selections; centroid-nearest atom for angles/dihedrals), `measure clear`

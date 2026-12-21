@@ -56,3 +56,37 @@ export async function readRequestCapped(request: Request, maxBytes: number): Pro
   out += decoder.decode()
   return out
 }
+
+/**
+ * 读取上游 Response 响应体并施加权威字节上限（用于 RCSB PDB/SF 代理及上游错误体读取，
+ * 防止 chunked 传输无 content-length 头时全量缓冲引发 OOM）。
+ *
+ * 返回 `{ ok: true, text }` 表示读取完成；`{ ok: false, bytes }` 表示超过 maxBytes 并已 cancel 上游流。
+ */
+export async function readResponseCapped(
+  res: Response,
+  maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false; bytes: number }> {
+  if (!res.body) {
+    const text = await res.text()
+    const bytes = new TextEncoder().encode(text).length
+    return bytes > maxBytes ? { ok: false, bytes } : { ok: true, text }
+  }
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let out = ''
+  let received = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (!value) continue
+    received += value.byteLength
+    if (received > maxBytes) {
+      try { await reader.cancel() } catch { /* 已结束 */ }
+      return { ok: false, bytes: received }
+    }
+    out += decoder.decode(value, { stream: true })
+  }
+  out += decoder.decode()
+  return { ok: true, text: out }
+}

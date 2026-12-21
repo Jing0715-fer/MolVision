@@ -426,7 +426,7 @@ export function sasaExposureColor(atomSasa: number, element: string, probe: numb
   return c
 }
 
-/** CSS 颜色名 → hex（常用集） */
+/** CSS + PyMOL 常用颜色名 → hex */
 export const NAMED_COLORS: Record<string, string> = {
   white: '#ffffff', black: '#000000', gray: '#808080', grey: '#808080',
   red: '#e04545', green: '#4caf50', blue: '#4a7fd4', yellow: '#f2d74c',
@@ -434,11 +434,28 @@ export const NAMED_COLORS: Record<string, string> = {
   pink: '#f08fb0', brown: '#a5703c', lime: '#a8e05f', teal: '#3aa9a9',
   silver: '#c0c0c0', gold: '#f0c040', violet: '#9a5fd4', salmon: '#fa8072',
   crimson: '#dc143c', indigo: '#5b4bd4', coral: '#ff7f50', slate: '#708090',
+  // PyMOL 经典命名色
+  tv_red: '#ff3333', tv_green: '#33ff33', tv_blue: '#4d4dff', tv_yellow: '#ffff33', tv_orange: '#ff8c26',
+  marine: '#0080c0', deepteal: '#1a9999', forest: '#339933', limon: '#bfff40',
+  palegreen: '#a6e6a6', palecyan: '#ccffff', paleyellow: '#ffff80', wheat: '#f5deb3',
+  sand: '#b89966', warmpink: '#d97399', lightpink: '#ffb3cc', lightorange: '#ffcc80',
+  brightorange: '#ff9933', ruby: '#993366', firebrick: '#b22222', raspberry: '#b34d73',
+  chocolate: '#804d33', olive: '#c4b200', deepblue: '#262699', lightblue: '#bfbfff',
+  skyblue: '#3380e6', aquamarine: '#80ffff', smudge: '#8cff8c', chartreuse: '#80ff00',
+  hotpink: '#ff0080', deeppurple: '#991a99', violetpurple: '#8c40bf',
+  carbon: '#33ff33', nitrogen: '#3333ff', oxygen: '#ff4d4d', sulfur: '#e6c640',
 }
 
 export function parseCssColor(s: string): string | null {
   const t = s.trim().toLowerCase()
   if (NAMED_COLORS[t]) return NAMED_COLORS[t]
+  // PyMOL 灰度色阶：gray00–gray99 / grey00–grey99（00=黑 → 99=近白，如 gray70 = #b3b3b3）
+  const gMatch = t.match(/^gr[ae]y(\d{1,3})$/)
+  if (gMatch) {
+    const pct = Math.max(0, Math.min(100, Number(gMatch[1])))
+    const v = Math.round((pct / 100) * 255).toString(16).padStart(2, '0')
+    return `#${v}${v}${v}`
+  }
   if (/^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(t)) return t
   return null
 }

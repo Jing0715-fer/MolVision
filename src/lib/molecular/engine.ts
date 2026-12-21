@@ -323,6 +323,8 @@ export class MolEngine {
   private contactGroup = new THREE.Group()
   // 孔道剖面环带（pore 命令：HOLE 式红/绿/蓝半径环 + 轴虚线 + 收缩环标记；分析计算在 pore.ts，引擎只渲染）
   private poreGroup = new THREE.Group()
+  // V4-B：原位点突变 3D 侧链叠加层与空间碰撞虚线（mutate 命令）
+  private mutantGroup = new THREE.Group()
   // 脂双层板（membrane 命令：橙头基双板 + 灰疏水核心；沿活动结构主轴定向，sync 键控重建）
   private membraneGroup = new THREE.Group()
   /** r95：膜板世界 AABB（供全景取景并入 fitView/orient——膜在屏时默认机位置于膜盒域外，
@@ -503,6 +505,7 @@ export class MolEngine {
     this.scene.add(this.hbondGroup)
     this.scene.add(this.contactGroup)
     this.scene.add(this.poreGroup)
+    this.scene.add(this.mutantGroup)
     this.scene.add(this.membraneGroup)
     this.scene.add(this.mapGroup)
 
@@ -558,6 +561,8 @@ export class MolEngine {
     this.canvas.addEventListener('contextmenu', this.onContextMenu)
     this.canvas.addEventListener('dblclick', this.onDoubleClick)
     this.canvas.addEventListener('pointerleave', this.onPointerLeave)
+    this.canvas.addEventListener('webglcontextlost', this.onContextLost)
+    this.canvas.addEventListener('webglcontextrestored', this.onContextRestored)
 
     this.ro = new ResizeObserver(() => this.resize())
     this.ro.observe(container)
@@ -566,6 +571,27 @@ export class MolEngine {
     this.tick()
     // 调试钩子（可在浏览器控制台检查引擎状态）
     ;(window as unknown as { __molEngine?: MolEngine }).__molEngine = this
+  }
+
+  private onContextLost = (e: Event) => {
+    e.preventDefault()
+    cancelAnimationFrame(this.raf)
+    this.raf = 0
+    useMolStore.getState().appendLog('err', tt({
+      zh: 'WebGL 渲染上下文丢失（GPU 重置或显存不足），正在等待浏览器恢复…',
+      en: 'WebGL context lost (GPU reset or memory pressure) — waiting for browser recovery…',
+    }))
+  }
+
+  private onContextRestored = () => {
+    if (this.disposed) return
+    this.resize()
+    this.sync(useMolStore.getState())
+    if (!this.raf) this.tick()
+    useMolStore.getState().appendLog('out', tt({
+      zh: 'WebGL 渲染上下文已恢复',
+      en: 'WebGL context restored',
+    }))
   }
 
   private resize() {
@@ -2336,6 +2362,87 @@ export class MolEngine {
   }
 
   /**
+   * V4-B：原位点突变 3D 侧链叠加预览（mutate 命令）。
+   * 将突变体最优 χ1 旋转异构体侧链重原子与共价键以半透明品红/元素色球棍叠加在原生位点，
+   * 并用红色/琥珀色虚线标出空间碰撞原子对（depthTest=false，包埋口袋内亦清晰可见）。
+   */
+  setMutantOverlay(overlay: {
+    mutationLabel: string
+    caPos: [number, number, number]
+    atoms: Array<{ name: string; el: string; pos: [number, number, number] }>
+    bonds: Array<[[number, number, number], [number, number, number]]>
+    clashes: Array<{ a: [number, number, number]; b: [number, number, number]; severe: boolean; distance: number }>
+  } | null) {
+    this.clearGroupChildren(this.mutantGroup)
+    if (!overlay) return
+
+    const elColor = (el: string): number => {
+      const u = el.toUpperCase()
+      if (u === 'N') return 0x2563eb
+      if (u === 'O') return 0xef4444
+      if (u === 'S') return 0xeab308
+      return 0xec4899 // 碳原子用亮品红以区别野生型侧链
+    }
+
+    // 1. 突变侧链原子球体
+    const upVec = new THREE.Vector3(0, 1, 0)
+    for (const a of overlay.atoms) {
+      const geo = new THREE.SphereGeometry(0.24, 16, 12)
+      const mat = new THREE.MeshStandardMaterial({
+        color: elColor(a.el),
+        roughness: 0.35,
+        metalness: 0.08,
+        transparent: true,
+        opacity: 0.92,
+      })
+      const mesh = new THREE.Mesh(geo, mat)
+      mesh.position.set(a.pos[0], a.pos[1], a.pos[2])
+      this.mutantGroup.add(mesh)
+    }
+
+    // 2. 突变侧链共价键圆柱（含 CA–CB）
+    for (const [p0, p1] of overlay.bonds) {
+      const v0 = new THREE.Vector3(p0[0], p0[1], p0[2])
+      const v1 = new THREE.Vector3(p1[0], p1[1], p1[2])
+      const diff = new THREE.Vector3().subVectors(v1, v0)
+      const len = diff.length()
+      if (len < 1e-4) continue
+      const geo = new THREE.CylinderGeometry(0.13, 0.13, len, 12)
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xec4899,
+        roughness: 0.35,
+        metalness: 0.05,
+        transparent: true,
+        opacity: 0.88,
+      })
+      const cyl = new THREE.Mesh(geo, mat)
+      cyl.position.addVectors(v0, v1).multiplyScalar(0.5)
+      cyl.quaternion.setFromUnitVectors(upVec, diff.normalize())
+      this.mutantGroup.add(cyl)
+    }
+
+    // 3. 空间碰撞虚线（严重碰撞红线、轻度碰撞琥珀线）
+    for (const cl of overlay.clashes) {
+      const geo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(cl.a[0], cl.a[1], cl.a[2]),
+        new THREE.Vector3(cl.b[0], cl.b[1], cl.b[2]),
+      ])
+      const mat = new THREE.LineDashedMaterial({
+        color: cl.severe ? 0xdc2626 : 0xf59e0b,
+        transparent: true,
+        opacity: cl.severe ? 0.96 : 0.8,
+        dashSize: 0.22,
+        gapSize: 0.14,
+        depthTest: false,
+      })
+      const line = new THREE.Line(geo, mat)
+      line.computeLineDistances()
+      line.renderOrder = 9
+      this.mutantGroup.add(line)
+    }
+  }
+
+  /**
    * 脂双层示意板（membrane 命令）：VMD/ChimeraX 惯例——磷脂头基双橙板 + 疏水核心灰板，
    * 沿活动结构主轴（通道轴）定向，中心取蛋白沿轴中点，平面尺寸贴合蛋白投影包围盒 +8Å。
    * 键控重建（settings/活动结构/结构 rev 变化才重建），与晶胞盒同模式。
@@ -3724,7 +3831,9 @@ export class MolEngine {
    *  变化即哈希失配重建。sync/buildRep 两侧均读 useMolStore.getState() 活状态，
    *  同一同步 tick 内必然一致（公式分叉 = 永不命中缓存，五处共用本方法唯一事实源） */
   private repDynSelKey(entry: StructureEntry, rep: RepConfig): string {
-    const sel = rep.selection
+    const sel = rep.excludeSelections?.length
+      ? `${rep.selection} ${rep.excludeSelections.join(' ')}`
+      : rep.selection
     if (!sel || !/[A-Za-z]/.test(sel)) return ''
     const store = useMolStore.getState()
     let out = ''
@@ -3783,8 +3892,19 @@ export class MolEngine {
           : x),
       }))
     }
-    // 过滤氢 / 水 / 隐藏链组（isolate / chains hide 链隔离：隐藏链组原子不进几何）
+    // 过滤 V4-C 表示法级局部隐藏排除掩码（hide <rep> <sel>）
     const mask = res.mask
+    if (rep.excludeSelections?.length) {
+      for (const exExpr of rep.excludeSelections) {
+        const exRes = evaluateSelection(exExpr, { structure: data, named })
+        if (!exRes.error) {
+          for (let i = 0; i < mask.length; i++) {
+            if (exRes.mask[i]) mask[i] = 0
+          }
+        }
+      }
+    }
+    // 过滤氢 / 水 / 隐藏链组（isolate / chains hide 链隔离：隐藏链组原子不进几何）
     const hiddenGroups = entry.hiddenChains?.length ? new Set(entry.hiddenChains) : null
     if (settings.hideHydrogens || settings.hideWater || hiddenGroups) {
       const cg = hiddenGroups ? atomChainGroups(data) : null
@@ -5246,6 +5366,8 @@ export class MolEngine {
     this.canvas.removeEventListener('contextmenu', this.onContextMenu)
     this.canvas.removeEventListener('dblclick', this.onDoubleClick)
     this.canvas.removeEventListener('pointerleave', this.onPointerLeave)
+    this.canvas.removeEventListener('webglcontextlost', this.onContextLost)
+    this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored)
     this.clearRubberBand()
     this.controls.dispose()
     // r98：label/measure/pickMarker/hbond/contact 组卫生收尾——Sprite 材质与
@@ -5262,6 +5384,7 @@ export class MolEngine {
     this.views.clear()
     this.symmetryGroups.clear()
     this.clearGroupChildren(this.poreGroup)
+    this.clearGroupChildren(this.mutantGroup)
     this.clearGroupChildren(this.membraneGroup)
     this.membraneBox = null
     // r98：measureGroup 含 Sprite（值标签）——Sprite 几何是 three 模块级共享资源，

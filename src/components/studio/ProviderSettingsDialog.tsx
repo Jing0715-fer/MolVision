@@ -23,6 +23,7 @@ import {
 import { cn } from '@/lib/utils'
 import { useI18n, tt, type DualText } from '@/i18n'
 import { providerNameText } from '@/lib/molecular/agent/provider-display'
+import { apiFetch } from '@/lib/api/client-fetch'
 
 // ———— 类型（与后端 ProviderStatus 对齐） ————
 
@@ -55,6 +56,8 @@ export interface ProviderInfo {
   hasApiKey: boolean
   hasBaseURLOverride: boolean
   effectiveModel: string
+  /** 可选视觉专用模型（仅携带视口截图轮次自动切换） */
+  visionModel?: string
   isDefault: boolean
   maskedKey: string | null
   envKeySource: boolean
@@ -163,7 +166,7 @@ export function ProviderSettingsDialog({ open, onOpenChange }: Props) {
   const refresh = useCallback(async () => {
     setLoading(true)
     try {
-      const res = await fetch('/api/agent/providers')
+      const res = await apiFetch('/api/agent/providers')
       if (!res.ok) return
       const data = (await res.json()) as { providers: ProviderInfo[] }
       setProviders(data.providers ?? [])
@@ -208,7 +211,7 @@ export function ProviderSettingsDialog({ open, onOpenChange }: Props) {
   const setDefault = async (id: string) => {
     // 注：仅切默认，不携带 timeoutMs——POST /api/agent/providers 的 setDefault 分支早退（服务端忽略其余字段），
     // 超时配置随各供应商 setProviderConfig 持久化，切默认无需重发（r65-c）
-    const res = await fetch('/api/agent/providers', {
+    const res = await apiFetch('/api/agent/providers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ providerId: id, setDefault: true }),
@@ -431,6 +434,8 @@ function ProviderDetail({
   const [timeoutSec, setTimeoutSec] = useState(() => initTimeoutSec(p))
   const [timeoutDirty, setTimeoutDirty] = useState(false)
   const [model, setModel] = useState(p.effectiveModel || p.defaultModel || '')
+  const [visionModel, setVisionModel] = useState(p.visionModel ?? '')
+  const [visionDirty, setVisionDirty] = useState(false)
   const [modelOpen, setModelOpen] = useState(false)
   const [modelQuery, setModelQuery] = useState('')
   const [probe, setProbe] = useState<ProbeState>({ status: 'idle', models: [], total: 0 })
@@ -452,7 +457,7 @@ function ProviderDetail({
     probeCtrlRef.current = ctrl
     setProbe({ status: 'loading', models: [], total: 0 })
     try {
-      const res = await fetch('/api/agent/providers/models', {
+      const res = await apiFetch('/api/agent/providers/models', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ providerId: p.id, apiKey: key || undefined, baseURL: baseURL.trim() || undefined }),
@@ -508,7 +513,7 @@ function ProviderDetail({
   const save = async () => {
     setSaving(true)
     try {
-      const res = await fetch('/api/agent/providers', {
+      const res = await apiFetch('/api/agent/providers', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -516,6 +521,7 @@ function ProviderDetail({
           apiKey: apiKey.trim() || undefined,
           baseURL: baseURL.trim() || undefined,
           defaultModel: model.trim() || undefined,
+          ...(visionDirty ? { visionModel: visionModel.trim() } : {}),
           // 超时：合法值显式落盘；主动清空发 0（越界哨兵 → 服务端钳制清除，回落分档默认）；未触碰不发送（保留存量）
           ...(timeoutDirty ? { timeoutMs: parseTimeoutMs(timeoutSec) } : {}),
           ...(probe.status === 'ok' && probe.models.length > 0 ? { discoveredModels: probe.models } : {}),
@@ -543,7 +549,7 @@ function ProviderDetail({
   const remove = async () => {
     setDeleting(true)
     try {
-      const res = await fetch(`/api/agent/providers?providerId=${p.id}`, { method: 'DELETE' })
+      const res = await apiFetch(`/api/agent/providers?providerId=${p.id}`, { method: 'DELETE' })
       if (!res.ok) {
         toast.error(tt({ zh: `删除失败（HTTP ${res.status}）`, en: `Delete failed (HTTP ${res.status})` }))
         return
@@ -551,6 +557,8 @@ function ProviderDetail({
       toast.success(tt({ zh: `已删除 ${tt(providerNameText(p))} 配置`, en: `Deleted ${tt(providerNameText(p))} configuration` }))
       setApiKey('')
       setModel(p.defaultModel || '')
+      setVisionModel('')
+      setVisionDirty(false)
       setProbe({ status: 'idle', models: [], total: 0 })
       lastProbedRef.current = ''
       onChanged()
@@ -762,6 +770,33 @@ function ProviderDetail({
             </p>
           )}
         </section>
+
+        {/* 视觉专用模型（可选双模型路由：仅在含 capture_viewport 截图轮次启用） */}
+        {p.id !== 'zai' && (
+          <section className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label htmlFor={`vision-${p.id}`} className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/80">
+                <Eye className="h-2.5 w-2.5" /> {t({ zh: '视觉专用模型（可选）', en: 'Vision Model (optional)' })}
+              </label>
+              <span className="text-[9px] text-muted-foreground/50">{t({ zh: '留空 = 与默认模型相同', en: 'Empty = same as default' })}</span>
+            </div>
+            <input
+              id={`vision-${p.id}`}
+              list={`vision-models-${p.id}`}
+              value={visionModel}
+              onChange={e => { setVisionModel(e.target.value); setVisionDirty(true) }}
+              placeholder={t({ zh: '例如 gpt-4o / qwen-vl-max（仅审图轮次自动切换）', en: 'e.g. gpt-4o / qwen-vl-max (used only on screenshot turns)' })}
+              spellCheck={false}
+              className="h-9 w-full rounded-md border border-border bg-background px-3 font-mono text-xs outline-none transition placeholder:text-muted-foreground/45 focus:border-ring/60 focus:ring-2 focus:ring-ring/25"
+            />
+            <datalist id={`vision-models-${p.id}`}>
+              {modelList.slice(0, 120).map(m => <option key={m.id} value={m.id} />)}
+            </datalist>
+            <p className="text-[9px] leading-relaxed text-muted-foreground/55">
+              {t({ zh: '平时工具调用仍用上方默认模型；仅当 ReAct 触发视口截图自检时自动切到此模型，兼顾速度与视觉判断质量。', en: 'Regular tool turns stay on the default model; switches here only when ReAct captures a viewport screenshot for visual inspection.' })}
+            </p>
+          </section>
+        )}
 
         {/* Base URL（高级） */}
         <section className="space-y-1.5">

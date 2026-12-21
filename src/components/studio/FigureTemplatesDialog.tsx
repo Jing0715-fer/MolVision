@@ -23,6 +23,7 @@ import {
 } from 'lucide-react'
 import { useMolStore, engineRef } from '@/lib/molecular/store'
 import { useI18n, tt, type DualText } from '@/i18n'
+import { apiFetch } from '@/lib/api/client-fetch'
 import {
   demoThenApply, explainCommand, FIGURE_CATEGORIES, FIGURE_TEMPLATES, runTemplateCommands,
   adaptTemplateCommands, logAdaptNotes, isStructureInStore, waitForCameraIdle, waitForStructureInStore,
@@ -599,7 +600,7 @@ function CalibrationPanel({ sourceUrl, commands, demo, onAccept }: {
         shrinkDataUrl(shot, 768),
       ])
       if (disposedRef.current) return
-      const res = await fetch('/api/templates/calibrate', {
+      const res = await apiFetch('/api/templates/calibrate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ target: targetJ, render: renderJ, commands }),
@@ -942,7 +943,7 @@ function UploadPanel({ onBack, onSaved, onPreviewApply, editTarget }: {
     try {
       // r97：客观色彩证据（客户端采样——失败退纯目测，不阻断解析）
       const hints = await extractImageHints(img.dataUrl).catch(() => null)
-      const res = await fetch('/api/templates/parse', {
+      const res = await apiFetch('/api/templates/parse', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ image: img.dataUrl, hints }),

@@ -65,16 +65,15 @@ const VERB_SHAPES: { verb: string; res: RegExp[] }[] = [
   { verb: 'preset', res: [/^preset\s+(cartoon|ballstick|spacefill|wireframe|surface|bindingsite|publication|hybrid|putty|interactive)$/i] },
   { verb: 'show', res: [
     /^(show|display)\s+(cartoon|putty|ballstick|sticks|lines|spacefill|surface|spheres|ribbons|hydrogens|waters|cell|everything|all)\b[^;]*$/i,
-    /^~display\b[^;]*$/i,
   ] },
   { verb: 'hide', res: [
     /^hide\s+(cartoon|putty|ballstick|sticks|lines|spacefill|surface|spheres|ribbons|hydrogens|waters|cell|everything|all)\b[^;]*$/i,
-    /^~show\b[^;]*$/i,
+    /^~(show|display)\b[^;]*$/i,
   ] },
   { verb: 'color', res: [/^colou?r\s+[a-z0-9#][^;]*$/i] },
   { verb: 'spectrum', res: [/^spectrum\s+(count|b|residue|ss)\s*,\s*(rainbow|blue_red|red_blue|cyan_maroon|greyscale|gray|blue_white_red|rainbow2|ramp)\b[^;]*$/i] },
   { verb: 'util', res: [/^util\s+(cbc|cnc|ss|cbss|cbao|cbaw)$/i] },
-  { verb: 'bg', res: [/^(bg|bgcolor)\s+[a-z][a-z0-9_]*$|^bg\s+#[0-9a-f]{3,8}$/i] },
+  { verb: 'bg', res: [/^(bg|bgcolor)\s+([a-z][a-z0-9_]*|#[0-9a-f]{3,8})$/i] },
   { verb: 'outline', res: [/^(outline|silhouettes)\s+(on|off)(\s+[0-9.]+\s+[0-9.]+)?$/i] },
   { verb: 'orient', res: [/^orient\b[^;]*$/i] },
   { verb: 'view', res: [
@@ -129,7 +128,7 @@ const VERB_SHAPES: { verb: string; res: RegExp[] }[] = [
   { verb: 'reset_colors', res: [/^reset_colors$/i] },
   { verb: 'scene', res: [/^scene\s+(save|update|del|next|prev|recall)\b[^;]*$|^scene\s+[a-z0-9_]+$/i] },
   { verb: 'membrane', res: [/^(membrane|lipid|bilayer)\s+(off|0|[0-9]{1,2}(\.[0-9]+)?)$/i, /^(membrane|lipid|bilayer)$/i] },
-  { verb: 'pore', res: [/^(pore|hole)$/i] },
+  { verb: 'pore', res: [/^(pore|hole)(\s+(off|[0-9]+(\.[0-9]+)?(\s+[0-9]+)?))?$/i] },
   { verb: 'ray', res: [/^ray(\s+[0-9]{3,4})?$/i] },
   { verb: 'use', res: [/^use\s+[a-z0-9_]+$/i] },
 ]
@@ -142,17 +141,24 @@ export function validateTemplateCommand(rawCmd: string): CommandCheck {
   if (!SEL_CHARS.test(cmd)) return { ok: false, reason: '含不受支持的字符（分号/反引号/$/花括号等）' }
   // ChimeraX 取反前缀（~display → hide）在 VERB_SHAPES 里按别名处理——先归一化首词
   const firstRaw = cmd.split(/\s+/)[0]?.toLowerCase() ?? ''
-  const verb =
-    firstRaw === '~display' ? 'hide'
-    : firstRaw === '~show' ? 'hide'
-    : firstRaw === '~label' ? 'label'
-    : /^(display|bgcolor|silhouettes|rotate|translate|distance|align|match)$/.test(firstRaw) && VERB_SHAPES.some(v => v.verb === ({
-      display: 'show', bgcolor: 'bg', silhouettes: 'outline', rotate: 'turn', translate: 'move', distance: 'measure', align: 'superpose', match: 'superpose',
-    } as Record<string, string>)[firstRaw])
-      ? ({
-        display: 'show', bgcolor: 'bg', silhouettes: 'outline', rotate: 'turn', translate: 'move', distance: 'measure', align: 'superpose', match: 'superpose',
-      } as Record<string, string>)[firstRaw]
-      : firstRaw
+  const ALIAS_MAP: Record<string, string> = {
+    '~display': 'hide',
+    '~show': 'hide',
+    '~label': 'label',
+    display: 'show',
+    bgcolor: 'bg',
+    colour: 'color',
+    silhouettes: 'outline',
+    rotate: 'turn',
+    translate: 'move',
+    distance: 'measure',
+    align: 'superpose',
+    match: 'superpose',
+    hole: 'pore',
+    lipid: 'membrane',
+    bilayer: 'membrane',
+  }
+  const verb = ALIAS_MAP[firstRaw] ?? firstRaw
   if (!TEMPLATE_VERBS.has(verb)) return { ok: false, reason: `动词不在图式模板白名单（${firstRaw}）` }
   const shapes = VERB_SHAPES.find(v => v.verb === verb)
   if (shapes && !shapes.res.some(re => re.test(cmd))) {

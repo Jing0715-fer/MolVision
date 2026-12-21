@@ -77,7 +77,11 @@ export async function POST(request: NextRequest) {
   }
   let body: ProbeBody
   try {
-    body = JSON.parse(bodyText) as ProbeBody
+    const parsed = JSON.parse(bodyText)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return NextResponse.json({ ok: false, error: errText(locale, '请求体必须是 JSON 对象', 'Request body must be a JSON object') }, { status: 400 })
+    }
+    body = parsed as ProbeBody
   } catch {
     return NextResponse.json({ ok: false, error: errText(locale, '请求体不是合法 JSON', 'Request body is not valid JSON') }, { status: 400 })
   }

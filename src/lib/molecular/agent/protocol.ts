@@ -5,14 +5,28 @@
 /** 一轮对话中的单条命令执行记录（前端展示与审计） */
 export interface AgentCmdRecord {
   cmd: string
-  /** pending=待执行 running=执行中 ok=完成 confirm=等待用户确认 rejected=用户拒绝 error=命令报错 blocked=白名单拒绝 */
-  status: 'pending' | 'running' | 'ok' | 'error' | 'confirm' | 'rejected' | 'blocked'
+  /** pending=待执行 running=执行中 ok=完成 confirm=等待用户确认 rejected=用户拒绝 error=命令报错 blocked=白名单拒绝 steering=中途纠偏 */
+  status: 'pending' | 'running' | 'ok' | 'error' | 'confirm' | 'rejected' | 'blocked' | 'steering'
   /** 执行后从控制台捕获的输出摘要（out/err，截断展示） */
   output?: string
   /** r110-b 跳转命令溯源：该命令由报告节点击跳转触发时记录节标签（如「口袋残基」，
    *  命令卡头部徽章「跳转自报告节 · X」用——跳转回放与常规命令同卡渲染，溯源让
    *  审计链可读：为什么突然多了一条 view 命令）。持久化字段（重载后徽章仍在）。 */
   sourceJump?: string
+  /** V2-B：本步实际成功执行的原始 MolVision 命令列表（无损支持批量命令导出 .pml 与存为自定义技能） */
+  executedCommands?: string[]
+}
+
+/** 单轮 Agent 执行的可观测指标（轮次、耗时、token 与命中模型） */
+export interface AgentTurnMetrics {
+  turns: number
+  durationMs: number
+  promptTokens?: number
+  completionTokens?: number
+  totalTokens?: number
+  cachedTokens?: number
+  model?: string
+  provider?: string
 }
 
 /** 聊天消息（持久化到 localStorage，上限 AGENT_CHAT_MAX） */
@@ -31,8 +45,15 @@ export interface AgentChatMessage {
   filled?: boolean
   /** 视觉自查消息附带的视口截图缩略图（JPEG data URL，≤320px 宽；持久化前剥离——体积） */
   image?: string
+  /** V2-B：2D 配体-蛋白互作示意图（SVG data URL）——独立字段，
+   *  不被同轮后续视口截图（JPEG）覆盖；持久化时保留（≤48KB），刷新后仍可查看/下载 */
+  plotSvg?: string
+  /** 推理模型的思考过程增量（reasoning_content / thinking_delta；持久化前剥离——体积） */
+  thinking?: string
   /** 流式生成中（打字机光标显示；持久化前剥离——中断重载不再是流式态） */
   streaming?: boolean
+  /** ReAct 轮次与耗时/token 统计微标 */
+  metrics?: AgentTurnMetrics
 }
 
 /** 后端 LLM 返回的决策（严格 JSON） */
@@ -132,3 +153,37 @@ export function extractPartialReply(text: string): string {
   if (!m?.[1]) return ''
   return decodeJsonEscapes(m[1])
 }
+
+// ———— Pi/ReAct 流式代理协议类型（客户端与服务端共用，零 Node 依赖） ————
+
+export interface ProxyToolDef {
+  name: string
+  description: string
+  parameters: Record<string, unknown>
+}
+
+export interface ProxyToolCall {
+  id: string
+  name: string
+  arguments: Record<string, unknown>
+}
+
+export type ProxyMessage =
+  | { role: 'user'; content: string }
+  | { role: 'assistant'; content: string; toolCalls?: ProxyToolCall[] }
+  | { role: 'tool'; toolCallId: string; toolName: string; content: string; isError?: boolean; image?: string }
+
+export interface ProxyUsage {
+  promptTokens?: number
+  completionTokens?: number
+  totalTokens?: number
+  cachedTokens?: number
+}
+
+export type ProxyStreamEvent =
+  | { type: 'thinking_delta'; delta: string }
+  | { type: 'text_delta'; delta: string }
+  | { type: 'tool_call'; call: ProxyToolCall }
+  | { type: 'done'; stopReason: 'stop' | 'tool_use'; provider: string; model: string; usage?: ProxyUsage }
+  | { type: 'error'; error: string }
+

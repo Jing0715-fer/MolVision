@@ -10,6 +10,7 @@ import { useEnsembleStore } from './ensemble-store'
 import { useRecordStore } from './record-store'
 import { runContactAnalysis, runBuriedSasa, runCrossContactAnalysis, runCrossBuriedSasa } from './contacts'
 import { runPore, clearPore, HOLE_NARROW, HOLE_MAX_GREEN } from './pore'
+import { computeMutantOverlayGeometry, parseMutationShorthand } from './mutation'
 import { usePoreStore } from './pore-store'
 import { useContactStore } from './contacts-store'
 import { useSasaStore } from './sasa-store'
@@ -564,7 +565,9 @@ export function runCommand(raw: string): void {
 
   if (cmd === 'load' || cmd === 'fetch') {
     const id = parts[1]
-    if (!id || !/^[0-9][a-z0-9]{3}$/i.test(id)) return err(tt({ zh: '用法: load <4位PDB编号>，如 load 4hhb', en: 'Usage: load <4-char PDB ID>, e.g. load 4hhb' }))
+    if (!id || (!/^[0-9][a-z0-9]{3}$/i.test(id) && !/^af[-:][a-z0-9]{6,10}$/i.test(id))) {
+      return err(tt({ zh: '用法: load <4位PDB编号 或 AF-UniProt编号>，如 load 4hhb / load AF-P69905', en: 'Usage: load <4-char PDB ID or AF-UniProt ID>, e.g. load 4hhb / load AF-P69905' }))
+    }
     void import('./loader').then(m => m.fetchPdbId(id))
     return
   }
@@ -657,7 +660,30 @@ export function runCommand(raw: string): void {
         if (probe.error) return err(tt({ zh: `选择表达式无效: ${probe.error}（"${selExpr}"）`, en: `Invalid selection expression: ${probe.error} ("${selExpr}")` }))
       }
     }
-    useMolStore.getState().addRep(useMolStore.getState().activeId!, { type: repType, selection: selExpr })
+    // V4-C：若现有同类型表示法的 excludeSelections 中包含该选区（或 show <rep> all），先解除局部隐藏避免重复建 rep
+    const stNow = useMolStore.getState()
+    const activeEntry = stNow.structures.find(x => x.id === stNow.activeId)
+    if (activeEntry) {
+      let restored = 0
+      for (const r of activeEntry.reps) {
+        if (r.type !== repType || !r.excludeSelections?.length) continue
+        if (selExpr === 'all') {
+          stNow.updateRep(activeEntry.id, r.id, { excludeSelections: undefined })
+          restored++
+        } else if (r.excludeSelections.includes(selExpr)) {
+          const nextEx = r.excludeSelections.filter(e => e !== selExpr)
+          stNow.updateRep(activeEntry.id, r.id, { excludeSelections: nextEx.length ? nextEx : undefined })
+          restored++
+        }
+      }
+      if (restored > 0) {
+        return ok(tt({
+          zh: `已恢复 ${restored} 个 ${tt(REP_LABELS[repType])} 表示中被局部隐藏的「${selExpr}」`,
+          en: `Restored locally hidden "${selExpr}" in ${restored} ${tt(REP_LABELS[repType])} representation(s)`,
+        }))
+      }
+    }
+    stNow.addRep(stNow.activeId!, { type: repType, selection: selExpr })
     ok(tt({ zh: `已添加 ${tt(REP_LABELS[repType])} 表示 (${selExpr})`, en: `${tt(REP_LABELS[repType])} representation added (${selExpr})` }))
     return
   }
@@ -679,19 +705,61 @@ export function runCommand(raw: string): void {
       useMolStore.getState().updateSettings({ showCell: false })
       return ok(tt({ zh: '晶胞盒已关闭（show cell 开启）', en: 'Unit cell hidden (show cell to show)' }))
     }
+    // PyMOL hide labels [, sel]：标签独立于表示法存储，不能落入下方「hide 全部」把场景表示法清空
+    if (arg === 'labels' || arg === 'label') {
+      useMolStore.getState().clearLabels()
+      return ok(tt({ zh: '标签已清除（hide labels；与 label off 同义）', en: 'Labels cleared (hide labels; same as label off)' }))
+    }
     const repType = REP_ALIASES[arg]
     const s = useMolStore.getState()
     const entry = s.structures.find(x => x.id === s.activeId)
     if (!entry) return err(tt({ zh: '没有加载结构', en: 'No structure loaded' }))
     const selExpr = joinSel(headWords.slice(1).join(' '), tail)
     if (repType) {
-      const reps = entry.reps.filter(r => r.type === repType && (!selExpr || r.selection === selExpr))
-      for (const r of reps) s.removeRep(entry.id, r.id)
-      return ok(tt({ zh: `已移除 ${reps.length} 个 ${tt(REP_LABELS[repType])} 表示`, en: `Removed ${reps.length} ${tt(REP_LABELS[repType])} representation(s)` }))
+      const exactReps = entry.reps.filter(r => r.type === repType && (!selExpr || r.selection === selExpr))
+      if (exactReps.length > 0) {
+        for (const r of exactReps) s.removeRep(entry.id, r.id)
+        return ok(tt({ zh: `已移除 ${exactReps.length} 个 ${tt(REP_LABELS[repType])} 表示`, en: `Removed ${exactReps.length} ${tt(REP_LABELS[repType])} representation(s)` }))
+      }
+      if (selExpr) {
+        // V4-C：表示法级局部隐藏——向同类型表示法的 excludeSelections 追加排除表达式（真正 PyMOL 局部 hide 语义）
+        const sameType = entry.reps.filter(r => r.type === repType)
+        if (sameType.length === 0) {
+          return ok(tt({
+            zh: `当前结构没有 ${tt(REP_LABELS[repType])} 表示，无需隐藏`,
+            en: `No ${tt(REP_LABELS[repType])} representation exists on this structure.`,
+          }))
+        }
+        const data = dataRegistry.get(entry.id)
+        let matchedAtoms = 0
+        if (data) {
+          const named = buildNamedMasks(entry.id, data)
+          const probe = evaluateSelection(selExpr, { structure: data, named })
+          if (probe.error) {
+            return err(tt({ zh: `局部隐藏选择表达式无效: ${probe.error}（"${selExpr}"）`, en: `Invalid hide selection: ${probe.error} ("${selExpr}")` }))
+          }
+          matchedAtoms = maskToIndices(probe.mask).length
+        }
+        for (const r of sameType) {
+          const nextEx = [...new Set([...(r.excludeSelections ?? []), selExpr])]
+          s.updateRep(entry.id, r.id, { excludeSelections: nextEx })
+        }
+        return ok(tt({
+          zh: `已从 ${sameType.length} 个 ${tt(REP_LABELS[repType])} 表示中局部隐藏「${selExpr}」（${matchedAtoms} 个原子；show ${arg} ${selExpr} 可恢复，hide ${arg} 移除整条表示）`,
+          en: `Locally hidden "${selExpr}" (${matchedAtoms} atoms) from ${sameType.length} ${tt(REP_LABELS[repType])} representation(s); restore with show ${arg} ${selExpr}`,
+        }))
+      }
+      return ok(tt({ zh: `当前结构没有 ${tt(REP_LABELS[repType])} 表示`, en: `No ${tt(REP_LABELS[repType])} representation to remove` }))
     }
-    // hide 全部
-    for (const r of [...entry.reps]) s.removeRep(entry.id, r.id)
-    return ok(tt({ zh: '已移除全部表示法', en: 'All representations removed' }))
+    // hide 全部（仅 hide / hide all / hide everything；未知表示名不再误清空全部表示法）
+    if (!arg || arg === 'all' || arg === 'everything') {
+      for (const r of [...entry.reps]) s.removeRep(entry.id, r.id)
+      return ok(tt({ zh: '已移除全部表示法', en: 'All representations removed' }))
+    }
+    return err(tt({
+      zh: `未知表示法 "${headWords[0]}"，场景未改动。可用: cartoon / ballstick / sticks / spacefill / lines / surface / putty；移除全部表示法用 hide all`,
+      en: `Unknown representation "${headWords[0]}" — nothing changed. Available: cartoon / ballstick / sticks / spacefill / lines / surface / putty; use hide all to remove every representation`,
+    }))
   }
 
   if (cmd === 'color' || cmd === 'colour') {
@@ -700,6 +768,10 @@ export function runCommand(raw: string): void {
     const headWords = head.split(/\s+/)
     const target = (headWords[0] ?? '').toLowerCase()
     const selExpr = joinSel(headWords.slice(1).join(' '), tail)
+    // PyMOL 兼容：color bfactor, rainbow / color b, bwr 自动转译为 spectrum b, <palette>
+    if ((target === 'bfactor' || target === 'b') && /^(rainbow|bwr|red_white_blue|blue_white_red|viridis|plasma|magma|cyan_magenta)$/i.test(selExpr.trim())) {
+      return runCommand(`spectrum b, ${selExpr.trim()}`)
+    }
     const scheme = SCHEME_ALIASES[target]
     const css = parseCssColor(target)
     if (!scheme && !css) return err(tt({ zh: `未知颜色 "${headWords[0]}"。可用方案: ${Object.keys(SCHEME_ALIASES).join(', ')} 或 #hex / 颜色名`, en: `Unknown color "${headWords[0]}". Available schemes: ${Object.keys(SCHEME_ALIASES).join(', ')} or #hex / color names` }))
@@ -983,10 +1055,18 @@ export function runCommand(raw: string): void {
   }
 
   if (cmd === 'label') {
+    const rawArg = input.slice(parts[0].length).trim()
     const arg = (parts[1] ?? 'on').toLowerCase()
     if (arg === 'off' || arg === 'clear') {
       useMolStore.getState().clearLabels()
       return ok(tt({ zh: '标签已清除', en: 'Labels cleared' }))
+    }
+    // 仅支持 label on / label off：PyMOL 的 label <选择>, "文本" 会静默误标当前选择，给出可执行纠偏提示
+    if (rawArg && arg !== 'on') {
+      return err(tt({
+        zh: 'label 仅支持 label on | label off（标记/清除当前选择）；标记特定残基请先 select <选择表达式> 再 label on，清除全部标签用 label off 或 hide labels',
+        en: 'label only supports label on | label off (label/clear the current selection); to label specific residues run select <expression> then label on; clear all labels with label off or hide labels',
+      }))
     }
     const s = useMolStore.getState()
     if (!s.selection.structureId || !s.selection.indices.length) return err(tt({ zh: '请先选择原子', en: 'Select atoms first' }))
@@ -1092,19 +1172,105 @@ export function runCommand(raw: string): void {
     const idx = maskToIndices(r.mask)
     if (!idx.length) return err(tt({ zh: `选择 "${expr}" 命中 0 个原子`, en: `Selection "${expr}" matched 0 atoms` }))
     if (!['b', 'q', 'name'].includes(field)) return err(tt({ zh: `alter 暂支持 b / q / name（当前 "${field}"）——改坐标在本工具无意义（叠合/变换有专用命令）`, en: `alter currently supports b / q / name (got "${field}") — editing coordinates is meaningless here (superpose/transform have dedicated commands)` }))
-    // 数值表达式：数字/简单算术 + b/q 原值引用（先替换再校验，防 b=b+10 被字符集否决）
+    // 数值表达式：纯递归下降算术求值器（零 new Function / 零 unsafe-eval，支持 + - * / 括号、一元正负号与 b/q 原值引用；
+    // 一次性编译成 AST 闭包供全量原子复用，彻底规避逐原子动态编译卡顿及负值替换产生 1--5 语法崩溃）
+    let evalNumeric: ((b: number, q: number) => number) | null = null
     if (field !== 'name') {
-      const probe = valExpr.replace(/\bb\b/g, '1').replace(/\bq\b/g, '1')
-      if (!/^[\d.+\-*/()\s]+$/.test(probe)) return err(tt({ zh: `数值表达式非法 "${valExpr}"（仅数字、+ - * / 括号与 b/q 原值引用）`, en: `Invalid numeric expression "${valExpr}" (digits, + - * / parentheses, and b/q self-reference only)` }))
-      try { new Function(`return (${probe})`)() } catch { return err(tt({ zh: `数值表达式无法求值 "${valExpr}"`, en: `Numeric expression cannot be evaluated "${valExpr}"` })) }
+      type Token = { t: 'num'; v: number } | { t: 'var'; v: 'b' | 'q' } | { t: 'op'; v: '+' | '-' | '*' | '/' | '(' | ')' }
+      const tokens: Token[] = []
+      let pos = 0
+      let lexOk = true
+      while (pos < valExpr.length) {
+        const ch = valExpr[pos]
+        if (/\s/.test(ch)) { pos++; continue }
+        if (ch === '+' || ch === '-' || ch === '*' || ch === '/' || ch === '(' || ch === ')') {
+          tokens.push({ t: 'op', v: ch }); pos++; continue
+        }
+        if ((ch >= '0' && ch <= '9') || ch === '.') {
+          const start = pos
+          let dots = 0
+          while (pos < valExpr.length && ((valExpr[pos] >= '0' && valExpr[pos] <= '9') || valExpr[pos] === '.')) {
+            if (valExpr[pos] === '.') dots++
+            pos++
+          }
+          const num = Number(valExpr.slice(start, pos))
+          if (dots > 1 || !Number.isFinite(num)) { lexOk = false; break }
+          tokens.push({ t: 'num', v: num }); continue
+        }
+        if ((ch === 'b' || ch === 'q') && (pos + 1 >= valExpr.length || !/[a-zA-Z0-9_]/.test(valExpr[pos + 1]))) {
+          tokens.push({ t: 'var', v: ch }); pos++; continue
+        }
+        lexOk = false; break
+      }
+      if (!lexOk || tokens.length === 0) {
+        return err(tt({ zh: `数值表达式非法 "${valExpr}"（仅数字、+ - * / 括号与 b/q 原值引用）`, en: `Invalid numeric expression "${valExpr}" (digits, + - * / parentheses, and b/q self-reference only)` }))
+      }
+      let idxTok = 0
+      type ExprFn = (b: number, q: number) => number
+      const parseExpr = (): ExprFn => {
+        let left = parseTerm()
+        while (idxTok < tokens.length) {
+          const tk = tokens[idxTok]
+          if (tk.t === 'op' && (tk.v === '+' || tk.v === '-')) {
+            idxTok++
+            const right = parseTerm()
+            const prev = left
+            left = tk.v === '+' ? (b, q) => prev(b, q) + right(b, q) : (b, q) => prev(b, q) - right(b, q)
+          } else break
+        }
+        return left
+      }
+      const parseTerm = (): ExprFn => {
+        let left = parseUnary()
+        while (idxTok < tokens.length) {
+          const tk = tokens[idxTok]
+          if (tk.t === 'op' && (tk.v === '*' || tk.v === '/')) {
+            idxTok++
+            const right = parseUnary()
+            const prev = left
+            left = tk.v === '*' ? (b, q) => prev(b, q) * right(b, q) : (b, q) => prev(b, q) / right(b, q)
+          } else break
+        }
+        return left
+      }
+      const parseUnary = (): ExprFn => {
+        const tk = tokens[idxTok]
+        if (tk && tk.t === 'op' && (tk.v === '+' || tk.v === '-')) {
+          idxTok++
+          const inner = parseUnary()
+          return tk.v === '-' ? (b, q) => -inner(b, q) : inner
+        }
+        return parsePrimary()
+      }
+      const parsePrimary = (): ExprFn => {
+        const tk = tokens[idxTok]
+        if (!tk) throw new Error('unexpected end')
+        if (tk.t === 'num') { idxTok++; const n = tk.v; return () => n }
+        if (tk.t === 'var') { idxTok++; return tk.v === 'b' ? (b) => b : (_b, q) => q }
+        if (tk.t === 'op' && tk.v === '(') {
+          idxTok++
+          const inner = parseExpr()
+          const close = tokens[idxTok]
+          if (!close || close.t !== 'op' || close.v !== ')') throw new Error('unclosed paren')
+          idxTok++
+          return inner
+        }
+        throw new Error('unexpected token')
+      }
+      try {
+        const fn = parseExpr()
+        if (idxTok !== tokens.length) throw new Error('trailing tokens')
+        fn(1, 1) // 试求值验证结构完整
+        evalNumeric = fn
+      } catch {
+        return err(tt({ zh: `数值表达式无法求值 "${valExpr}"`, en: `Numeric expression cannot be evaluated "${valExpr}"` }))
+      }
     }
     let n = 0
     for (const i of idx) {
       if (field === 'name') { data.atoms.names[i] = valExpr.replace(/^["']|["']$/g, '') }
       else {
-        // 支持 b=b+5 形式（valExpr 引用原值）
-        const raw = valExpr.replace(/\bb\b/g, String(data.atoms.bfactors[i])).replace(/\bq\b/g, String(data.atoms.occupancies[i]))
-        const v = new Function(`return (${raw})`)() as number
+        const v = evalNumeric!(data.atoms.bfactors[i], data.atoms.occupancies[i])
         if (!isFinite(v)) continue
         if (field === 'b') data.atoms.bfactors[i] = v
         else data.atoms.occupancies[i] = Math.min(1, Math.max(0, v))
@@ -1615,8 +1781,9 @@ export function runCommand(raw: string): void {
   }
 
   if (cmd === 'set') {
-    const key = (parts[1] ?? '').toLowerCase()
-    const rawVal = parts.slice(2).join(' ').trim()
+    // 容忍 PyMOL 逗号语法：set transparency, 0.25
+    const key = (parts[1] ?? '').toLowerCase().replace(/,+$/, '')
+    const rawVal = parts.slice(2).join(' ').trim().replace(/^,\s*/, '')
     if (!key || !rawVal) return err(tt({ zh: '用法：set <项> <值>。可用：ambient / direct / fill / specular / fog / fog_strength / fov / spin_speed / transition / quality / stereo / axes / outline / outline_strength / outline_thickness / fps / auto_perf / cap_color / cap_shading / transparency / sphere_scale / stick_radius / cartoon_width / bg_follow', en: 'Usage: set <key> <value>. Available: ambient / direct / fill / specular / fog / fog_strength / fov / spin_speed / transition / quality / stereo / axes / outline / outline_strength / outline_thickness / fps / auto_perf / cap_color / cap_shading / transparency / sphere_scale / stick_radius / cartoon_width / bg_follow' }))
     const s = useMolStore.getState()
     const num = parseFloat(rawVal)
@@ -1860,6 +2027,40 @@ export function runCommand(raw: string): void {
     ok(tt({ zh: `收缩点（最窄）半径 ${result.constriction.r.toFixed(2)} Å @ 轴向 ${result.constriction.t.toFixed(1)} Å——分区：红(过窄<${HOLE_NARROW}) ${nNarrow} 点 · 绿(可过) ${nMid} 点 · 蓝(宽敞>${HOLE_MAX_GREEN}) ${nWide} 点；视口右侧剖面卡可读图，pore off 清除`, en: `Constriction (narrowest) radius ${result.constriction.r.toFixed(2)} Å at axial ${result.constriction.t.toFixed(1)} Å — zones: red(narrow<${HOLE_NARROW}) ${nNarrow} pts · green(passable) ${nMid} pts · blue(wide>${HOLE_MAX_GREEN}) ${nWide} pts; read the chart in the viewport profile card; pore off clears` }))
     ok(tt({ zh: '适合离子通道/膜蛋白（如 load 1bl8 KcsA / load 9p6b 人源 TRPV1 / load 1fx8 GlpF）；叠合或 morph 后请重算；配 membrane 命令画脂双层语境（膜心自动对准跨膜腰窗）', en: 'Best for ion channels / membrane proteins (e.g. load 1bl8 KcsA / load 9p6b human TRPV1 / load 1fx8 GlpF); recompute after superpose or morph; pair with the membrane command for the bilayer context (slab auto-centered on the TM waist)' }))
     return
+  }
+
+  if (cmd === 'mutate' || cmd === 'mut') {
+    // V4-B：原位点突变 3D 侧链叠加预览（mutate A:H58W | mutate A 58 W | mutate off）
+    const rest = parts.slice(1)
+    const first = (rest[0] ?? '').toLowerCase()
+    if (!first || first === 'off' || first === 'clear' || first === 'reset' || first === '0') {
+      engineRef.current?.setMutantOverlay(null)
+      return ok(tt({ zh: '已清除 3D 突变侧链叠加层与碰撞虚线', en: 'Cleared 3D mutant side-chain overlay and clash lines' }))
+    }
+    const st = useMolStore.getState()
+    const activeId = st.activeId ?? st.structures[0]?.id
+    const data = activeId ? dataRegistry.get(activeId) : undefined
+    if (!data) return err(tt({ zh: '请先加载结构再执行 mutate（如 load 4hhb）', en: 'Load a structure first before running mutate (e.g. load 4hhb)' }))
+
+    let parsed: { chain: string; resSeq: number; toRes: string } | null = null
+    if (rest.length >= 3 && !isNaN(Number(rest[1]))) {
+      parsed = { chain: rest[0].toUpperCase(), resSeq: Math.round(Number(rest[1])), toRes: rest[2] }
+    } else {
+      parsed = parseMutationShorthand(rest.join(''), data)
+    }
+    if (!parsed) {
+      return err(tt({ zh: '用法：mutate A:H58W（或 mutate A 58 TRP），清除用 mutate off', en: 'Usage: mutate A:H58W (or mutate A 58 TRP); clear with mutate off' }))
+    }
+
+    const res = computeMutantOverlayGeometry(data, parsed)
+    if ('error' in res) return err(res.error)
+    engineRef.current?.setMutantOverlay(res.overlay)
+    const r = res.result
+    const chiStr = r.bestRotamerChi1Deg !== null ? `χ1=${r.bestRotamerChi1Deg}°` : '无 χ1'
+    return ok(tt({
+      zh: `3D 突变叠加已渲染：${r.mutationLabel}（${chiStr} · 碰撞 ${r.clashCount} 处/${r.severeClashCount} 严重 · ${r.verdict}），品红球棍为突变侧链、红虚线为严重碰撞；清除用 mutate off`,
+      en: `3D mutant overlay rendered: ${r.mutationLabel} (${chiStr} · ${r.clashCount} clash(es)/${r.severeClashCount} severe · ${r.verdict}); magenta sticks = mutant side chain, red dashes = severe clashes; clear with mutate off`,
+    }))
   }
 
   if (cmd === 'membrane' || cmd === 'lipid' || cmd === 'bilayer') {

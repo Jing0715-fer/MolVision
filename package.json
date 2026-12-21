@@ -4,8 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build && cp -r .next/static .next/standalone/.next/ && cp -r public .next/standalone/",
-    "start": "bun .next/standalone/server.js",
+    "build": "next build && node scripts/patch-standalone.js",
+    "start": "node scripts/start-standalone.js",
     "lint": "eslint .",
     "guards": "bash scripts/regression-guards.sh",
     "smoke": "bash scripts/smoke.sh",

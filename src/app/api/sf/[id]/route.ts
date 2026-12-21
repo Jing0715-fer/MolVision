@@ -2,6 +2,7 @@
 import { NextResponse } from 'next/server'
 import { cookies, headers } from 'next/headers'
 import { LOCALE_COOKIE, type Locale } from '@/i18n/locales'
+import { readResponseCapped } from '@/lib/api/read-body'
 
 /** 请求级语言检测（与 layout 同规则）：cookie > Accept-Language —— 错误文案随界面语言 */
 async function detectLocale(): Promise<Locale> {
@@ -42,14 +43,15 @@ export async function GET(
     // SF 文件普遍 >2MB，超出 Next.js data cache 上限会刷警告 —— 显式 no-store（走 OS 级 fetch 缓存语义）
     const res = await fetch(`https://files.rcsb.org/download/${pdbId}-sf.cif`, { headers: headers_, cache: 'no-store', signal: AbortSignal.timeout(UPSTREAM_TIMEOUT) })
     if (res.ok) {
-      // 体积预检：content-length 命中即拒（不读 body）；无头时读完再验
+      // 体积预检：content-length 命中即拒；chunked 无头时由 readResponseCapped 流式限长防 OOM
       const cl = Number(res.headers.get('content-length') ?? '0')
-      if (cl > MAX_BYTES) {
+      if (Number.isFinite(cl) && cl > MAX_BYTES) {
         if (res.body) void res.body.cancel().catch(() => {})
         return oversize(locale, cl)
       }
-      const text = await res.text()
-      if (text.length > MAX_BYTES) return oversize(locale, text.length)
+      const read = await readResponseCapped(res, MAX_BYTES)
+      if (!read.ok) return oversize(locale, read.bytes)
+      const text = read.text
       if (text.length < 200 || !text.includes('_refln')) {
         return NextResponse.json({ error: errText(locale, `PDB ${pdbId} 结构因子文件无反射数据`, `PDB ${pdbId} structure-factor file has no reflection data`) }, { status: 422 })
       }

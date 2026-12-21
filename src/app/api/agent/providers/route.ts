@@ -66,9 +66,13 @@ export async function POST(request: NextRequest) {
   if (bodyText === null) {
     return NextResponse.json({ error: err413 }, { status: 413 })
   }
-  let body: { providerId?: string; apiKey?: string; baseURL?: string; defaultModel?: string; timeoutMs?: number; discoveredModels?: unknown; setDefault?: boolean }
+  let body: { providerId?: string; apiKey?: string; baseURL?: string; defaultModel?: string; visionModel?: string; timeoutMs?: number; discoveredModels?: unknown; setDefault?: boolean }
   try {
-    body = JSON.parse(bodyText)
+    const parsed = JSON.parse(bodyText)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return NextResponse.json({ error: errText(locale, '请求体必须是 JSON 对象', 'Request body must be a JSON object') }, { status: 400 })
+    }
+    body = parsed
   } catch {
     return NextResponse.json({ error: errText(locale, '请求体不是合法 JSON', 'Request body is not valid JSON') }, { status: 400 })
   }
@@ -80,8 +84,8 @@ export async function POST(request: NextRequest) {
   // r99-main：字符串字段类型白名单——旧版只查值域不查类型，apiKey: 123 / baseURL: {}
   // 在下游 .trim() 抛 TypeError → 500 裸异常页（实测复现）。统一 400 双语
   const badStr = (v: unknown) => v !== undefined && v !== null && typeof v !== 'string'
-  if (badStr(body.providerId) || badStr(body.apiKey) || badStr(body.baseURL) || badStr(body.defaultModel)) {
-    return NextResponse.json({ error: errText(locale, '字段类型非法（providerId/apiKey/baseURL/defaultModel 须为字符串）', 'Invalid field types (providerId/apiKey/baseURL/defaultModel must be strings)') }, { status: 400 })
+  if (badStr(body.providerId) || badStr(body.apiKey) || badStr(body.baseURL) || badStr(body.defaultModel) || badStr(body.visionModel)) {
+    return NextResponse.json({ error: errText(locale, '字段类型非法（providerId/apiKey/baseURL/defaultModel/visionModel 须为字符串）', 'Invalid field types (providerId/apiKey/baseURL/defaultModel/visionModel must be strings)') }, { status: 400 })
   }
 
   if (body.setDefault && body.providerId) {
@@ -109,6 +113,7 @@ export async function POST(request: NextRequest) {
     apiKey: body.apiKey,
     baseURL: body.baseURL,
     defaultModel: body.defaultModel,
+    ...(body.visionModel !== undefined ? { visionModel: body.visionModel } : {}),
     ...(body.timeoutMs !== undefined ? { timeoutMs: body.timeoutMs } : {}),
     ...(discoveredModels !== undefined ? { discoveredModels } : {}),
   })

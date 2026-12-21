@@ -6,13 +6,13 @@
 // 修正命令本身还会被再自查一轮（有界双轮：修到效果理想为止，不无限循环）
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Ban, Bot, Check, ChevronDown, Clock, CornerDownRight, Eye, EyeOff, HardDriveDownload, Loader2, MessageSquarePlus, MousePointerClick, Pencil, Pin, RotateCw, Send, Sparkles, Square, Trash2, X, AlertTriangle, Settings2,
+  Ban, BookmarkPlus, Bot, Check, ChevronDown, Clock, Copy, CornerDownRight, Eye, EyeOff, FileCode2, FileText, HardDriveDownload, Loader2, MessageSquarePlus, MousePointerClick, Pencil, Pin, Plus, RotateCcw, RotateCw, Send, Sparkles, Square, Trash2, X, AlertTriangle, Settings2,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useMolStore, engineRef } from '@/lib/molecular/store'
 // r117-c：待恢复态「一键载入最近结构」——复用会话恢复同一代码路径（restoreSession）
-import { restoreSession, sessionSnapshot } from '@/lib/molecular/session'
+import { captureSessionData, restoreSession, restoreSceneSnapshot, sessionSnapshot, type SessionData } from '@/lib/molecular/session'
 import { buildSceneContext } from '@/lib/molecular/agent/context'
 import { classifyCmd, execAgentCmd, splitCommands } from '@/lib/molecular/agent/runner'
 import { SESSIONS_MAX, sessionTimeLabel, useAgentChatStore } from '@/lib/molecular/agent/chat-store'
@@ -23,11 +23,34 @@ import {
 // r107-b 两段式：buildReportFillPrompt 组回填消息（命令回执 → 实测数值）
 // r109-b 报告节跳转：reportSectionJumpCmd 解析节点击命令（回放该消息成功命令 + 静态兜底）
 import { AGENT_SKILLS, matchSkill, isSkillReport, buildReportFillPrompt, reportSectionJumpCmd, previewExprFromJumpCmd, type AgentSkill } from '@/lib/molecular/agent/skills'
+import { findAgentSkillById, matchAllSkills, useCustomSkillsStore } from '@/lib/molecular/agent/custom-skills'
+import { buildReproduciblePmlScript, buildSessionHtmlReport, downloadTextFile, extractMessageCommands } from '@/lib/molecular/agent/workflow-export'
 // r107-b 运行时补充数值源：氢键网络实时计数（状态徽章同源——回执文本之外的数值补充）
 import { useHBondStore } from '@/lib/molecular/hbond-store'
 import { ProviderSettingsDialog, type ProviderInfo } from './ProviderSettingsDialog'
+import { CustomSkillDialog } from './CustomSkillDialog'
 import { cn } from '@/lib/utils'
-import { useI18n, tt, type DualText } from '@/i18n'
+import { useI18n, useI18nStore, tt, type DualText } from '@/i18n'
+import { apiFetch } from '@/lib/api/client-fetch'
+import { MolAgentRuntime, getActiveMolRuntime } from '@/lib/molecular/agent/pi-runtime'
+import { buildReactSystemPrompt } from '@/lib/molecular/agent/prompts'
+
+/** 判定上游错误是否表示「模型/网关不支持原生 Tool Calling」（触发自动回退 Classic 兼容路径） */
+const TOOL_UNSUPPORTED_RE = /tool[_ -]?(call|use)|function[_ -]?call|tools?.*not support|unsupported.*tool|does not support tools/i
+
+/** 每轮 Agent 执行前自动保存的内存场景快照（最多保留最近 10 轮，不写 localStorage；跨面板重挂保留） */
+const TURN_UNDO_SNAPSHOTS = new Map<string, SessionData>()
+function saveTurnUndoSnapshot(msgId: string, snap: SessionData) {
+  TURN_UNDO_SNAPSHOTS.set(msgId, snap)
+  while (TURN_UNDO_SNAPSHOTS.size > 10) {
+    const oldest = TURN_UNDO_SNAPSHOTS.keys().next().value
+    if (oldest === undefined) break
+    TURN_UNDO_SNAPSHOTS.delete(oldest)
+  }
+}
+
+/** ReAct 挂起确认的命令卡片映射：`${msgId}:${cmdIdx}` -> tool callId（跨重挂保留，点击确认/跳过自动续跑） */
+const ACTIVE_CONFIRM_CALLS = new Map<string, string>()
 
 /** 分类建议（空状态展示——覆盖渲染 / 聚焦 / 分析 / 构象四类工作流） */
 const SUGGESTION_GROUPS: { label: DualText; items: DualText[] }[] = [
@@ -86,7 +109,7 @@ async function callAgent(
   skillId?: string,
 ): Promise<AgentDecision | null> {
   try {
-    const res = await fetch('/api/agent', {
+    const res = await apiFetch('/api/agent', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(visual ? { messages: apiMessages, scene, memory, image: visual.image, goal: visual.goal, imageBefore: visual.imageBefore } : { messages: apiMessages, scene, memory, skillId }),
@@ -117,7 +140,7 @@ async function callAgentStream(
 ): Promise<StreamResult> {
   let acc = ''
   try {
-    const res = await fetch('/api/agent', {
+    const res = await apiFetch('/api/agent', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ messages: apiMessages, scene, memory: opts.memory, skillId: opts.skillId, stream: true }),
@@ -135,28 +158,39 @@ async function callAgentStream(
     const reader = res.body.getReader()
     const decoder = new TextDecoder()
     let buf = ''
+    const handleLine = (line: string): StreamResult | null => {
+      if (!line.trim()) return null
+      let ev: AgentStreamEvent
+      try { ev = JSON.parse(line) as AgentStreamEvent } catch { return null }
+      if (ev.t === 'd') {
+        const first = acc === ''
+        acc += ev.v
+        if (first) opts.onFirstDelta?.()
+        opts.onDelta?.(acc)
+      } else if (ev.t === 'end') {
+        return { kind: 'decision', decision: ev.decision }
+      } else if (ev.t === 'err') {
+        toast.error(`${tt({ zh: 'AI 助手出错：', en: 'AI assistant error: ' })}${ev.error}`)
+        return { kind: 'error', partial: acc, err: ev.error }
+      }
+      return null
+    }
     for (;;) {
       const { done, value } = await reader.read()
       if (done) break
       buf += decoder.decode(value, { stream: true })
-      const lines = buf.split('\n')
+      const lines = buf.split(/\r?\n/)
       buf = lines.pop() ?? ''
       for (const line of lines) {
-        if (!line.trim()) continue
-        let ev: AgentStreamEvent
-        try { ev = JSON.parse(line) as AgentStreamEvent } catch { continue }
-        if (ev.t === 'd') {
-          const first = acc === ''
-          acc += ev.v
-          if (first) opts.onFirstDelta?.()
-          opts.onDelta?.(acc)
-        } else if (ev.t === 'end') {
-          return { kind: 'decision', decision: ev.decision }
-        } else if (ev.t === 'err') {
-          toast.error(`${tt({ zh: 'AI 助手出错：', en: 'AI assistant error: ' })}${ev.error}`)
-          return { kind: 'error', partial: acc, err: ev.error }
-        }
+        const res = handleLine(line)
+        if (res) return res
       }
+    }
+    // 终局 flush：消费多字节尾段与无尾换行符的最后一条 NDJSON 事件
+    buf += decoder.decode()
+    if (buf.trim()) {
+      const res = handleLine(buf)
+      if (res) return res
     }
     // 流意外结束（无 end 事件）：用累积文本打捞纯文本决策
     if (acc.trim().length > 4) {
@@ -189,6 +223,7 @@ function CmdStatusIcon({ status }: { status: AgentCmdRecord['status'] }) {
     case 'ok': return <Check className="h-3 w-3 shrink-0 text-emerald-500" />
     case 'error': return <X className="h-3 w-3 shrink-0 text-red-500" />
     case 'confirm': return <AlertTriangle className="h-3 w-3 shrink-0 text-amber-500" />
+    case 'steering': return <CornerDownRight className="h-3 w-3 shrink-0 text-amber-500" />
     case 'blocked': return <Ban className="h-3 w-3 shrink-0 text-muted-foreground" />
     default: return <Clock className="h-3 w-3 shrink-0 text-muted-foreground/60" />
   }
@@ -382,6 +417,10 @@ export function AgentPanel({ float = false }: { float?: boolean }) {
   // r106 技能选择器：点选芯片强制绑定 skillId（优先于自然语言匹配——不依赖措辞也能
   // 走标准流程）；面板局部态（不持久化：面板重挂即回自然语言匹配的默认行为）
   const [pinnedSkill, setPinnedSkill] = useState<string | null>(null)
+  const customSkills = useCustomSkillsStore(s => s.skills)
+  const allSkills = useMemo(() => [...AGENT_SKILLS, ...customSkills], [customSkills])
+  const [customSkillOpen, setCustomSkillOpen] = useState(false)
+  const [customSkillPrefill, setCustomSkillPrefill] = useState<{ name?: string; description?: string; commands?: string[] } | null>(null)
   const [skillPickerOpen, setSkillPickerOpen] = useState(false)
   // r108-d 技能使用计数（会话内派生值—— msgs 中 skillId 出现次数；弹层项右侧徽章展示，
   // key 变化复用 probe-pop 弹跳——计数增加时新徽章弹入；必须在 early return 之前调用）
@@ -392,12 +431,14 @@ export function AgentPanel({ float = false }: { float?: boolean }) {
   }, [msgs])
   const scrollRef = useRef<HTMLDivElement>(null)
   const taRef = useRef<HTMLTextAreaElement>(null)
-  /** 当前流式请求的中断器（停止生成按钮） */
+  /** 当前流式请求的中断器（停止生成按钮，Classic 模式） */
   const abortRef = useRef<AbortController | null>(null)
-  // r99-f2：卸载即中止在飞的流式请求（与 r98-f3 UploadPanel 同款）——旧版只有停止
-  // 按钮路径可达 abort：面板随视图切换卸载后停止钮不可达，在飞请求悬挂到流自然结束；
-  // 且重挂实例的 abortRef 为 null，旧流彻底失控（busy 卡亮但按停止无响应）
-  useEffect(() => () => abortRef.current?.abort(), [])
+  // 卸载仅中止 Classic 流式请求；ReAct 运行时是模块级单例（getActiveMolRuntime）——
+  // 欢迎页首发 load 触发「欢迎页 → 工作台」切换时面板卸载重挂，ReAct 运行不中断，
+  // 新挂载的实例仍可 steering / abort（store 本身也是模块级，完成态照常回写）
+  useEffect(() => () => {
+    abortRef.current?.abort()
+  }, [])
 
   // Ctrl/Cmd+J 全局开关（欢迎页与工作台通用——与 Ctrl+K 命令面板同族的互斥修饰键规范）
   useEffect(() => {
@@ -416,7 +457,7 @@ export function AgentPanel({ float = false }: { float?: boolean }) {
     if (!open || provider) return
     void (async () => {
       try {
-        const res = await fetch('/api/agent/providers')
+        const res = await apiFetch('/api/agent/providers')
         if (!res.ok) return
         const data = (await res.json()) as { providers: ProviderInfo[] }
         setProvider(data.providers?.find(p => p.isDefault) ?? data.providers?.[0] ?? null)
@@ -708,7 +749,20 @@ export function AgentPanel({ float = false }: { float?: boolean }) {
 
   const send = useCallback(async (text: string) => {
     const q = text.trim()
-    if (!q || busy) return
+    if (!q) return
+    // ReAct 运行中途纠偏（Pi steering 队列）：不阻断当前工具批，结束后自动注入下一轮
+    // 不再追加末尾独立用户气泡，改由 runtime 的 steering_queued/steering_injected 事件
+    // 原地写入当前助手消息的命令时间线，与真实工具执行顺序一致
+    if (busy) {
+      const activeRt = getActiveMolRuntime()
+      if (activeRt) {
+        activeRt.steer(q)
+        setInput('')
+        if (taRef.current) taRef.current.style.height = 'auto'
+        toast.info(tt({ zh: '已加入纠偏队列，本步工具完成后立即生效', en: 'Queued steering instruction — applies after current tool step' }))
+      }
+      return
+    }
     setInput('')
     // r99-main：发送后输入框高度复位——高度由 onTaInput 指令式管理，值清空不受 React
     // 管控，多行输入发送后保持撑高直到下次键入才缩回
@@ -720,8 +774,10 @@ export function AgentPanel({ float = false }: { float?: boolean }) {
     setPhase('think')
     const ctrl = new AbortController()
     abortRef.current = ctrl
-    // 占位 assistant 消息：首个增量到达时插入（避免长时间空白气泡）
+    // 占位 assistant 消息：首个增量或工具调用到达时插入
     const aiId = newId()
+    const preTurnSnap = captureSessionData()
+    if (preTurnSnap) saveTurnUndoSnapshot(aiId, preTurnSnap)
     let inserted = false
     const ensureMsg = () => {
       if (inserted) return
@@ -732,14 +788,143 @@ export function AgentPanel({ float = false }: { float?: boolean }) {
       setMsgs(m => m.map(x => (x.id === aiId ? { ...x, ...patch } : x)))
     }
     try {
-      // r105 标准技能：发送前本地匹配用户意图（strong×2/weak×1 计分 + r106 重叠去重与
-      // 特异性决胜，唯一最高 ≥2 才选中）；命中后 skillId 随请求上送 → 后端把「标准流程 +
-      // 固定报告格式」注入系统提示。r106 技能选择器：点选固定的技能优先于自然语言匹配
-      // （强制绑定——不依赖措辞也能走标准流程）；未固定/未命中/歧义 → undefined 走普通
-      // 对话（行为与旧版完全一致，零回归面）
       const skill: AgentSkill | null = pinnedSkill
-        ? (AGENT_SKILLS.find(s => s.id === pinnedSkill) ?? null)
-        : matchSkill(q)
+        ? (findAgentSkillById(pinnedSkill) ?? null)
+        : matchAllSkills(q, matchSkill)
+
+      // ---------- 默认走 Pi/ReAct 多轮原生 Tool Calling；仅在模型不支持工具调用时自动回退 Classic ----------
+      let fallbackToClassic = false
+      {
+        const locale = useI18nStore.getState().locale
+        const runtime = new MolAgentRuntime({
+          systemPrompt: buildReactSystemPrompt(locale, skill?.id),
+          // 复合出版工作流（探查→isolate→contacts→preset→hbonds→view→bg/outline→deselect→ray→截图自检→收尾）
+          // 实测模型常一轮一次工具调用，8 轮会在 ray/capture_viewport 之前耗尽；V2-C 复合指令
+          // （双结构加载→对比→叠合→高亮热点→收尾）24 轮仍触顶，32 轮留足余量
+          maxTurns: 32,
+        })
+        let accText = ''
+        let accThinking = ''
+        let needThinkSep = false
+        const cmdRecords: AgentCmdRecord[] = []
+        const callIndex = new Map<string, number>()
+        const pendingSteerIdx: number[] = []
+        const unsub = runtime.subscribe(ev => {
+          if (ev.type === 'turn_start') {
+            setPhase('think')
+            if (accThinking.length > 0) needThinkSep = true
+          } else if (ev.type === 'thinking_delta') {
+            ensureMsg()
+            setPhase('think')
+            if (needThinkSep) {
+              accThinking += '\n\n'
+              needThinkSep = false
+            }
+            accThinking += ev.delta
+            patchAi({ thinking: accThinking, skillId: skill?.id })
+          } else if (ev.type === 'text_delta') {
+            ensureMsg()
+            setPhase('stream')
+            accText += ev.delta
+            patchAi({ content: accText, skillId: skill?.id })
+          } else if (ev.type === 'steering_queued') {
+            ensureMsg()
+            const idx = cmdRecords.length
+            pendingSteerIdx.push(idx)
+            cmdRecords.push({
+              cmd: `${tt({ zh: '[中途纠偏] ', en: '[Steering] ' })}${ev.text}`,
+              status: 'steering',
+              output: tt({ zh: '已加入纠偏队列，本步工具完成后注入', en: 'Queued — will inject after current tool step' }),
+            })
+            patchCmds(aiId, [...cmdRecords])
+          } else if (ev.type === 'steering_injected') {
+            const idx = pendingSteerIdx.shift()
+            if (idx !== undefined && cmdRecords[idx]) {
+              cmdRecords[idx] = {
+                ...cmdRecords[idx],
+                output: tt({ zh: '已注入下一轮上下文生效', en: 'Injected into next turn context' }),
+              }
+              patchCmds(aiId, [...cmdRecords])
+            }
+          } else if (ev.type === 'tool_execution_start') {
+            ensureMsg()
+            setPhase('exec')
+            const idx = cmdRecords.length
+            callIndex.set(ev.call.id, idx)
+            cmdRecords.push({ cmd: ev.displayCmd, status: 'running' })
+            patchCmds(aiId, [...cmdRecords])
+          } else if (ev.type === 'tool_confirm_required') {
+            const idx = callIndex.get(ev.call.id)
+            if (idx !== undefined) {
+              ACTIVE_CONFIRM_CALLS.set(`${aiId}:${idx}`, ev.call.id)
+              cmdRecords[idx] = {
+                cmd: ev.displayCmd,
+                status: 'confirm',
+                output: tt({ zh: '高危命令，点击「确认执行」或「跳过」后自动继续', en: 'Destructive command — confirm or skip to auto-resume' }),
+              }
+              patchCmds(aiId, [...cmdRecords])
+            }
+          } else if (ev.type === 'tool_execution_end') {
+            const idx = callIndex.get(ev.call.id)
+            if (idx !== undefined) {
+              ACTIVE_CONFIRM_CALLS.delete(`${aiId}:${idx}`)
+              cmdRecords[idx] = {
+                cmd: ev.result.displayCmd ?? cmdRecords[idx].cmd,
+                status: ev.result.status ?? (ev.result.isError ? 'error' : 'ok'),
+                output: ev.result.summaryOutput,
+                ...(ev.result.executedCommands?.length ? { executedCommands: ev.result.executedCommands } : {}),
+              }
+              patchCmds(aiId, [...cmdRecords])
+            }
+            // 缩略图分流：2D 互作 SVG 存独立字段——同轮后续的视口截图（JPEG）不再覆盖它
+            // （V2-B：刷新页面后 SVG 仍在；旧实现共用 image 字段，截图会把 2D 图冲掉）
+            if (ev.result.thumbnail) {
+              if (ev.result.thumbnail.startsWith('data:image/svg+xml')) patchAi({ plotSvg: ev.result.thumbnail })
+              else patchAi({ image: ev.result.thumbnail })
+            }
+          }
+        })
+        try {
+          const res = await runtime.run(buildApiHistory(history))
+          ensureMsg()
+          // V2-C 实测：达轮次上限时若已有累积文本（思考/流式内容），不能把 limitReached 提示吞掉——
+          // 否则气泡末尾只有半截思考过程，用户看不到「任务未收尾、可发送继续」的说明（只剩一闪而过的 toast）
+          const limitNote = tt({ zh: `\n\n⚠️ 已达到最大工具轮次上限（${runtime.maxTurns}），任务尚未收尾——可发送「继续」接着完成。`, en: `\n\n⚠️ Reached the tool-turn limit (${runtime.maxTurns}) before finishing — send "continue" to carry on.` })
+          const finalContent = res.aborted
+            ? `${accText.trim()}${tt({ zh: '（已停止）', en: ' (stopped)' })}`
+            : res.limitReached
+              ? (accText.trim() ? `${accText.trim()}${limitNote}` : limitNote.trim())
+              : accText.trim() || tt({ zh: '已完成工具执行。', en: 'Completed tool execution.' })
+          patchAi({
+            content: finalContent,
+            streaming: false,
+            skillId: skill?.id,
+            commands: cmdRecords.length ? [...cmdRecords] : undefined,
+            metrics: res.metrics,
+          })
+          if (res.aborted) toast.info(tt({ zh: '已停止生成', en: 'Generation stopped' }))
+          else if (res.limitReached) toast.warning(tt({ zh: `达到最大工具轮次（${runtime.maxTurns}），任务未收尾`, en: `Tool-turn limit (${runtime.maxTurns}) reached before completion` }))
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : tt({ zh: 'ReAct 运行异常', en: 'ReAct runtime error' })
+          if (cmdRecords.length === 0 && !accText.trim() && TOOL_UNSUPPORTED_RE.test(msg)) {
+            fallbackToClassic = true
+            toast.info(tt({ zh: '当前模型不支持原生工具调用，已自动回退兼容模式', en: 'Model does not support native tool calling — falling back to Classic mode' }))
+          } else {
+            toast.error(`${tt({ zh: 'AI 助手出错：', en: 'AI assistant error: ' })}${msg}`)
+            ensureMsg()
+            patchAi({
+              content: accText.trim() ? `${accText}
+
+${tt({ zh: '出错：', en: 'Error: ' })}${msg}` : `${tt({ zh: '出错了：', en: 'Error: ' })}${msg}`,
+              streaming: false,
+              commands: cmdRecords.length ? [...cmdRecords] : undefined,
+            })
+          }
+        } finally {
+          unsub()
+        }
+        if (!fallbackToClassic) return
+      }
       const r = await callAgentStream(buildApiHistory(history), buildSceneContext(), {
         signal: ctrl.signal,
         memory: buildMemoryDigest(history),
@@ -822,8 +1007,23 @@ export function AgentPanel({ float = false }: { float?: boolean }) {
     }
   }, [msgs, busy, runTurn, patchCmds, buildApiHistory, buildMemoryDigest, visualOn, pinnedSkill])
 
-  /** confirm 卡片的「执行 / 跳过」与「重跑」（生成中禁止——并发执行会打架） */
+  /** confirm 卡片的「执行 / 跳过」与「重跑」；ReAct 挂起确认态下允许即时响应并唤醒自动续跑 */
   const act = useCallback(async (msgId: string, idx: number, mode: 'confirm-run' | 'confirm-skip' | 'rerun') => {
+    const pendingCallId = ACTIVE_CONFIRM_CALLS.get(`${msgId}:${idx}`)
+    const activeRt = getActiveMolRuntime()
+    if (pendingCallId && activeRt && (mode === 'confirm-run' || mode === 'confirm-skip')) {
+      ACTIVE_CONFIRM_CALLS.delete(`${msgId}:${idx}`)
+      if (mode === 'confirm-run') {
+        const msg = msgs.find(x => x.id === msgId)
+        if (msg?.commands?.[idx]) {
+          patchCmds(msgId, msg.commands.map((c, i) => (i === idx ? { ...c, status: 'running' as const, output: undefined } : c)))
+        }
+        activeRt.resolveConfirm(pendingCallId, 'confirm')
+      } else {
+        activeRt.resolveConfirm(pendingCallId, 'skip')
+      }
+      return
+    }
     if (busy) return
     const msg = msgs.find(x => x.id === msgId)
     if (!msg?.commands?.[idx]) return
@@ -837,6 +1037,23 @@ export function AgentPanel({ float = false }: { float?: boolean }) {
     // G1 实测根修（与 jumpTo 同款）：r 整体替换抹掉 sourceJump——rerun 溯源也须保留
     patchCmds(msgId, next.map((c, i) => (i === idx ? { ...r, sourceJump: c.sourceJump } : c)))
   }, [msgs, patchCmds, busy])
+
+  /** 一键撤销某轮 AI 对 3D 场景的修改（恢复该轮执行前自动捕获的内存快照） */
+  const undoTurn = useCallback((msgId: string) => {
+    if (busy) return
+    const snap = TURN_UNDO_SNAPSHOTS.get(msgId)
+    if (!snap) return
+    // 替换语义：先清空当前结构再按快照恢复（restoreSessionData 单独调用是追加语义，会留下重复结构）
+    const count = restoreSceneSnapshot(snap)
+    toast.info(tt({
+      zh: count > 0
+        ? `已撤销本轮修改，恢复 ${count} 个结构的原场景快照`
+        : '已撤销本轮修改，场景已回到执行前的空白状态',
+      en: count > 0
+        ? `Reverted this turn's changes (restored ${count} structure${count === 1 ? '' : 's'})`
+        : "Reverted this turn's changes (scene is back to the empty state it had before)",
+    }))
+  }, [busy])
 
   const clearChat = useCallback(() => {
     useAgentChatStore.getState().clearMsgs()
@@ -994,13 +1211,13 @@ export function AgentPanel({ float = false }: { float?: boolean }) {
 
   const phaseLabel = phase === 'think' ? t({ zh: '正在思考', en: 'Thinking' }) : phase === 'stream' ? t({ zh: '回复生成中', en: 'Generating reply' }) : phase === 'exec' ? t({ zh: '正在执行命令', en: 'Running commands' }) : phase === 'fill' ? t({ zh: '回填报告数值', en: 'Filling report values' }) : t({ zh: '视觉自查中', en: 'Visual self-check' })
   const phaseHint = phase === 'visual' ? t({ zh: '审视渲染结果', en: 'Reviewing the render' }) : phase === 'exec' ? t({ zh: '命令将自动执行', en: 'Commands run automatically' }) : phase === 'fill' ? t({ zh: '命令回执 → 实测数值', en: 'Command receipts → measured values' }) : phase === 'stream' ? t({ zh: '逐字生成，可随时停止', en: 'Streaming — stop anytime' }) : t({ zh: '理解你的需求', en: 'Understanding your request' })
-  // 思考/流式阶段 LLM 请求可中断；命令执行与视觉自查阶段不可（停止无意义）
-  const canAbort = busy && (phase === 'think' || phase === 'stream')
+  // ReAct 模式全程可中止；Classic 模式思考/流式阶段可中断
+  const canAbort = busy && (Boolean(getActiveMolRuntime()) || phase === 'think' || phase === 'stream')
   // r106 技能选择器：输入预览所见的技能 = 固定技能优先，否则自然语言匹配（与发送时同一
   // 决策链——所见即所得）；固定中状态在预览徽章上额外标注
   const previewSkill: AgentSkill | null = pinnedSkill
-    ? (AGENT_SKILLS.find(s => s.id === pinnedSkill) ?? null)
-    : matchSkill(input)
+    ? (allSkills.find(s => s.id === pinnedSkill) ?? null)
+    : matchAllSkills(input, matchSkill)
 
   // r119-b（r118 建议②收口）：小屏补偿条结构态泛化——门控去钉化（无活动结构 + 有可用
   // 存档 + 恢复未失效即渲染），钉在场与否只切色系与文案：pending=true 琥珀系 +
@@ -1135,6 +1352,45 @@ export function AgentPanel({ float = false }: { float?: boolean }) {
           </button>
           {msgs.length > 0 && (
             <button
+              onClick={() => {
+                const activeSess = useAgentChatStore.getState().sessions.find(s => s.id === useAgentChatStore.getState().activeId)
+                const structures = useMolStore.getState().structures.map(s => s.name)
+                const { script, commandCount } = buildReproduciblePmlScript(msgs, { sessionTitle: activeSess?.title, structures })
+                if (commandCount === 0) {
+                  toast.info(tt({ zh: '当前会话尚无成功执行的 MolVision 命令可导出', en: 'No executed MolVision commands to export in this session' }))
+                  return
+                }
+                const slug = (activeSess?.title || 'molvision').replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '-').slice(0, 24)
+                downloadTextFile(`${slug || 'molvision'}-workflow.pml`, script)
+                toast.success(tt({ zh: `已导出可复现脚本（${commandCount} 条命令）`, en: `Exported reproducible script (${commandCount} commands)` }))
+              }}
+              aria-label={t({ zh: '导出整段复现脚本 (.pml)', en: 'Export reproducible .pml script' })}
+              title={t({ zh: '导出当前会话的可复现 MolVision/PyMOL 脚本 (.pml)', en: 'Export reproducible MolVision/PyMOL script (.pml) for this session' })}
+              className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition hover:bg-accent hover:text-foreground"
+            >
+              <FileCode2 className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {msgs.length > 0 && (
+            <button
+              onClick={() => {
+                const activeSess = useAgentChatStore.getState().sessions.find(s => s.id === useAgentChatStore.getState().activeId)
+                const structures = useMolStore.getState().structures.map(s => s.name)
+                const viewportImage = engineRef.current?.capture({ scale: 1 }) ?? null
+                const html = buildSessionHtmlReport(msgs, { sessionTitle: activeSess?.title, structures, viewportImage })
+                const slug = (activeSess?.title || 'molvision').replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '-').slice(0, 24)
+                downloadTextFile(`${slug || 'molvision'}-report.html`, html, 'text/html;charset=utf-8')
+                toast.success(tt({ zh: '已导出离线 HTML 实验分析报告（含 3D 快照、2D 图与 .pml 脚本）', en: 'Exported standalone HTML lab report (3D snapshot, 2D plots & .pml script)' }))
+              }}
+              aria-label={t({ zh: '导出实验分析报告 (.html)', en: 'Export HTML lab report' })}
+              title={t({ zh: '一键导出离线可打印 HTML 实验报告（含当前 3D 快照、2D 互作图、结论与 .pml 附录）', en: 'Export printable standalone HTML report with 3D snapshot, 2D plots, findings & .pml appendix' })}
+              className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition hover:bg-accent hover:text-foreground"
+            >
+              <FileText className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {msgs.length > 0 && (
+            <button
               onClick={clearChat}
               aria-label={t({ zh: '清空当前会话', en: 'Clear current session' })}
               title={t({ zh: '清空当前会话（历史会话不受影响）', en: 'Clear current session (other sessions untouched)' })}
@@ -1242,7 +1498,7 @@ export function AgentPanel({ float = false }: { float?: boolean }) {
 
         {msgs.map(m => {
           // r105 标准技能：assistant 消息命中技能时的徽章（名字取注册表——skillId 为持久化字段）
-          const msgSkill = m.role === 'assistant' && m.skillId ? AGENT_SKILLS.find(s => s.id === m.skillId) : undefined
+          const msgSkill = m.role === 'assistant' && m.skillId ? allSkills.find(s => s.id === m.skillId) : undefined
           // 报告文稿检测：reply 以「【…报告】」开头 → 结构化报告卡片渲染（标题行/▌ 节行分级）
           const isReport = m.role === 'assistant' && !m.streaming && isSkillReport(m.content)
           // r109-b 报告节跳转回放源：该消息已成功执行的命令（场景实参已在其中——
@@ -1278,6 +1534,32 @@ export function AgentPanel({ float = false }: { float?: boolean }) {
                   ),
               )}
             >
+              {m.role === 'assistant' && m.thinking && (() => {
+                const thinkKey = `${m.id}:thinking`
+                const isThinkOpen = expanded[thinkKey] ?? Boolean(m.streaming && !m.content)
+                return (
+                  <div className="mb-1.5 rounded border border-border/60 bg-muted/40 px-2 py-1 text-[10.5px] text-muted-foreground">
+                    <button
+                      type="button"
+                      onClick={() => setExpanded(x => ({ ...x, [thinkKey]: !(x[thinkKey] ?? Boolean(m.streaming && !m.content)) }))}
+                      aria-expanded={isThinkOpen}
+                      className="flex w-full items-center gap-1 text-left font-medium text-muted-foreground/90 transition hover:text-foreground"
+                    >
+                      <ChevronDown className={cn('h-3 w-3 shrink-0 transition-transform', isThinkOpen && 'rotate-180')} />
+                      <span>
+                        {m.streaming && !m.content
+                          ? t({ zh: '正在思考…', en: 'Thinking…' })
+                          : t({ zh: `思考过程（${m.thinking.length} 字）`, en: `Reasoning (${m.thinking.length} chars)` })}
+                      </span>
+                    </button>
+                    {isThinkOpen && (
+                      <div className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-relaxed text-muted-foreground/85">
+                        {m.thinking}
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
               {isReport ? (
                 // 报告文稿分级渲染：标题行（【…报告】）主色加粗；▌ 节行标签与数值分色
                 <div className="space-y-0.5">
@@ -1364,29 +1646,74 @@ export function AgentPanel({ float = false }: { float?: boolean }) {
               )}
               {m.streaming && !m.content && <span className="sr-only">{t({ zh: '正在生成回复', en: 'Generating reply' })}</span>}
             </div>
-            {/* 视觉自查附带的视口截图缩略图（自检透明化：直观看到助手「看」到了什么） */}
-            {m.kind === 'visual' && m.image && (
-              <img
-                src={m.image}
-                alt={t({ zh: '视觉自查时的视口截图', en: 'Viewport screenshot during visual self-check' })}
-                className="mt-1.5 max-w-[92%] rounded-md border border-border bg-background"
-                loading="lazy"
-              />
+            {/* 视觉自查、ReAct capture_viewport 视口截图或 2D 配体互作 SVG 图 */}
+            {m.image && (
+              <div className="mt-1.5 max-w-[96%]">
+                <img
+                  src={m.image}
+                  alt={m.image.startsWith('data:image/svg+xml')
+                    ? t({ zh: '2D 配体-蛋白互作示意图', en: '2D ligand-protein interaction diagram' })
+                    : t({ zh: '助手捕获的视口截图', en: 'Viewport screenshot captured by assistant' })}
+                  className="max-w-full rounded-md border border-border bg-background"
+                  loading="lazy"
+                />
+                {m.image.startsWith('data:image/svg+xml') && (
+                  <a
+                    href={m.image}
+                    download="molvision-ligand-2d.svg"
+                    className="mt-1 inline-flex items-center gap-1 rounded border border-border/70 bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground transition hover:border-primary/50 hover:text-foreground"
+                  >
+                    {t({ zh: '下载 2D 矢量 SVG', en: 'Download 2D SVG' })}
+                  </a>
+                )}
+              </div>
             )}
+            {/* 2D 配体-蛋白互作 SVG（独立字段，不被同轮截图覆盖，刷新后仍在） */}
+            {m.plotSvg && (() => {
+              const composite = m.plotSvg.includes('MolVision%20Publication%20Composite')
+              const alanineScan = m.plotSvg.includes('MolVision%20Alanine%20Scan')
+              return (
+                <div className="mt-1.5 max-w-[96%]">
+                  <img
+                    src={m.plotSvg}
+                    alt={composite
+                      ? t({ zh: '出版级四面板复合矢量图', en: 'Publication-grade 4-panel composite figure' })
+                      : alanineScan
+                        ? t({ zh: '批量丙氨酸扫描热点矢量图', en: 'Alanine scanning hotspot chart' })
+                        : t({ zh: '2D 配体-蛋白互作示意图', en: '2D ligand-protein interaction diagram' })}
+                    className="max-w-full rounded-md border border-border bg-background"
+                    loading="lazy"
+                  />
+                  <a
+                    href={m.plotSvg}
+                    download={composite ? 'molvision-figure.svg' : alanineScan ? 'molvision-alanine-scan.svg' : 'molvision-ligand-2d.svg'}
+                    className="mt-1 inline-flex items-center gap-1 rounded border border-border/70 bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground transition hover:border-primary/50 hover:text-foreground"
+                  >
+                    {composite
+                      ? t({ zh: '下载四面板复合矢量 SVG', en: 'Download composite SVG' })
+                      : alanineScan
+                        ? t({ zh: '下载丙氨酸扫描热点图 SVG', en: 'Download Alanine Scan SVG' })
+                        : t({ zh: '下载 2D 矢量 SVG', en: 'Download 2D SVG' })}
+                  </a>
+                </div>
+              )
+            })()}
             {/* 命令卡片组 */}
             {m.commands && m.commands.length > 0 && (
               <div className="mt-1.5 w-full space-y-1.5">
                 {m.commands.map((c, ci) => {
                   const msgKey = `${m.id}:${ci}`
                   const isOpen = expanded[msgKey]
+                  const partialOkCount = c.status === 'error' ? (c.executedCommands?.length ?? 0) : 0
                   return (
                     <div
                       key={msgKey}
                       className={cn(
                         'rounded-md border bg-background px-2 py-1.5 text-[10px] transition',
                         c.status === 'ok' && 'border-emerald-500/30',
-                        c.status === 'error' && 'border-red-500/40',
+                        c.status === 'error' && (partialOkCount > 0 ? 'border-amber-500/45 bg-amber-500/[0.04]' : 'border-red-500/40'),
                         c.status === 'confirm' && 'border-amber-500/50 bg-amber-500/5',
+                        c.status === 'steering' && 'border-amber-500/40 bg-amber-500/5',
                         c.status === 'blocked' && 'border-border opacity-70',
                         c.status === 'rejected' && 'border-border opacity-55',
                       )}
@@ -1394,7 +1721,12 @@ export function AgentPanel({ float = false }: { float?: boolean }) {
                       <div className="flex items-center gap-1.5">
                         <CmdStatusIcon status={c.status} />
                         <code className="min-w-0 flex-1 break-all font-mono text-[10px] leading-snug">{c.cmd}</code>
-                        {(c.status === 'ok' || c.status === 'error') && (
+                        {partialOkCount > 0 && (
+                          <span className="shrink-0 rounded bg-amber-500/15 px-1 py-px text-[8.5px] font-medium text-amber-600 dark:text-amber-400">
+                            {t({ zh: `前 ${partialOkCount} 条已执行`, en: `${partialOkCount} ran` })}
+                          </span>
+                        )}
+                        {(c.status === 'ok' || c.status === 'error') && classifyCmd(c.cmd) !== 'blocked' && (
                           <button
                             onClick={() => void act(m.id, ci, 'rerun')}
                             aria-label={t({ zh: '重新执行此命令', en: 'Re-run this command' })}
@@ -1446,7 +1778,60 @@ export function AgentPanel({ float = false }: { float?: boolean }) {
                 })}
               </div>
             )}
-            <span className="mt-0.5 px-1 font-mono text-[9px] tabular-nums text-muted-foreground/50">{m.time}</span>
+            <div className="mt-0.5 flex flex-wrap items-center gap-2 px-1">
+              <span className="font-mono text-[9px] tabular-nums text-muted-foreground/50">{m.time}</span>
+              {m.role === 'assistant' && !m.streaming && m.metrics && (
+                <span
+                  className="font-mono text-[9px] tabular-nums text-muted-foreground/60"
+                  title={[m.metrics.model, m.metrics.promptTokens !== undefined ? `in=${m.metrics.promptTokens}` : '', m.metrics.completionTokens !== undefined ? `out=${m.metrics.completionTokens}` : '', m.metrics.cachedTokens ? `cached=${m.metrics.cachedTokens}` : ''].filter(Boolean).join(' · ') || undefined}
+                >
+                  {t({ zh: `${m.metrics.turns} 轮`, en: `${m.metrics.turns}t` })} · {(m.metrics.durationMs / 1000).toFixed(1)}s{m.metrics.totalTokens ? ` · ${m.metrics.totalTokens >= 1000 ? `${(m.metrics.totalTokens / 1000).toFixed(1)}k` : m.metrics.totalTokens} tok` : ''}
+                </span>
+              )}
+              {m.role === 'assistant' && !m.streaming && !busy && TURN_UNDO_SNAPSHOTS.has(m.id) && (m.commands?.some(c => c.status === 'ok') ?? false) && (
+                <button
+                  type="button"
+                  onClick={() => undoTurn(m.id)}
+                  title={t({ zh: '恢复到本轮 AI 执行前的 3D 场景状态', en: 'Restore the 3D scene to before this AI turn' })}
+                  className="inline-flex items-center gap-0.5 rounded px-1 py-px text-[9px] text-muted-foreground/70 transition hover:bg-accent hover:text-foreground"
+                >
+                  <RotateCcw className="h-2.5 w-2.5" />
+                  <span>{t({ zh: '撤销本轮修改', en: 'Undo turn' })}</span>
+                </button>
+              )}
+              {m.role === 'assistant' && !m.streaming && extractMessageCommands(m).length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cmds = extractMessageCommands(m)
+                      void navigator.clipboard?.writeText(cmds.join('\n')).then(
+                        () => toast.success(tt({ zh: `已复制本轮 ${cmds.length} 条命令`, en: `Copied ${cmds.length} commands` })),
+                        () => toast.error(tt({ zh: '剪贴板不可用', en: 'Clipboard unavailable' })),
+                      )
+                    }}
+                    title={t({ zh: '复制本轮执行的 MolVision 命令序列', en: 'Copy MolVision commands executed in this turn' })}
+                    className="inline-flex items-center gap-0.5 rounded px-1 py-px text-[9px] text-muted-foreground/70 transition hover:bg-accent hover:text-foreground"
+                  >
+                    <Copy className="h-2.5 w-2.5" />
+                    <span>{t({ zh: '复制脚本', en: 'Copy script' })}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cmds = extractMessageCommands(m)
+                      setCustomSkillPrefill({ name: '', description: '', commands: cmds })
+                      setCustomSkillOpen(true)
+                    }}
+                    title={t({ zh: '将本轮命令流保存为可复用的自定义技能模板', en: 'Save this turn workflow as a reusable custom skill' })}
+                    className="inline-flex items-center gap-0.5 rounded px-1 py-px text-[9px] text-muted-foreground/70 transition hover:bg-accent hover:text-foreground"
+                  >
+                    <BookmarkPlus className="h-2.5 w-2.5" />
+                    <span>{t({ zh: '存为技能', en: 'Save skill' })}</span>
+                  </button>
+                </>
+              )}
+            </div>
           </div>
           )
         })}
@@ -1487,12 +1872,27 @@ export function AgentPanel({ float = false }: { float?: boolean }) {
               </button>
             </PopoverTrigger>
             <PopoverContent align="start" side="top" className="w-72 rounded-lg border-border p-1.5 mol-elevate-lg">
-              <p className="px-1.5 pb-1 mol-micro text-muted-foreground">
-                {t({ zh: `${AGENT_SKILLS.length} 支标准技能 · 点选强制按标准流程执行；再次点选取消固定`, en: `${AGENT_SKILLS.length} standard skills · click to force the standard workflow; click again to unpin` })}
-              </p>
+              <div className="flex items-center justify-between gap-2 px-1.5 pb-1">
+                <p className="mol-micro text-muted-foreground">
+                  {t({ zh: `${AGENT_SKILLS.length} 内置 + ${customSkills.length} 自定义 · 点选固定`, en: `${AGENT_SKILLS.length} built-in + ${customSkills.length} custom · click to pin` })}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSkillPickerOpen(false)
+                    setCustomSkillPrefill(null)
+                    setCustomSkillOpen(true)
+                  }}
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded border border-border px-1.5 py-0.5 text-[9.5px] font-medium text-primary transition hover:bg-accent"
+                >
+                  <Plus className="h-2.5 w-2.5" />
+                  {t({ zh: '管理/新建', en: 'Manage' })}
+                </button>
+              </div>
               <div className="mol-scroll max-h-64 overflow-y-auto">
-                {AGENT_SKILLS.map(s => {
+                {allSkills.map(s => {
                   const pinned = pinnedSkill === s.id
+                  const isCustom = s.id.startsWith('custom-')
                   return (
                     <button
                       key={s.id}
@@ -1517,7 +1917,14 @@ export function AgentPanel({ float = false }: { float?: boolean }) {
                           : <Sparkles className="h-2.5 w-2.5 text-muted-foreground/50" />}
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[11px] font-medium">{t(s.name)}</span>
+                        <span className="flex items-center gap-1 truncate text-[11px] font-medium">
+                          <span className="truncate">{t(s.name)}</span>
+                          {isCustom && (
+                            <span className="shrink-0 rounded bg-primary/10 px-1 py-px text-[8.5px] font-semibold text-primary">
+                              {t({ zh: '自定义', en: 'Custom' })}
+                            </span>
+                          )}
+                        </span>
                         <span className="mt-0.5 block text-[9.5px] leading-snug text-muted-foreground line-clamp-2">{t(s.description)}</span>
                       </span>
                       {(skillCounts[s.id] ?? 0) > 0 && (
@@ -1581,28 +1988,37 @@ export function AgentPanel({ float = false }: { float?: boolean }) {
               e.stopPropagation()
             }}
             rows={1}
-            placeholder={t({ zh: '描述需求：测量、上色、聚焦、动画…全部功能皆可自然语言下达', en: 'Describe what you need: measure, color, focus, animate… everything works in natural language' })}
+            placeholder={busy && Boolean(getActiveMolRuntime())
+              ? t({ zh: '运行中：输入纠偏指令按 Enter 立即插队（如「别用绿色，换青色」）', en: 'Running: type a steering instruction and press Enter to redirect mid-run' })
+              : t({ zh: '描述需求：测量、上色、聚焦、动画…全部功能皆可自然语言下达', en: 'Describe what you need: measure, color, focus, animate… everything works in natural language' })}
             aria-label={t({ zh: 'AI 助手输入', en: 'AI assistant input' })}
             className="mol-scroll max-h-24 min-h-[22px] flex-1 resize-none bg-transparent text-[11.5px] leading-relaxed outline-none placeholder:text-muted-foreground/50"
           />
           <button
-            onClick={() => { if (canAbort) abortRef.current?.abort(); else void send(input) }}
+            onClick={() => {
+              if (busy && getActiveMolRuntime() && input.trim()) { void send(input); return }
+              if (canAbort) { abortRef.current?.abort(); getActiveMolRuntime()?.abort(); return }
+              void send(input)
+            }}
             disabled={!canAbort && (busy || !input.trim())}
-            aria-label={canAbort ? t({ zh: '停止生成', en: 'Stop generating' }) : t({ zh: '发送给 AI 助手', en: 'Send to AI assistant' })}
-            title={canAbort ? t({ zh: '停止生成（保留已生成部分）', en: 'Stop generating (keep partial output)' }) : t({ zh: '发送（Enter）', en: 'Send (Enter)' })}
+            aria-label={busy && Boolean(getActiveMolRuntime()) && input.trim() ? t({ zh: '发送中途纠偏', en: 'Send steering' }) : canAbort ? t({ zh: '停止生成', en: 'Stop generating' }) : t({ zh: '发送给 AI 助手', en: 'Send to AI assistant' })}
+            title={busy && Boolean(getActiveMolRuntime()) && input.trim() ? t({ zh: '发送中途纠偏（Enter）', en: 'Send mid-run steering (Enter)' }) : canAbort ? t({ zh: '停止生成（保留已生成部分）', en: 'Stop generating (keep partial output)' }) : t({ zh: '发送（Enter）', en: 'Send (Enter)' })}
             className={cn(
               'flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-white transition disabled:opacity-40',
-              canAbort ? 'bg-rose-600 hover:bg-rose-500' : 'bg-primary hover:bg-primary/90',
+              busy && Boolean(getActiveMolRuntime()) && input.trim()
+                ? 'bg-amber-600 hover:bg-amber-500'
+                : canAbort ? 'bg-rose-600 hover:bg-rose-500' : 'bg-primary hover:bg-primary/90',
             )}
           >
-            {busy
-              ? (canAbort ? <Square className="h-3 w-3" /> : <Loader2 className="h-3.5 w-3.5 animate-spin" />)
-              : <Send className="h-3.5 w-3.5" />}
+            {busy && Boolean(getActiveMolRuntime()) && input.trim()
+              ? <Send className="h-3.5 w-3.5" />
+              : busy
+                ? (canAbort ? <Square className="h-3 w-3" /> : <Loader2 className="h-3.5 w-3.5 animate-spin" />)
+                : <Send className="h-3.5 w-3.5" />}
           </button>
         </div>
         <p className="mt-1.5 px-1 text-[9px] text-muted-foreground/60">
-          {t({ zh: 'Enter 发送 · Shift+Enter 换行 · 生成中可点 ■ 停止', en: 'Enter to send · Shift+Enter for a new line · ■ stops generation' })}
-          {visualOn ? t({ zh: ' · 视觉自查开（Eye 可关）', en: ' · Visual check on (Eye toggles)' }) : t({ zh: ' · 视觉自查关', en: ' · Visual check off' })}
+          {t({ zh: 'Enter 发送 · Shift+Enter 换行 · 运行中可输入纠偏或点 ■ 停止', en: 'Enter to send · Shift+Enter for a new line · type to steer mid-run or click ■ to stop' })}
         </p>
       </div>
 
@@ -1613,6 +2029,13 @@ export function AgentPanel({ float = false }: { float?: boolean }) {
           setProviderOpen(o)
           if (!o) setProvider(null) // 关闭时置空 → 上方 effect 重拉最新默认供应商
         }}
+      />
+      {/* V2-B 自定义技能模板管理弹窗 */}
+      <CustomSkillDialog
+        open={customSkillOpen}
+        onClose={() => setCustomSkillOpen(false)}
+        prefill={customSkillPrefill}
+        onSaved={skill => setPinnedSkill(skill.id)}
       />
     </div>
   )

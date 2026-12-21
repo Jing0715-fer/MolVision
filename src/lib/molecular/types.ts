@@ -31,6 +31,8 @@ export interface RepConfig {
   opacity: number        // surface 不透明度
   /** putty：管径映射 B 因子上限（Å²，仅 putty 用；0=自动取结构分位） */
   puttyRange: number
+  /** V4-C：局部隐藏排除表达式列表（hide <rep> <sel> 不删除整条表示法，而是从该表示法掩码中减去排除选区） */
+  excludeSelections?: string[]
   /** 表达式求值错误 */
   error?: string
 }

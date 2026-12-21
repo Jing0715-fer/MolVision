@@ -15,8 +15,13 @@ const waiting: Array<() => void> = []
  * @param label 排队时写控制台的提示名（如「SASA 计算」）
  */
 export async function acquireHeavySlot(label: string): Promise<() => void> {
-  if (active >= MAX_CONCURRENT) {
-    useMolStore.getState().appendLog('out', tt({ zh: `${label} 排队等待（重计算并发已满，空出后自动继续）…`, en: `${label} queued (heavy-compute concurrency full, resumes automatically when a slot frees)…` }))
+  let logged = false
+  // 用 while 循环防微任务竞态：唤醒后若被同步并发调用抢占槽位，继续排队而非突破 MAX_CONCURRENT
+  while (active >= MAX_CONCURRENT) {
+    if (!logged) {
+      logged = true
+      useMolStore.getState().appendLog('out', tt({ zh: `${label} 排队等待（重计算并发已满，空出后自动继续）…`, en: `${label} queued (heavy-compute concurrency full, resumes automatically when a slot frees)…` }))
+    }
     await new Promise<void>(resolve => { waiting.push(resolve) })
   }
   active++

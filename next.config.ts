@@ -47,7 +47,6 @@ const nextConfig: NextConfig = {
   // 被用户感知为「模板有问题」——r91 实测根因）。显式补入回环 IP。
   allowedDevOrigins: [
     "*.space-z.ai",
-    "preview-chat-10834185-7554-44e7-afcd-0c972a710c5e.space-z.ai",
     "127.0.0.1",
   ],
   typescript: {

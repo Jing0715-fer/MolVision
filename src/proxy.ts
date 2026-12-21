@@ -10,8 +10,11 @@ export function proxy(request: NextRequest) {
   if (!token) return NextResponse.next()
 
   const auth = request.headers.get('authorization') ?? ''
-  const bearer = auth.replace(/^Bearer\s+/i, '').trim()
-  const provided = bearer || request.headers.get('x-api-token')?.trim() || ''
+  const bearer = /^Bearer\s+/i.test(auth) ? auth.replace(/^Bearer\s+/i, '').trim() : ''
+  const provided = bearer
+    || request.headers.get('x-api-token')?.trim()
+    || request.cookies.get('molvision_api_token')?.value?.trim()
+    || ''
 
   // 长度不等先行拒绝（长度本身不敏感）；等长时逐字符 XOR 聚合比较
   let mismatch = provided.length !== token.length ? 1 : 0
