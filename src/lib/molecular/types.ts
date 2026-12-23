@@ -163,6 +163,9 @@ export interface Settings {
    *  r91 用户指令「能无限朝一个方向旋转」——默认改为全开（PyMOL 自由翻转行为），
    *  拖拽可全向 180° 翻转 + 水平方位无限旋转；需要限位的用户可在场景面板重新开启 */
   orbitClamp: boolean
+  /** 旋转中心跟随视角中心（ChimeraX cofr centerOfView 语义）：默认开启，
+   *  平移或缩放后自动将旋转中心对齐到当前画面中心处的结构深度；关闭则绕固定目标点旋转 */
+  centerOfView: boolean
   /** 视角过渡手感：quick=敏锐 350ms · normal=标准 650ms · cinematic=电影 1200ms（书签/正交视角/场景恢复的平滑飞行时长） */
   camTransition: 'quick' | 'normal' | 'cinematic'
   slab: boolean
@@ -236,6 +239,8 @@ export function defaultSettings(): Settings {
     rock: false,
     // r91：默认解除俯仰限位——用户指令「能无限朝一个方向旋转」；场景面板开关仍在，可随时恢复限位
     orbitClamp: false,
+    // 默认将旋转中心对齐到视角中心（平移/缩放后自动贴合画面中心处的结构深度）
+    centerOfView: true,
     camTransition: 'normal',
     slab: false,
     slabThickness: 18,

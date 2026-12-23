@@ -149,7 +149,7 @@ function TemplateCard({ tpl, index, onApply, onDemo, onCompare, busy, onDelete, 
   const Icon = TPL_ICONS[tpl.id] ?? BookOpenText
   const doiUrl = tpl.citation.doi ? `https://doi.org/${tpl.citation.doi}` : null
   // r79：自定义模板缩略图 = 用户上传图缩存 dataURL；内置模板 = 管线 PNG；两者缺图都退强调色渐变
-  const thumbSrc = tpl.custom && tpl.thumb ? tpl.thumb : `/templates/${tpl.id}.png`
+  const thumbSrc = tpl.custom && tpl.thumb ? tpl.thumb : `/templates/${tpl.id}.png?v=5`
 
   return (
     <div
@@ -1453,7 +1453,7 @@ function ComparePanel({ tpl, onBack, onApply, onDemo, busy, hasStructure }: {
               <img
                 /* r98：自定义模板 id 必 404 于 /templates/*.png——复用卡片本体的
                    thumbSrc 三元（custom && thumb 走 dataURL），否则左栏恒占位渐变 */
-                src={tpl.custom && tpl.thumb ? tpl.thumb : `/templates/${tpl.id}.png`}
+                src={tpl.custom && tpl.thumb ? tpl.thumb : `/templates/${tpl.id}.png?v=5`}
                 alt={t(tpl.tagline)}
                 loading="lazy"
                 decoding="async"

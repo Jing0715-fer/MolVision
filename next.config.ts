@@ -23,7 +23,9 @@ const securityHeaders = [
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob:",
       "font-src 'self' data:",
-      "connect-src 'self' blob: data:",
+      // 浏览器直连镜像兜底（loader.ts / map-load.ts：服务端代理 502/断连时直连 RCSB / PDBe / AlphaFold，
+      // 三站均返回 Access-Control-Allow-Origin: *）——不放行会被本 CSP 拦截，502 兜底在成品构建中失效
+      "connect-src 'self' blob: data: https://files.rcsb.org https://www.ebi.ac.uk https://alphafold.ebi.ac.uk",
       "worker-src 'self' blob:",
       "media-src 'self' blob:",
       "object-src 'none'",

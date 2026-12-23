@@ -6,7 +6,7 @@
 // 修正命令本身还会被再自查一轮（有界双轮：修到效果理想为止，不无限循环）
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Ban, BookmarkPlus, Bot, Check, ChevronDown, Clock, Copy, CornerDownRight, Eye, EyeOff, FileCode2, FileText, HardDriveDownload, Loader2, MessageSquarePlus, MousePointerClick, Pencil, Pin, Plus, RotateCcw, RotateCw, Send, Sparkles, Square, Trash2, X, AlertTriangle, Settings2,
+  Ban, BookmarkPlus, Bot, Check, CheckCircle2, ChevronDown, Clock, Copy, CornerDownRight, Eye, EyeOff, FileCode2, FileText, HardDriveDownload, Loader2, MessageSquarePlus, MousePointerClick, Pencil, Pin, Plus, RotateCcw, RotateCw, Send, Sparkles, Square, Trash2, X, AlertTriangle, Settings2,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -904,6 +904,15 @@ export function AgentPanel({ float = false }: { float?: boolean }) {
           })
           if (res.aborted) toast.info(tt({ zh: '已停止生成', en: 'Generation stopped' }))
           else if (res.limitReached) toast.warning(tt({ zh: `达到最大工具轮次（${runtime.maxTurns}），任务未收尾`, en: `Tool-turn limit (${runtime.maxTurns}) reached before completion` }))
+          else {
+            const okSteps = cmdRecords.filter(c => c.status === 'ok').length
+            const sec = res.metrics?.durationMs ? `${(res.metrics.durationMs / 1000).toFixed(1)}s` : ''
+            const turns = res.metrics?.turns ?? 1
+            const desc = okSteps > 0
+              ? tt({ zh: `共 ${turns} 轮 · 已执行 ${okSteps} 步操作${sec ? ` · 耗时 ${sec}` : ''}`, en: `${turns} turn(s) · ${okSteps} step(s) executed${sec ? ` · ${sec}` : ''}` })
+              : (sec ? tt({ zh: `耗时 ${sec}`, en: `Completed in ${sec}` }) : undefined)
+            toast.success(tt({ zh: 'AI 回复已完成', en: 'AI response completed' }), { description: desc, duration: 4500 })
+          }
         } catch (e) {
           const msg = e instanceof Error ? e.message : tt({ zh: 'ReAct 运行异常', en: 'ReAct runtime error' })
           if (cmdRecords.length === 0 && !accText.trim() && TOOL_UNSUPPORTED_RE.test(msg)) {
@@ -990,6 +999,7 @@ ${tt({ zh: '出错：', en: 'Error: ' })}${msg}` : `${tt({ zh: '出错了：', e
               }
             } catch { /* 回填失败保留草稿 */ }
           }
+          toast.success(tt({ zh: 'AI 回复已完成', en: 'AI response completed' }), { duration: 4000 })
         }
       } else if (r.kind === 'aborted') {
         ensureMsg()
@@ -1672,6 +1682,7 @@ ${tt({ zh: '出错：', en: 'Error: ' })}${msg}` : `${tt({ zh: '出错了：', e
             {m.plotSvg && (() => {
               const composite = m.plotSvg.includes('MolVision%20Publication%20Composite')
               const alanineScan = m.plotSvg.includes('MolVision%20Alanine%20Scan')
+              const saturationScan = m.plotSvg.includes('MolVision%20Saturation%20Scan')
               return (
                 <div className="mt-1.5 max-w-[96%]">
                   <img
@@ -1680,20 +1691,30 @@ ${tt({ zh: '出错：', en: 'Error: ' })}${msg}` : `${tt({ zh: '出错了：', e
                       ? t({ zh: '出版级四面板复合矢量图', en: 'Publication-grade 4-panel composite figure' })
                       : alanineScan
                         ? t({ zh: '批量丙氨酸扫描热点矢量图', en: 'Alanine scanning hotspot chart' })
-                        : t({ zh: '2D 配体-蛋白互作示意图', en: '2D ligand-protein interaction diagram' })}
+                        : saturationScan
+                          ? t({ zh: '单点 19-AA 饱和突变扫描图', en: '19-AA site-saturation mutagenesis chart' })
+                          : t({ zh: '2D 配体-蛋白互作示意图', en: '2D ligand-protein interaction diagram' })}
                     className="max-w-full rounded-md border border-border bg-background"
                     loading="lazy"
                   />
                   <a
                     href={m.plotSvg}
-                    download={composite ? 'molvision-figure.svg' : alanineScan ? 'molvision-alanine-scan.svg' : 'molvision-ligand-2d.svg'}
+                    download={composite
+                      ? 'molvision-figure.svg'
+                      : alanineScan
+                        ? 'molvision-alanine-scan.svg'
+                        : saturationScan
+                          ? 'molvision-saturation-scan.svg'
+                          : 'molvision-ligand-2d.svg'}
                     className="mt-1 inline-flex items-center gap-1 rounded border border-border/70 bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground transition hover:border-primary/50 hover:text-foreground"
                   >
                     {composite
                       ? t({ zh: '下载四面板复合矢量 SVG', en: 'Download composite SVG' })
                       : alanineScan
                         ? t({ zh: '下载丙氨酸扫描热点图 SVG', en: 'Download Alanine Scan SVG' })
-                        : t({ zh: '下载 2D 矢量 SVG', en: 'Download 2D SVG' })}
+                        : saturationScan
+                          ? t({ zh: '下载 19-AA 饱和突变图 SVG', en: 'Download Saturation Scan SVG' })
+                          : t({ zh: '下载 2D 矢量 SVG', en: 'Download 2D SVG' })}
                   </a>
                 </div>
               )
@@ -1779,6 +1800,12 @@ ${tt({ zh: '出错：', en: 'Error: ' })}${msg}` : `${tt({ zh: '出错了：', e
               </div>
             )}
             <div className="mt-0.5 flex flex-wrap items-center gap-2 px-1">
+              {m.role === 'assistant' && !m.streaming && !m.content.startsWith('出错') && !m.content.startsWith('Error:') && !m.content.includes('（已停止）') && !m.content.includes('(stopped)') && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/12 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-600 dark:text-emerald-400">
+                  <CheckCircle2 className="h-2.5 w-2.5" />
+                  {t({ zh: '已完成', en: 'Done' })}
+                </span>
+              )}
               <span className="font-mono text-[9px] tabular-nums text-muted-foreground/50">{m.time}</span>
               {m.role === 'assistant' && !m.streaming && m.metrics && (
                 <span

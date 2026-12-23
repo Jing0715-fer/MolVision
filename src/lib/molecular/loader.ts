@@ -48,6 +48,73 @@ function countAtomRecords(text: string): number {
   return n
 }
 
+/** 统一结构拉取（服务端代理多镜像优先 → 502/断连时自动降级浏览器 CORS 直连镜像），供 loader 与 share-link 共用 */
+export async function fetchStructureTextWithFallback(idRaw: string): Promise<{ text: string; format: 'pdb' | 'cif'; id: string }> {
+  const raw = idRaw.trim().toUpperCase()
+  const isAf = /^AF[-:][A-Z0-9]{6,10}$/.test(raw)
+  const isPdb = /^[0-9][A-Z0-9]{3}$/.test(raw)
+  const id = isAf ? raw.replace(':', '-') : raw
+  if (!isPdb && !isAf) {
+    throw new Error(tt({ zh: `无效的结构编号: "${raw}"（支持 4 位 PDB ID 如 4HHB，或 AlphaFold ID 如 AF-P69905）`, en: `Invalid structure ID: "${raw}" (expected 4-char PDB ID like 4HHB, or AlphaFold ID like AF-P69905)` }))
+  }
+
+  let text = ''
+  let format: 'pdb' | 'cif' = 'pdb'
+  let proxyErr: string | null = null
+
+  try {
+    const res = await apiFetch(`/api/pdb/${id}`)
+    if (res.ok) {
+      format = (res.headers.get('x-mol-format') as 'pdb' | 'cif') ?? 'pdb'
+      text = await res.text()
+    } else {
+      const err = await res.json().catch(() => null) as { error?: string } | null
+      proxyErr = err?.error || tt({ zh: `获取失败 (${res.status})`, en: `Fetch failed (${res.status})` })
+      if (res.status === 400 || res.status === 404 || res.status === 413) {
+        throw new Error(proxyErr)
+      }
+    }
+  } catch (e) {
+    if (proxyErr) throw e
+    proxyErr = e instanceof Error ? e.message : String(e)
+  }
+
+  if (!text || text.length < 100) {
+    const lower = id.toLowerCase()
+    const directUrls: Array<{ url: string; fmt: 'pdb' | 'cif' }> = isAf
+      ? [
+          { url: `https://alphafold.ebi.ac.uk/files/${id}-F1-model_v6.pdb`, fmt: 'pdb' },
+          { url: `https://alphafold.ebi.ac.uk/files/${id}-F1-model_v4.pdb`, fmt: 'pdb' },
+          { url: `https://alphafold.ebi.ac.uk/files/${id}-F1-model_v6.cif`, fmt: 'cif' },
+        ]
+      : [
+          { url: `https://files.rcsb.org/download/${id}.pdb`, fmt: 'pdb' },
+          { url: `https://www.ebi.ac.uk/pdbe/entry-files/download/pdb${lower}.ent`, fmt: 'pdb' },
+          { url: `https://files.rcsb.org/download/${id}.cif`, fmt: 'cif' },
+        ]
+    for (const c of directUrls) {
+      try {
+        const r = await fetch(c.url, { mode: 'cors' })
+        if (r.ok) {
+          const body = await r.text()
+          if (body && body.length >= 100) {
+            text = body
+            format = c.fmt
+            break
+          }
+        }
+      } catch {
+        // 尝试下一个直连镜像
+      }
+    }
+  }
+
+  if (!text || text.length < 100) {
+    throw new Error(proxyErr || tt({ zh: '返回内容为空', en: 'Empty response' }))
+  }
+  return { text, format, id }
+}
+
 export async function fetchPdbId(idRaw: string): Promise<void> {
   const raw = idRaw.trim().toUpperCase()
   const isAf = /^AF[-:][A-Z0-9]{6,10}$/.test(raw)
@@ -65,16 +132,8 @@ export async function fetchPdbId(idRaw: string): Promise<void> {
       : tt({ zh: `正在从 RCSB 获取 ${id}…`, en: `Fetching ${id} from RCSB…` }),
   })
   try {
-    const res = await apiFetch(`/api/pdb/${id}`)
-    if (!res.ok) {
-      // 优先透传服务端错误文案（如 413 体积护栏的具体提示，随界面语言）
-      const err = await res.json().catch(() => null) as { error?: string } | null
-      throw new Error(err?.error || tt({ zh: `获取失败 (${res.status})`, en: `Fetch failed (${res.status})` }))
-    }
-    const format = (res.headers.get('x-mol-format') as 'pdb' | 'cif') ?? 'pdb'
-    const text = await res.text()
-    if (!text || text.length < 100) throw new Error(tt({ zh: '返回内容为空', en: 'Empty response' }))
-    loadStructureText(text, id, format)
+    const out = await fetchStructureTextWithFallback(id)
+    loadStructureText(out.text, out.id, out.format)
   } catch (e) {
     toast.error(tt({ zh: `加载 ${id} 失败：${e instanceof Error ? e.message : String(e)}`, en: `Failed to load ${id}: ${e instanceof Error ? e.message : String(e)}` }))
     useMolStore.setState({ loading: false, loadingMsg: '' })

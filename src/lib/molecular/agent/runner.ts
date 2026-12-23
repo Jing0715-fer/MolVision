@@ -33,6 +33,8 @@ const AUTO_PREFIXES = new Set([
   'xbsa', 'xburied', 'xbsa-area', 'dssp', 'secstr',
   // 膜与孔道（r105 补入——此前 agent 无法触达 membrane/pore，membrane-context 技能依赖）
   'membrane', 'lipid', 'bilayer', 'pore',
+  // AlphaFold PAE 结构域划分与着色
+  'pae',
   // V4-B：原位点突变 3D 侧链叠加与碰撞虚线预览
   'mutate', 'mut',
   'superpose', 'match', 'align', 'mm', 'untransform', 'unpose',
@@ -41,7 +43,7 @@ const AUTO_PREFIXES = new Set([
   // 构象与媒体
   'morph', 'movie', 'ensemble', 'ens', 'record', 'rec',
   // 密度图与导出
-  'map', 'save', 'png', 'ray', 'svg',
+  'map', 'volume', 'vol', 'save', 'png', 'ray', 'svg',
   // 信息
   'help', 'history', 'perf',
   // PyMOL 数据动词（r60 移植：iterate 只读遍历；alter 限 b/q/name 属性白名单；cell 同 show cell）
@@ -56,12 +58,12 @@ const ASYNC_PREFIXES = new Set([
   'load', 'fetch', 'map', 'sasa', 'area', 'bsa', 'buried', 'xbsa', 'xburied',
   'ray', 'svg', 'superpose', 'match', 'align', 'mm', 'contacts', 'contact', 'clash',
   'xcontacts', 'xcontact', 'xiface', 'create', 'morph', 'movie', 'ensemble', 'ens',
-  'record', 'rec', 'symmetry', 'symmates',
+  'record', 'rec', 'symmetry', 'symmates', 'pae',
 ])
 
 /** r108-a 计算类命令：回执常为「计算中」——有界轮询等待结果日志落地（大结构 Web Worker 可达数秒，
  *  r107 实测 700ms 单次延迟不够，报告回填拿到的是占位文案而非实测值） */
-const CALC_WAIT_PREFIXES = new Set(['sasa', 'area', 'bsa', 'buried', 'bsa-area', 'xbsa', 'xburied', 'xbsa-area'])
+const CALC_WAIT_PREFIXES = new Set(['sasa', 'area', 'bsa', 'buried', 'bsa-area', 'xbsa', 'xburied', 'xbsa-area', 'pae'])
 
 export type CmdClass = 'auto' | 'confirm' | 'blocked'
 

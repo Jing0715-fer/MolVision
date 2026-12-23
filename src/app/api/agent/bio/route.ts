@@ -21,36 +21,64 @@ const PRIORITY_FEATURE_TYPES = new Set([
   'Mutagenesis',
 ])
 
-async function fetchJson(url: string, init?: RequestInit): Promise<{ ok: boolean; status: number; data: unknown }> {
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS)
-  try {
-    // 网络级瞬时失败（ECONNRESET/ETIMEDOUT 等）重试一次：实测本机到 RCSB/UniProt
-    // 偶发 connect reset，一次重试即可恢复；HTTP 状态码错误不重试（由上层判语义）
-    let lastErr: unknown
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const res = await fetch(url, {
-          ...init,
-          signal: ctrl.signal,
-          headers: {
-            Accept: 'application/json',
-            'User-Agent': 'MolVision/1.0 (molecular viewer)',
-            ...(init?.headers ?? {}),
-          },
-        })
-        if (!res.ok) return { ok: false, status: res.status, data: null }
-        return { ok: true, status: res.status, data: await res.json() }
-      } catch (e) {
-        lastErr = e
-        if (ctrl.signal.aborted) break
-        await new Promise(r => setTimeout(r, 400 + attempt * 600))
-      }
-    }
-    throw lastErr
-  } finally {
-    clearTimeout(timer)
+const bioJsonCache = new Map<string, { ts: number; data: unknown }>()
+const BIO_CACHE_TTL_MS = 10 * 60_000
+const BIO_CACHE_MAX = 48
+
+function getBioCache(key: string): unknown | undefined {
+  const hit = bioJsonCache.get(key)
+  if (!hit) return undefined
+  if (Date.now() - hit.ts > BIO_CACHE_TTL_MS) {
+    bioJsonCache.delete(key)
+    return undefined
   }
+  return hit.data
+}
+
+function setBioCache(key: string, data: unknown) {
+  if (bioJsonCache.has(key)) bioJsonCache.delete(key)
+  bioJsonCache.set(key, { ts: Date.now(), data })
+  while (bioJsonCache.size > BIO_CACHE_MAX) {
+    const first = bioJsonCache.keys().next().value
+    if (first !== undefined) bioJsonCache.delete(first)
+    else break
+  }
+}
+
+async function fetchJson(url: string, init?: RequestInit): Promise<{ ok: boolean; status: number; data: unknown }> {
+  const cacheKey = `${init?.method ?? 'GET'}:${url}:${typeof init?.body === 'string' ? init.body : ''}`
+  const cached = getBioCache(cacheKey)
+  if (cached !== undefined) return { ok: true, status: 200, data: cached }
+
+  // 每次尝试独立超时（避免首次挂满 12s 导致第二次重试无剩余时间），对网络异常与 429/502/503/504 重试一次
+  let lastErr: unknown
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'MolVision/1.0 (molecular viewer)',
+          ...(init?.headers ?? {}),
+        },
+      })
+      if (!res.ok) {
+        if ((res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) && attempt === 0) {
+          await new Promise(r => setTimeout(r, 500))
+          continue
+        }
+        return { ok: false, status: res.status, data: null }
+      }
+      const data = await res.json()
+      setBioCache(cacheKey, data)
+      return { ok: true, status: res.status, data }
+    } catch (e) {
+      lastErr = e
+      if (attempt === 0) await new Promise(r => setTimeout(r, 450))
+    }
+  }
+  throw lastErr
 }
 
 async function handlePdb(rawId: string) {

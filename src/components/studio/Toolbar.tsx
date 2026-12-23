@@ -18,7 +18,7 @@ import { exportSessionFile, importSessionFile, mergeSessionFile, newSession, ses
 import { copyShareLinkToClipboard } from '@/lib/molecular/share-link'
 import { buildSvgExport, downloadSvg } from '@/lib/molecular/svg-export'
 import { downloadDataUrl } from '@/lib/molecular/image-export'
-import { RayExportDialog, DEFAULT_RAY_OPTS, type RayExportOpts } from './RayExportDialog'
+import { RayExportDialog, DEFAULT_RAY_OPTS, type ExportFormat, type RayExportOpts, type SvgExportOpts } from './RayExportDialog'
 import { TOURS } from '@/lib/molecular/tours'
 import { useTourStore } from '@/lib/molecular/tour-store'
 import { useRecordStore } from '@/lib/molecular/record-store'
@@ -113,8 +113,9 @@ export function Toolbar() {
   const sessionFileRef = useRef<HTMLInputElement>(null)
   const [sessionImporting, setSessionImporting] = useState(false)
   const [confirmNewSession, setConfirmNewSession] = useState(false)
-  // Ray 渲染设置对话框（r101-a）：rayRender 参数面（宽度/超采样/透明），选项持久化 mv-ray-opts
+  // 统一出版级导出对话框（Ray 高清光追 PNG + 矢量 SVG）
   const [rayOptsOpen, setRayOptsOpen] = useState(false)
+  const [exportInitialFormat, setExportInitialFormat] = useState<ExportFormat>('ray')
   // r101-rev-b：Ray busy 闸——Toolbar 常驻（重挂罕见），ref 标志跨渲染保持
   const rayBusyRef = useRef(false)
   /** 待导入模式：'replace' = 清空后恢复；'merge' = 追加到当前场景 */
@@ -195,28 +196,34 @@ export function Toolbar() {
     }, 80)
   }
 
-  // SVG 矢量导出：CPU 投影（无限缩放不失真，可入稿 Illustrator/Inkscape）
-  const svgCapture = () => {
-    const r = buildSvgExport({})
+  // SVG 矢量导出：CPU 投影（无限缩放不失真，可入稿 Illustrator/Inkscape，支持宽度与透明背景）
+  const svgCapture = (opts: Partial<SvgExportOpts> = {}) => {
+    const r = buildSvgExport({ width: opts.width, transparent: opts.transparent })
     if (!r.ok || !r.svg) {
       toast.error(tt({ zh: 'SVG 导出失败', en: 'SVG export failed' }), { description: r.error })
       return
     }
-    downloadSvg(r.svg, structures[0]?.name ?? 'molvision')
+    const baseName = `${structures[0]?.name ?? 'molvision'}${opts.transparent ? tt({ zh: '-透明', en: '-transparent' }) : ''}`
+    downloadSvg(r.svg, baseName)
     toast.success(tt({ zh: `矢量图已导出（${r.width}×${r.height}）`, en: `Vector image exported (${r.width}×${r.height})` }), {
-      description: tt({ zh: `${r.items.toLocaleString(loc())} 个原语 · ${r.ms.toFixed(0)} ms · 无限缩放不失真${r.skippedSurfaces.length ? ` · 跳过 ${r.skippedSurfaces.length} 个表面表示` : ''}`, en: `${r.items.toLocaleString(loc())} primitives · ${r.ms.toFixed(0)} ms · lossless at any zoom${r.skippedSurfaces.length ? ` · ${r.skippedSurfaces.length} surface representation${r.skippedSurfaces.length > 1 ? 's' : ''} skipped` : ''}` }),
+      description: tt({ zh: `${r.items.toLocaleString(loc())} 个原语${opts.transparent ? ' · 透明背景' : ''} · ${r.ms.toFixed(0)} ms · 无限缩放不失真${r.skippedSurfaces.length ? ` · 跳过 ${r.skippedSurfaces.length} 个表面表示` : ''}`, en: `${r.items.toLocaleString(loc())} primitives${opts.transparent ? ' · transparent' : ''} · ${r.ms.toFixed(0)} ms · lossless at any zoom${r.skippedSurfaces.length ? ` · ${r.skippedSurfaces.length} surface representation${r.skippedSurfaces.length > 1 ? 's' : ''} skipped` : ''}` }),
     })
   }
 
   return (
     <TooltipProvider delayDuration={300}>
-      <header className="flex h-11 shrink-0 items-center gap-1 border-b border-border bg-background px-2 sm:px-2.5">
+      <header className="relative z-20 flex h-12 shrink-0 items-center gap-1 border-b border-border/80 bg-background/90 px-2.5 backdrop-blur-md shadow-[0_1px_0_rgba(255,255,255,0.03)] sm:px-3">
         {/* ── 品牌区 ── */}
         <div className="mr-1.5 flex shrink-0 items-center gap-2.5">
           <BrandMark />
           <div className="hidden leading-none md:block">
-            <div className="text-[13px] font-extrabold tracking-[-0.02em]">MolVision</div>
-            <div className="mol-micro mt-[3px] text-muted-foreground">Molecular Studio</div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[13.5px] font-bold tracking-[-0.02em]">MolVision</span>
+              <span className="rounded-full border border-primary/30 bg-primary/10 px-1.5 py-0.5 font-mono text-[8.5px] font-semibold leading-none text-primary">
+                v5.0
+              </span>
+            </div>
+            <div className="mol-micro mt-[3px] text-muted-foreground/80">Molecular Studio</div>
           </div>
         </div>
 
@@ -369,7 +376,8 @@ export function Toolbar() {
 
         <div className="mol-sep" />
 
-        {/* ── 视角组（图标按钮） ── */}
+        {/* ── 视角组（微凹托盘分组，与测量分段控件同源仪器语态） ── */}
+        <div className="flex h-7.5 shrink-0 items-center gap-[1px] rounded-lg border border-border/65 bg-muted/40 p-[2px] dark:bg-card/65">
         <Tooltip>
           <TooltipTrigger asChild>
             <button
@@ -451,11 +459,12 @@ export function Toolbar() {
           </TooltipTrigger>
           <TooltipContent>{t({ zh: '脂双层膜（membrane 命令等价；橙色板 = 磷脂头基）', en: 'Lipid bilayer (equivalent to the membrane command; orange slabs = headgroups)' })}</TooltipContent>
         </Tooltip>
+        </div>
 
         <div className="mol-sep" />
 
         {/* ── 测量组：分段控件（仪器范式） ── */}
-        <div className="flex h-7 shrink-0 items-center gap-[2px] rounded-lg border border-border bg-card p-[2px]">
+        <div className="flex h-7.5 shrink-0 items-center gap-[2px] rounded-lg border border-border/80 bg-muted/55 p-[2px] dark:bg-card/85">
           {MEASURE_MODES.map(m => (
             <Tooltip key={m.mode}>
               <TooltipTrigger asChild>
@@ -463,7 +472,7 @@ export function Toolbar() {
                   onClick={() => { setMeasureMode(m.mode); if (m.mode !== 'off') toast.info(tt(m.hint)) }}
                   aria-label={t(m.hint)}
                   className={cn(
-                    'flex h-[22px] w-[27px] items-center justify-center rounded-[5px] transition-all duration-150',
+                    'flex h-[24px] w-[28px] cursor-pointer items-center justify-center rounded-[6px] transition-all duration-150',
                     measureMode === m.mode
                       ? 'bg-primary text-primary-foreground shadow-sm'
                       : 'text-muted-foreground hover:bg-accent hover:text-foreground',
@@ -479,7 +488,8 @@ export function Toolbar() {
 
         <div className="mol-sep" />
 
-        {/* ── 媒体组 ── */}
+        {/* ── 媒体与导出组（微凹托盘分组） ── */}
+        <div className="flex h-7.5 shrink-0 items-center gap-[1px] rounded-lg border border-border/65 bg-muted/40 p-[2px] dark:bg-card/65">
         <Tooltip>
           <TooltipTrigger asChild>
             <button
@@ -548,21 +558,21 @@ export function Toolbar() {
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={() => capture(2, true)} className="text-xs">{t({ zh: '2× 透明背景 PNG', en: '2× transparent-background PNG' })}</DropdownMenuItem>
             <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => { setExportInitialFormat('ray'); setRayOptsOpen(true) }} className="gap-1.5 text-xs font-medium">
+              <SlidersHorizontal className="h-3.5 w-3.5 text-primary" />
+              {t({ zh: '出版级导出（Ray / SVG 预览）…', en: 'Publication export (Ray / SVG preview)…' })}
+            </DropdownMenuItem>
             <DropdownMenuItem onClick={() => rayCapture(DEFAULT_RAY_OPTS)} className="gap-1.5 text-xs">
               <Sparkles className="h-3.5 w-3.5 text-amber-500" />
-              {t({ zh: 'Ray 级渲染（软阴影 + 超采样）', en: 'Ray-quality render (soft shadows + supersampling)' })}
+              {t({ zh: '快捷 Ray 渲染（软阴影 + 1.5×）', en: 'Quick Ray render (soft shadows + 1.5×)' })}
             </DropdownMenuItem>
-            {/* r101-a：Ray 渲染参数面（宽度/超采样/透明背景——rayRender 三参数此前 UI 从不传） */}
-            <DropdownMenuItem onClick={() => setRayOptsOpen(true)} className="gap-1.5 text-xs">
-              <SlidersHorizontal className="h-3.5 w-3.5 text-muted-foreground" />
-              {t({ zh: 'Ray 渲染设置…', en: 'Ray render settings…' })}
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => svgCapture()} className="gap-1.5 text-xs">
+            <DropdownMenuItem onClick={() => { setExportInitialFormat('svg'); setRayOptsOpen(true) }} className="gap-1.5 text-xs">
               <PenLine className="h-3.5 w-3.5 text-violet-500" />
-              {t({ zh: 'SVG 矢量图（可入稿，无限缩放）', en: 'SVG vector graphics (print-ready, infinitely scalable)' })}
+              {t({ zh: '矢量 SVG 导出设置…', en: 'Vector SVG export settings…' })}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        </div>
         </div>
 
         <div className="mol-sep" />
@@ -574,14 +584,14 @@ export function Toolbar() {
               onClick={() => setUi({ agentOpen: !ui.agentOpen })}
               aria-label={t({ zh: 'AI 绘图助手', en: 'AI drawing assistant' })}
               className={cn(
-                'flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-all duration-150 active:scale-[0.97]',
+                'flex h-7.5 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-all duration-150 active:scale-[0.97]',
                 ui.agentOpen
-                  ? 'border-primary/35 bg-primary/10 text-primary shadow-[inset_0_1px_0_rgb(255_255_255/0.08)]'
-                  : 'border-border/70 bg-card text-muted-foreground hover:border-primary/30 hover:text-primary',
+                  ? 'border-primary/45 bg-primary/14 text-primary shadow-[0_0_0_1px_color-mix(in_oklab,var(--primary)_18%,transparent)]'
+                  : 'border-primary/25 bg-primary/[0.06] text-foreground/85 hover:border-primary/50 hover:bg-primary/12 hover:text-primary',
               )}
             >
-              <span className={cn('h-1.5 w-1.5 rounded-full', ui.agentOpen ? 'bg-primary' : 'bg-primary/50')} />
-              <Bot className="h-3.5 w-3.5" />
+              <span className={cn('h-1.5 w-1.5 rounded-full', ui.agentOpen ? 'bg-primary animate-pulse' : 'bg-primary/70')} />
+              <Bot className="h-3.5 w-3.5 text-primary" />
               <span className="hidden xl:inline">{t({ zh: 'AI 助手', en: 'AI assistant' })}</span>
             </button>
           </TooltipTrigger>
@@ -679,8 +689,8 @@ export function Toolbar() {
               aria-label={t({ zh: '切换深浅主题', en: 'Toggle light/dark theme' })}
               className="tool-btn hidden! shrink-0 sm:flex!"
             >
-              <Sun className="h-4 w-4 hidden dark:block" />
-              <Moon className="h-4 w-4 dark:hidden" />
+              <Sun className="hidden h-4 w-4 text-amber-400 dark:block" />
+              <Moon className="h-4 w-4 text-slate-600 dark:hidden" />
             </button>
           </TooltipTrigger>
           <TooltipContent>{t({ zh: '切换主题', en: 'Toggle theme' })}</TooltipContent>
@@ -711,9 +721,14 @@ export function Toolbar() {
         </a>
       </header>
 
-      {/* Ray 渲染设置对话框（r101-a）：rayRender 参数面——宽度/超采样/透明，选项持久化 mv-ray-opts；
-          空场景时「开始渲染」仍可点（rayCapture 守卫出 toast 引导加载结构） */}
-      <RayExportDialog open={rayOptsOpen} onOpenChange={setRayOptsOpen} onRender={rayCapture} />
+      {/* 统一出版级导出对话框（Ray 高清光追 PNG + 矢量 SVG，带实时透明/尺寸预览） */}
+      <RayExportDialog
+        open={rayOptsOpen}
+        onOpenChange={setRayOptsOpen}
+        initialFormat={exportInitialFormat}
+        onRender={rayCapture}
+        onExportSvg={svgCapture}
+      />
 
       {/* 新建会话确认（有结构时二次确认，防误触） */}
       <AlertDialog open={confirmNewSession} onOpenChange={setConfirmNewSession}>

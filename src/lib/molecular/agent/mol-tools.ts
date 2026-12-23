@@ -4,12 +4,19 @@ import {
   inspectStructure, getLigandContacts, querySelectionStats,
   analyzeInterface, checkGeometry, inspectPore, inspectDensityMap,
   generateLigand2DPlot, inspectPockets, compareStructures,
-  simulateMutation, composeFigure, scanAlanineHotspots,
+  simulateMutation, composeFigure, scanAlanineHotspots, scanSiteSaturation,
 } from './inspect'
 import { classifyCmd, execAgentCmdStructured } from './runner'
 import { buildSkillDirective } from './skills'
 import { findAgentSkillById, getAllAgentSkills } from './custom-skills'
-import { useMolStore, engineRef } from '../store'
+import { useMolStore, engineRef, dataRegistry } from '../store'
+import { useMapStore } from '../map-store'
+import { evaluateMapModelFit } from '../map-load'
+import { useClashStore } from '../clash-store'
+import {
+  computeChainInterfacePae, computeInterDomainPae, detectAlphaFoldAccession, detectPaeDomains,
+  extractPaeChains, fetchPaeForAccession, getCachedPae, PAE_DOMAIN_PALETTE, setCachedPae,
+} from '../pae'
 import { apiFetch } from '@/lib/api/client-fetch'
 
 export interface MolToolResult {
@@ -392,6 +399,123 @@ export const MOL_AGENT_TOOLS: MolAgentTool[] = [
         summaryOutput: isError
           ? String(data.error ?? `HTTP ${res.status}`)
           : `${String(data.entryId ?? acc)}${data.globalMetricPlddt != null ? ` · pLDDT ${data.globalMetricPlddt}` : ''}`,
+      }
+    },
+  },
+  {
+    name: 'analyze_pae_domains',
+    label: 'Analyze PAE Domains',
+    description: 'Fetch (or reuse cached) AlphaFold PAE matrix for the active structure, segment rigid structural domains along the diagonal, compute intra-domain and inter-domain mean PAE (Å), and return exact residue ranges plus ready-to-run "pae color" / "pae zoom" commands.',
+    executionMode: 'parallel',
+    parameters: {
+      type: 'object',
+      properties: {
+        accession: { type: 'string', description: 'Optional UniProt / AlphaFold accession override (e.g. "P00533" or "AF-P00533"). Auto-detected from active structure if omitted.' },
+        threshold: { type: 'number', description: 'Max cross-PAE threshold in Å for merging residues into a domain (default 6.5, range 2–20).' },
+        minLength: { type: 'number', description: 'Minimum domain length in residues (default 22, range 8–200).' },
+      },
+    },
+    async execute(args) {
+      const store = useMolStore.getState()
+      const activeId = store.activeId
+      if (!activeId) {
+        return { text: 'Error: No active structure loaded. Load an AlphaFold model first (e.g. load AF-P00533).', isError: true, displayCmd: 'analyze_pae_domains()', status: 'error' }
+      }
+      const entry = store.structures.find(s => s.id === activeId)
+      const data = dataRegistry.get(activeId)
+      if (!entry || !data) {
+        return { text: 'Error: Active structure data unavailable.', isError: true, displayCmd: 'analyze_pae_domains()', status: 'error' }
+      }
+
+      const accOverride = typeof args.accession === 'string' && args.accession.trim() ? args.accession.trim() : null
+      const threshold = typeof args.threshold === 'number' && Number.isFinite(args.threshold)
+        ? Math.max(2, Math.min(20, args.threshold))
+        : 6.5
+      const minLength = typeof args.minLength === 'number' && Number.isFinite(args.minLength)
+        ? Math.round(Math.max(8, Math.min(200, args.minLength)))
+        : 22
+
+      let mat = accOverride ? null : getCachedPae(activeId)
+      if (!mat) {
+        const acc = accOverride ?? detectAlphaFoldAccession(entry.name, entry.meta.pdbId)
+        if (!acc) {
+          return {
+            text: 'Error: Could not detect an AlphaFold UniProt accession from the active structure. Pass accession explicitly (e.g. accession="P00533") or upload a local PAE JSON in the Analysis panel.',
+            isError: true,
+            displayCmd: 'analyze_pae_domains()',
+            status: 'error',
+          }
+        }
+        try {
+          mat = await fetchPaeForAccession(acc)
+          setCachedPae(activeId, mat)
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e)
+          return { text: `Error: ${msg}`, isError: true, displayCmd: `analyze_pae_domains(${acc})`, status: 'error', summaryOutput: msg }
+        }
+      }
+
+      const polymerResidues: number[] = []
+      for (let ri = 0; ri < data.residues.length; ri++) {
+        if (data.residues[ri].polymer) polymerResidues.push(ri)
+      }
+
+      const rawDomains = detectPaeDomains(mat, threshold, minLength)
+      const domains = rawDomains.map((d, idx) => {
+        const rStart = data.residues[polymerResidues[Math.max(0, d.start)]]
+        const rEnd = data.residues[polymerResidues[Math.min(polymerResidues.length - 1, d.end)]]
+        const chain = rStart?.chainId ?? 'A'
+        const startRes = rStart?.resSeq ?? (d.start + 1)
+        const endRes = rEnd?.resSeq ?? (d.end + 1)
+        return {
+          domain: `D${idx + 1}`,
+          chain,
+          residueRange: rStart && rEnd && rStart.chainId !== rEnd.chainId
+            ? `${rStart.chainId}:${startRes}-${rEnd.chainId}:${endRes}`
+            : `${chain}:${startRes}-${endRes}`,
+          length: d.end - d.start + 1,
+          meanIntraPae: Number(d.meanPae.toFixed(2)),
+          colorHex: PAE_DOMAIN_PALETTE[idx % PAE_DOMAIN_PALETTE.length],
+          selectExpr: rStart && rEnd && rStart.chainId === rEnd.chainId
+            ? `chain ${chain} and resi ${startRes}-${endRes}`
+            : `resi ${startRes}-${endRes}`,
+        }
+      })
+      const interDomainPae = computeInterDomainPae(mat, rawDomains)
+      const structureChainIds = polymerResidues.map(ri => data.residues[ri]?.chainId || 'A')
+      const chainSpans = extractPaeChains(mat, structureChainIds)
+      const chainInterfaces = chainSpans.length >= 2
+        ? computeChainInterfacePae(mat, chainSpans).map(ci => ({
+          pair: `${ci.chainA}↔${ci.chainB}`,
+          interfacePae: ci.interfacePae,
+          minPae: ci.minPae,
+          meanPae: ci.meanPae,
+          lowErrorPct: ci.lowErrorPct,
+          confidence: ci.confidence,
+        }))
+        : []
+      const result = {
+        source: mat.source,
+        matrixSize: mat.length,
+        thresholdAngstrom: threshold,
+        minLength,
+        chainCount: chainSpans.length,
+        chains: chainSpans.length >= 2 ? chainSpans.map(c => ({ chainId: c.chainId, length: c.length })) : undefined,
+        chainInterfaces: chainInterfaces.length ? chainInterfaces : undefined,
+        domainCount: domains.length,
+        domains,
+        interDomainPae,
+        recommendedCommands: [
+          `pae color ${threshold} ${minLength}`,
+          ...domains.slice(0, 3).map((_, idx) => `pae zoom ${idx + 1} ${threshold} ${minLength}`),
+        ],
+      }
+      return {
+        text: JSON.stringify(result, null, 2).slice(0, 3800),
+        isError: false,
+        displayCmd: `analyze_pae_domains(${mat.source}, cutoff=${threshold}Å)`,
+        status: 'ok',
+        summaryOutput: `${mat.source} · ${domains.length} domain(s)`,
       }
     },
   },
@@ -815,10 +939,10 @@ export const MOL_AGENT_TOOLS: MolAgentTool[] = [
       }
     },
   },
-  {   // V3-B：出版级多面板复合图表合成（A: 3D视口 / B: 2D配体互作或Apo口袋 / C: 拉氏图 / D: 量化摘要）
+  {   // V3-B / v5：出版级多面板复合图表合成（A: 3D视口 / B: Cryo-EM RSCC 或 PAE 热图或 2D 配体互作或 Apo 口袋 / C: 拉氏图+MolProbity / D: 量化摘要）
     name: 'compose_figure',
     label: 'Compose Publication Figure',
-    description: 'Generates a publication-grade 4-panel vector SVG composite figure (Panel A: live 3D viewport render; Panel B: 2D LigPlot interaction map if ligand present, else top Apo pocket volume chart; Panel C: Ramachandran φ/ψ plot; Panel D: quantitative structural summary) and displays it inline with a downloadable SVG link. Adjust the 3D view/style BEFORE calling this tool.',
+    description: 'Generates a publication-grade 4-panel vector SVG composite figure (Panel A: live 3D viewport render; Panel B: Cryo-EM per-chain RSCC bar chart & 5-bin histogram when includeMapFit=true or map fit is computed, else AlphaFold PAE heatmap with multichain boundaries & domain boxes when includePae=true or PAE is cached, else 2D LigPlot if ligand present, else Apo pocket bar chart; Panel C: Ramachandran φ/ψ plot + MolProbity Clashscore, chain breaks & cis-nonPro validation; Panel D: quantitative structural summary) and displays it inline with a downloadable SVG link. Adjust the 3D view/style BEFORE calling this tool.',
     executionMode: 'sequential',
     parameters: {
       type: 'object',
@@ -828,6 +952,10 @@ export const MOL_AGENT_TOOLS: MolAgentTool[] = [
         ligandExpr: { type: 'string', description: 'Optional ligand selection for Panel B 2D LigPlot (e.g. "resn HEM and chain A"). Auto-detects first ligand if omitted.' },
         targetExpr: { type: 'string', description: 'Optional receptor selection for Panel B (e.g. "chain A and polymer").' },
         includeLigand2D: { type: 'boolean', description: 'Set false to force Apo pocket bar chart in Panel B even if a ligand exists (default true).' },
+        includeMapFit: { type: 'boolean', description: 'Set true to render Cryo-EM per-chain RSCC bar chart & 5-bin RSCC histogram in Panel B (auto-runs map-to-model fit if a density map is loaded). Auto-enabled when map fit is already computed and neither ligandExpr nor includePae is set.' },
+        includePae: { type: 'boolean', description: 'Set true to render the AlphaFold PAE heatmap (with multichain boundary lines, detected domain boxes, and inter-chain ipAE legend) in Panel B. Automatically enabled if PAE is already cached and no ligandExpr is given.' },
+        paeAccession: { type: 'string', description: 'Optional UniProt / AlphaFold accession to auto-fetch PAE when includePae=true and PAE is not yet cached.' },
+        paeThreshold: { type: 'number', description: 'Optional PAE domain cutoff in Å for Panel B dashed domain boxes (default 6.5).' },
         footnote: { type: 'string', description: 'Optional custom footnote shown in Panel D.' },
         model: { type: 'string', description: 'Optional structure name; defaults to active structure.' },
       },
@@ -847,6 +975,45 @@ export const MOL_AGENT_TOOLS: MolAgentTool[] = [
           try { viewportImage = await shrinkViewportImage(raw, 560) } catch { viewportImage = undefined }
         }
       }
+
+      const store = useMolStore.getState()
+      const targetEntry = typeof args.model === 'string' && args.model.trim()
+        ? store.structures.find(s => s.name.toLowerCase() === String(args.model).trim().toLowerCase()) ?? store.structures.find(s => s.id === store.activeId)
+        : store.structures.find(s => s.id === store.activeId)
+      const targetId = targetEntry?.id ?? null
+
+      // 可选 Cryo-EM Map-to-Model RSCC 面板：显式 includeMapFit=true 自动计算或复用缓存；未传时若已有匹配拟合报告且无显式 ligandExpr/includePae 则自动启用
+      const mapState = useMapStore.getState()
+      const existingFit = targetId && mapState.fitReport?.structureId === targetId ? mapState.fitReport : null
+      const wantMapFit = args.includeMapFit === true
+        || (args.includeMapFit !== false && args.includePae !== true && !args.ligandExpr && Boolean(existingFit))
+      let mapFitReport = wantMapFit ? existingFit : null
+      if (!mapFitReport && args.includeMapFit === true && mapState.info && targetId) {
+        const evalRes = evaluateMapModelFit(targetId, { applyColor: false })
+        if (evalRes.ok) mapFitReport = evalRes.report
+      }
+
+      // 可选 PAE 热图面板：显式 includePae=true 自动拉取或复用缓存；未传时若已缓存 PAE 且无 mapFit/ligandExpr 则自动启用
+      const wantPae = !mapFitReport && (args.includePae === true
+        || (args.includePae !== false && !args.ligandExpr && Boolean(targetId && getCachedPae(targetId))))
+
+      let paeMat = targetId && wantPae ? getCachedPae(targetId) : null
+      if (!paeMat && args.includePae === true && targetEntry && targetId) {
+        const acc = (typeof args.paeAccession === 'string' && args.paeAccession.trim())
+          ? args.paeAccession.trim()
+          : detectAlphaFoldAccession(targetEntry.name, targetEntry.meta.pdbId)
+        if (acc) {
+          try {
+            paeMat = await fetchPaeForAccession(acc)
+            setCachedPae(targetId, paeMat)
+          } catch { /* 拉取失败时优雅回退到默认 Panel B */ }
+        }
+      }
+
+      // 复用当前结构的 MolProbity 碰撞报告（若不存在则在 figure-composer 中实时计算）
+      const clashState = useClashStore.getState()
+      const cachedClash = targetId && clashState.report?.structureId === targetId ? clashState.report : null
+
       const res = composeFigure({
         model: typeof args.model === 'string' ? args.model : undefined,
         title: typeof args.title === 'string' ? args.title : undefined,
@@ -855,18 +1022,23 @@ export const MOL_AGENT_TOOLS: MolAgentTool[] = [
         ligandExpr: typeof args.ligandExpr === 'string' ? args.ligandExpr : undefined,
         targetExpr: typeof args.targetExpr === 'string' ? args.targetExpr : undefined,
         includeLigand2D: typeof args.includeLigand2D === 'boolean' ? args.includeLigand2D : undefined,
+        mapFit: mapFitReport,
+        clashReport: cachedClash,
+        pae: paeMat,
+        paeThreshold: typeof args.paeThreshold === 'number' && Number.isFinite(args.paeThreshold) ? args.paeThreshold : undefined,
         footnote: typeof args.footnote === 'string' ? args.footnote : undefined,
       })
       const isError = Boolean(res.error)
+      const modeTag = mapFitReport ? '4-panel Cryo-EM RSCC SVG' : paeMat ? '4-panel PAE SVG' : '4-panel SVG'
       return {
         text: JSON.stringify(res.summary, null, 2).slice(0, 3200),
         isError,
         thumbnail: res.dataUrl,
-        displayCmd: `compose_figure(${typeof args.title === 'string' ? args.title.slice(0, 28) : '4-panel SVG'})`,
+        displayCmd: `compose_figure(${typeof args.title === 'string' ? args.title.slice(0, 28) : modeTag})`,
         status: isError ? 'error' : 'ok',
         summaryOutput: isError
           ? String(res.error)
-          : `4-panel SVG ready (Rama ${String(res.summary.ramaFavoredPercent ?? '?')}% · ${Math.round(Number(res.summary.svgBytes ?? 0) / 1024)} KB)`,
+          : `4-panel SVG ready (${mapFitReport ? `RSCC ${String(res.summary.mapMeanRscc ?? '?')} · ` : paeMat ? `PAE ${paeMat.length}×${paeMat.length} · ` : ''}Rama ${String(res.summary.ramaFavoredPercent ?? '?')}% · Clash ${String(res.summary.clashscore ?? '?')} · ${Math.round(Number(res.summary.svgBytes ?? 0) / 1024)} KB)`,
       }
     },
   },
@@ -901,6 +1073,42 @@ export const MOL_AGENT_TOOLS: MolAgentTool[] = [
         summaryOutput: isError
           ? String(res.error)
           : `Scanned ${String(res.summary.scannedCount ?? 0)} res · ${String(res.summary.criticalCount ?? 0)} critical · ${String(res.summary.moderateCount ?? 0)} moderate`,
+      }
+    },
+  },
+  {   // V5-B：单点 19-AA 饱和突变扫描（只读，不改动场景）
+    name: 'scan_site_saturation',
+    label: '19-AA Site-Saturation Scan',
+    description: 'Run full 19-amino-acid site-saturation mutagenesis at a single target residue (read-only): evaluates best-rotamer vdW clashes, lost/gained H-bonds/salt-bridges/metal contacts, ΔVolume and ΔCharge for all 19 substitutions, ranks best-tolerated vs most-destabilizing mutations, and attaches a downloadable 19-AA bar-chart SVG.',
+    executionMode: 'parallel',
+    parameters: {
+      type: 'object',
+      properties: {
+        site: { type: 'string', description: 'Target residue shorthand such as "A:H87", "A:58", or "H58".' },
+        chain: { type: 'string', description: 'Optional chain ID (e.g. "A") if not included in site.' },
+        resSeq: { type: 'number', description: 'Optional residue sequence number (e.g. 87) if not included in site.' },
+        title: { type: 'string', description: 'Optional chart title.' },
+        model: { type: 'string', description: 'Optional structure name; defaults to active structure.' },
+      },
+    },
+    async execute(args) {
+      const res = scanSiteSaturation({
+        site: typeof args.site === 'string' ? args.site : undefined,
+        chain: typeof args.chain === 'string' ? args.chain : undefined,
+        resSeq: typeof args.resSeq === 'number' ? args.resSeq : undefined,
+        title: typeof args.title === 'string' ? args.title : undefined,
+        model: typeof args.model === 'string' ? args.model : undefined,
+      })
+      const isError = Boolean(res.error)
+      return {
+        text: JSON.stringify(res.summary, null, 2).slice(0, 4400),
+        isError,
+        thumbnail: res.dataUrl,
+        displayCmd: `scan_site_saturation(${typeof args.site === 'string' ? args.site : `${String(args.chain ?? '')}:${String(args.resSeq ?? '')}`})`,
+        status: isError ? 'error' : 'ok',
+        summaryOutput: isError
+          ? String(res.error)
+          : `${String(res.summary.site ?? '')}: ${String(res.summary.toleratedCount ?? 0)} tolerated · ${String(res.summary.mildCount ?? 0)} mild · ${Number(res.summary.destabilizingClashCount ?? 0) + Number(res.summary.destabilizingHBondCavityCount ?? 0)} destabilizing`,
       }
     },
   },

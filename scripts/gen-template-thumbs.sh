@@ -21,9 +21,11 @@
 # ②卡片按 grid.children[序号] 定位（r71 worklog 已总结的方法，当时未落到脚本）；
 # ③裁剪用截图前的 canvas getBoundingClientRect 实测值（不再硬编码）。
 set -u
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 export AGENT_BROWSER_SESSION=r72-thumbs
-BASE=http://localhost:3000
-OUT=/home/z/my-project/public/templates
+BASE="${BASE:-http://localhost:3210}"
+export OUT="$REPO_ROOT/public/templates"
 mkdir -p "$OUT"
 
 # 模板id:等待秒数:demo结构:grid序号（顺序即 FIGURE_TEMPLATES——见 template-specs.sh）
@@ -65,22 +67,20 @@ if [ "${#SPECS[@]}" -eq 0 ]; then
   exit 1
 fi
 
-# r89：高清视口截取（1920×960 → 内容 ~2× 像素）——配合 scripts/tighten-thumbs.py
-# 内容感知裁剪 + 降采样到 640×320，消灭小内容上采样软化（r89 VLM 审揭发：
-# 默认 944×471 画布下 ~350px 内容放大 1.7× 后发虚）。视口只影响本 session。
-agent-browser set viewport 1920 960 >/dev/null 2>&1
+# V5 高清视口截取（1920×1200，标准 16:10）——保留全分辨率画布裁片交给
+# scripts/tighten-thumbs.py 一步收紧并输出 1280×800（16:10, 2× Retina），
+# 彻底消灭旧版「先降采样到 640×320 → tighten 抠小图再放大 → 16:10 容器二次裁放」的三重发虚。
+agent-browser set viewport 1920 1200 >/dev/null 2>&1
 
 # r92：每模板可选视口（SPECS 第 5 字段 vp，如 slab-cutaway:20:4HHB:31:1280x720）——
 # 无头 Chrome 走 SwiftShader 软件光栅化，spacefill 2.9M 双面三角 + slab 裁剪在
-# 1920×960（1.27M px）下主线程饱和（r92 实测：slab 14 后 eval >120s 无响应、
-# 截图捕获残帧=「空心环」伪影）；1280×720 实测响应正常（真 GPU 用户不受影响）。
-# 默认仍 1920×960（r89 高清收紧收益），重渲染模板按需降档
+# 大视口下主线程饱和；重渲染模板按需降档，真 GPU 用户不受影响。
 gen_one() {
   local id="$1" wait="$2" demo="$3" idx="$4" vp="${5:-}"
   if [ -n "$vp" ]; then
     agent-browser set viewport "${vp%x*}" "${vp#*x}" >/dev/null 2>&1
   else
-    agent-browser set viewport 1920 960 >/dev/null 2>&1
+    agent-browser set viewport 1920 1200 >/dev/null 2>&1
   fi
   agent-browser open "$BASE" >/dev/null 2>&1 && sleep 4
   # 1) 欢迎页加载 demo 结构（缩略图取材 = 模板代表结构）
@@ -181,9 +181,9 @@ gen_one() {
     fails=$((fails + 1))
     return 1
   fi
-  # 4) PIL 裁剪 canvas 区 → 640×320 LANCZOS
+  # 4) PIL 裁剪 canvas 区——保留原始高清像素，由文末 tighten-thumbs.py 一步收紧到 1280×800 (16:10)
   python3 - "$id" <<'PY'
-import json, sys
+import json, os, sys
 from PIL import Image
 tid = sys.argv[1]
 raw = open('/tmp/r72-canvas.json').read().strip()
@@ -203,13 +203,13 @@ except Exception as exc:
     sys.exit(1)
 im = Image.open(f'/tmp/r72-{tid}.raw.png').convert('RGB')
 im = im.crop((rect['x'], rect['y'], rect['x'] + rect['w'], rect['y'] + rect['h']))
-im = im.resize((640, 320), Image.LANCZOS)
-im.save(f'/home/z/my-project/public/templates/{tid}.png')
+out_dir = os.environ['OUT']
+im.save(os.path.join(out_dir, f'{tid}.png'))
 print(f'CROP {tid} canvas={rect["w"]}x{rect["h"]}')
 PY
   python_ok=$?
   # r98-f4：PIL 裁剪失败（rect 缺失/canvas 过小）不再假成功——SHOT 只在真落盘后打
-  if [ "$python_ok" = "0" ] && [ -s "/home/z/my-project/public/templates/$id.png" ]; then
+  if [ "$python_ok" = "0" ] && [ -s "$OUT/$id.png" ]; then
     echo "SHOT $id ($demo idx=$idx)"
   else
     echo "RECTFAIL-CAUGHT $id (crop skipped — see above)"

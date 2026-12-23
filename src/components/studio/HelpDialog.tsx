@@ -89,7 +89,7 @@ const SHORTCUTS: [string, DualText][] = [
 const MOUSE: [DualText, DualText][] = [
   [{ zh: '左键拖动', en: 'Left-drag' }, { zh: '旋转视角', en: 'Rotate the view' }],
   [{ zh: '滚轮', en: 'Scroll wheel' }, { zh: '缩放', en: 'Zoom' }],
-  [{ zh: '右键拖动', en: 'Right-drag' }, { zh: '平移', en: 'Pan' }],
+  [{ zh: '中键 / 右键拖动', en: 'Middle / Right-drag' }, { zh: '平移', en: 'Pan' }],
   [{ zh: 'Ctrl+拖动', en: 'Ctrl+drag' }, { zh: '框选（橡胶带：框内可见残基整体选中，不旋转）', en: 'Rubber-band box selection (visible residues inside the box are selected whole; the view does not rotate)' }],
   [{ zh: 'Ctrl+Shift+拖动', en: 'Ctrl+Shift+drag' }, { zh: '框选追加到当前选择', en: 'Box-select and add to the current selection' }],
   [{ zh: 'Ctrl+Alt+拖动', en: 'Ctrl+Alt+drag' }, { zh: '框选从当前选择移除', en: 'Box-select and remove from the current selection' }],

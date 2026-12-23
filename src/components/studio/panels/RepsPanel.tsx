@@ -2,13 +2,14 @@
 
 // 表示法面板：rep 列表卡片（类型/选择/配色/参数）
 import { useEffect, useRef, useState } from 'react'
-import { Eye, EyeOff, Plus, SlidersHorizontal, Trash2, Shapes, AlertCircle, Ribbon, Worm, CircleDot, Minus, Circle, Spline, Shell } from 'lucide-react'
-import { useMolStore } from '@/lib/molecular/store'
+import { Eye, EyeOff, Plus, SlidersHorizontal, Trash2, Shapes, AlertCircle, Ribbon, Worm, CircleDot, Minus, Circle, Spline, Shell, Sparkles } from 'lucide-react'
+import { toast } from 'sonner'
+import { PRESETS, useMolStore } from '@/lib/molecular/store'
 import { COLOR_SCHEME_LABELS, type ColorScheme } from '@/lib/molecular/colors'
 import { REP_LABELS, type RepConfig, type RepType } from '@/lib/molecular/types'
 import { PRESET_SELECTIONS } from '@/lib/molecular/selection'
 import { cn } from '@/lib/utils'
-import { useI18n } from '@/i18n'
+import { useI18n, tt } from '@/i18n'
 import { SectionTitle, PanelHint } from '../LeftPanel'
 import { Input } from '@/components/ui/input'
 import { Slider } from '@/components/ui/slider'
@@ -24,7 +25,7 @@ import {
 } from '@/components/ui/popover'
 
 const REP_TYPES: RepType[] = ['cartoon', 'putty', 'ballstick', 'sticks', 'spacefill', 'lines', 'surface']
-const SCHEMES: ColorScheme[] = ['element', 'pocket', 'chain', 'spectrum', 'residue', 'ss', 'bfactor', 'hydrophobicity', 'sasa', 'uniform']
+const SCHEMES: ColorScheme[] = ['element', 'pocket', 'esp', 'mlp', 'chain', 'spectrum', 'residue', 'ss', 'bfactor', 'hydrophobicity', 'sasa', 'uniform']
 
 /** 表示法类型 → lucide 图标（中性色：单一强调色纪律，类型识别靠图标形状不靠彩虹色） */
 const TYPE_ICON: Record<RepType, { icon: typeof Ribbon; className?: string }> = {
@@ -131,6 +132,8 @@ function CommitColor({ value, onCommit, title, className }: {
   )
 }
 
+const QUICK_PRESET_KEYS = ['cartoon', 'publication', 'electrostatic', 'lipophilicity', 'putty', 'surface'] as const
+
 export function RepsPanel() {
   const { t: tr } = useI18n()
   const structures = useMolStore(s => s.structures)
@@ -138,6 +141,7 @@ export function RepsPanel() {
   const addRep = useMolStore(s => s.addRep)
   const updateRep = useMolStore(s => s.updateRep)
   const removeRep = useMolStore(s => s.removeRep)
+  const applyPreset = useMolStore(s => s.applyPreset)
 
   const st = structures.find(x => x.id === activeId)
   if (!st) {
@@ -151,6 +155,27 @@ export function RepsPanel() {
 
   return (
     <div className="pb-4">
+      <SectionTitle>{tr({ zh: '一键视觉组合', en: 'Quick presets' })}</SectionTitle>
+      <div className="grid grid-cols-2 gap-1.5 px-2">
+        {QUICK_PRESET_KEYS.map(key => {
+          const p = PRESETS[key]
+          if (!p) return null
+          return (
+            <button
+              key={key}
+              onClick={() => {
+                applyPreset(key)
+                toast.success(tt({ zh: `已切换：${tt(p.label)}`, en: `Applied: ${tt(p.label)}` }))
+              }}
+              className="panel-card flex items-center gap-1.5 px-2.5 py-1.5 text-left text-[11px] font-medium text-foreground/90 transition hover:border-primary/40 hover:text-primary active:scale-[0.98]"
+            >
+              <Sparkles className="h-3 w-3 shrink-0 text-primary/70" aria-hidden />
+              <span className="truncate">{tr(p.label)}</span>
+            </button>
+          )
+        })}
+      </div>
+
       <SectionTitle right={
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

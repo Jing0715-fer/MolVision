@@ -1,11 +1,12 @@
-// 颜色方案：element(CPK) / chain / spectrum / residue / ss / bfactor / sasa / hydrophobicity / uniform
+// 颜色方案：element(CPK) / chain / spectrum / residue / ss / bfactor / sasa / hydrophobicity / esp / mlp / uniform
 import * as THREE from 'three'
 import { elementInfo, residueClass, hydropathy, KD_MIN, KD_MAX, type ResidueClass } from './chemistry'
 import type { StructureData } from './parser'
 import { maxAtomSasa } from './sasa'
+import { computeSurfacePotentialField } from './surface-potential'
 import type { DualText } from '@/i18n'
 
-export type ColorScheme = 'element' | 'chain' | 'spectrum' | 'residue' | 'ss' | 'bfactor' | 'sasa' | 'hydrophobicity' | 'uniform' | 'pocket'
+export type ColorScheme = 'element' | 'chain' | 'spectrum' | 'residue' | 'ss' | 'bfactor' | 'sasa' | 'hydrophobicity' | 'esp' | 'mlp' | 'uniform' | 'pocket' | 'mapfit'
 
 export const COLOR_SCHEME_LABELS: Record<ColorScheme, DualText> = {
   element: { zh: '元素 (CPK)', en: 'Element (CPK)' },
@@ -16,8 +17,11 @@ export const COLOR_SCHEME_LABELS: Record<ColorScheme, DualText> = {
   bfactor: { zh: 'B 因子', en: 'B-factor' },
   sasa: { zh: '溶剂可及 (SASA)', en: 'Solvent accessibility (SASA)' },
   hydrophobicity: { zh: '疏水性 (Kyte-Doolittle)', en: 'Hydrophobicity (Kyte-Doolittle)' },
+  esp: { zh: '静电势 (ESP)', en: 'Electrostatic potential (ESP)' },
+  mlp: { zh: '分子亲脂势 (MLP)', en: 'Lipophilicity potential (MLP)' },
   uniform: { zh: '统一颜色', en: 'Uniform color' },
   pocket: { zh: '口袋 (配体距离)', en: 'Pocket (ligand distance)' },
+  mapfit: { zh: '密度拟合 (Map Fit)', en: 'Density fit (Map Fit)' },
 }
 
 /** 链调色板：黄金角 HSL，稳定可复现 */
@@ -82,6 +86,52 @@ export const POCKET_STOPS: [number, string][] = [
 export const HYDRO_STOPS: [number, string][] = [
   [0.0, '#177e91'], [0.5, '#ded8c2'], [1.0, '#d97e04'],
 ]
+
+/** V5-A 库仑静电势渐变停靠点（−10 负电红 → 0 中性白 → +10 正电蓝；APBS/ChimeraX 惯例） */
+export const ESP_STOPS: [number, string][] = [
+  [0.0, '#b91c1c'], [0.25, '#ef4444'], [0.5, '#f8fafc'], [0.75, '#3b82f6'], [1.0, '#1d4ed8'],
+]
+
+/** V5-A 分子亲脂势渐变停靠点（−1.0 亲水深青 → 0 中性白 → +1.0 疏水琥珀金；ChimeraX mlp 惯例） */
+export const MLP_STOPS: [number, string][] = [
+  [0.0, '#0e7490'], [0.28, '#67e8f9'], [0.5, '#f8fafc'], [0.72, '#f59e0b'], [1.0, '#b45309'],
+]
+
+/** 光谱彩虹渐变停靠点（N 端蓝 → 青 → 绿 → 黄 → C 端红；与 setHSL(0.66 - 0.66*t, 0.75, 0.55) 对齐） */
+export const SPECTRUM_STOPS: [number, string][] = [
+  [0.0, '#3660e3'], [0.25, '#36c9e3'], [0.5, '#36e360'], [0.75, '#e3c936'], [1.0, '#e33636'],
+]
+
+/** 电子密度拟合渐变停靠点（弱/低相关深红 → 临界浅白 → 强密度/高相关深蓝） */
+export const MAPFIT_STOPS: [number, string][] = [
+  [0.0, '#dc2626'], [0.25, '#f97316'], [0.5, '#f8fafc'], [0.75, '#38bdf8'], [1.0, '#1d4ed8'],
+]
+export const MAPFIT_SIGMA_MIN = 0.0
+export const MAPFIT_SIGMA_MAX = 3.0
+export const MAPFIT_RSCC_MIN = 0.2
+export const MAPFIT_RSCC_MAX = 0.9
+
+/** 残基/原子密度拟合值（σ 或 RSCC）→ THREE.Color（NaN 表示落在密度图外，返回中性灰） */
+export function mapFitColor(val: number, mode: 'sigma' | 'rscc' = 'sigma'): THREE.Color {
+  if (!Number.isFinite(val)) return new THREE.Color('#9ca3af')
+  const lo = mode === 'rscc' ? MAPFIT_RSCC_MIN : MAPFIT_SIGMA_MIN
+  const hi = mode === 'rscc' ? MAPFIT_RSCC_MAX : MAPFIT_SIGMA_MAX
+  const t = Math.max(0, Math.min(1, (val - lo) / (hi - lo)))
+  const c = new THREE.Color()
+  for (let i = 0; i < MAPFIT_STOPS.length - 1; i++) {
+    const [t0, c0] = MAPFIT_STOPS[i]
+    const [t1, c1] = MAPFIT_STOPS[i + 1]
+    if (t >= t0 && t <= t1) {
+      return c.set(c0).lerp(new THREE.Color(c1), (t - t0) / (t1 - t0))
+    }
+  }
+  return c.set(MAPFIT_STOPS[MAPFIT_STOPS.length - 1][1])
+}
+
+/** 残基密度拟合值（σ 或 RSCC）→ CSS #rrggbb（供 SequenceBar 与列表徽章共用） */
+export function mapFitCssColor(val: number, mode: 'sigma' | 'rscc' = 'sigma'): string {
+  return '#' + mapFitColor(val, mode).getHexString()
+}
 
 /** 口袋方案里配体碳的专属色（鲜绿）——与距离渐变紫粉、杂原子黄蓝红、铁锈橙全部拉开 */
 export const LIGAND_CARBON_COLOR = '#4caf50'
@@ -327,6 +377,18 @@ export function computeAtomColors(
     return out
   }
 
+  if (scheme === 'mapfit') {
+    // 电子密度拟合（平均 σ 或 RSCC）：弱/低相关红 → 临界白 → 强密度/高相关深蓝（需先运行 Map-to-Model 拟合打分，否则灰色）
+    const fallback = new THREE.Color('#b8bcc4')
+    const fit = structure.mapFit
+    const mode = structure.mapFitMode ?? 'sigma'
+    for (let i = 0; i < n; i++) {
+      const c = fit ? mapFitColor(fit[i], mode) : fallback
+      out[i * 3] = c.r; out[i * 3 + 1] = c.g; out[i * 3 + 2] = c.b
+    }
+    return out
+  }
+
   if (scheme === 'hydrophobicity') {
     // r121-c 疏水性（Kyte-Doolittle 1982）着色：
     //  · 聚合物标准氨基酸残基：碳 = 残基 KD 值的青(亲水 -4.5 Arg)→沙(0)→琥珀(+4.5 Ile)
@@ -350,6 +412,29 @@ export function computeAtomColors(
         col = e
       }
       out[i * 3] = col.r; out[i * 3 + 1] = col.g; out[i * 3 + 2] = col.b
+    }
+    return out
+  }
+
+  if (scheme === 'esp' || scheme === 'mlp') {
+    // V5-A：库仑静电势（±10 kcal/(mol·e) 红-白-蓝）与分子亲脂势（±1.0 青-白-金）连续空间场着色
+    const field = computeSurfacePotentialField(structure)
+    const values = scheme === 'esp' ? field.esp : field.mlp
+    const range = scheme === 'esp' ? 10.0 : 1.0
+    const stops = scheme === 'esp' ? ESP_STOPS : MLP_STOPS
+    const stopCols = stops.map(([, hex]) => new THREE.Color(hex))
+    const c = new THREE.Color()
+    for (let i = 0; i < n; i++) {
+      const t = Math.max(0, Math.min(1, (values[i] + range) / (2 * range)))
+      for (let s = 0; s < stops.length - 1; s++) {
+        const t0 = stops[s][0]
+        const t1 = stops[s + 1][0]
+        if (t >= t0 && t <= t1) {
+          c.copy(stopCols[s]).lerp(stopCols[s + 1], (t - t0) / (t1 - t0))
+          break
+        }
+      }
+      out[i * 3] = c.r; out[i * 3 + 1] = c.g; out[i * 3 + 2] = c.b
     }
     return out
   }

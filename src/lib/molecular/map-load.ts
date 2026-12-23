@@ -1,15 +1,17 @@
 // 电子密度图加载：① RCSB 结构因子 → 模型相位 → 3D FFT 合成 2Fo−Fc / Fo−Fc 差图（Web Worker）；
-// ② CCP4/MRC 文件直读。引擎持有几何（setDensityMap），本模块负责取数/计算/镜像状态到 map-store。
+// ② CCP4/MRC 文件直读；③ EMDB 在线拉取。引擎持有几何（setDensityMap），本模块负责取数/计算/镜像状态到 map-store。
+import * as THREE from 'three'
 import { toast } from 'sonner'
 import { tt, loc, useI18nStore } from '@/i18n'
 import { engineRef, useMolStore, dataRegistry } from './store'
-import { useMapStore, type MapInfoMirror } from './map-store'
+import { useMapStore, type MapInfoMirror, type MapFitReport, type ResidueMapFit, type ChainMapFitStat } from './map-store'
 import { parseSfCif, computeDensityMap, type ModelAtoms, type MapKind } from './sffourier'
 import type { MapWorkerRequest, MapWorkerResponse } from './map-worker'
 import { SlotLane } from './heavy-queue'
 import { parseCcp4 } from './ccp4'
 import { orthoMatrix, type CrystalCell } from './symmetry'
 import type { StructureData } from './parser'
+import { chainColor, computeAtomColors } from './colors'
 import { apiFetch } from '@/lib/api/client-fetch'
 
 /** 结构包围盒（Å，含边距）对应的分数范围与体素索引窗口（允许跨胞界——密度周期回绕采样） */
@@ -81,7 +83,7 @@ function cropGrid(
   return { grid: out, i0, dims }
 }
 
-/** 密度图外观参数（面板/命令/会话恢复共用；差图正负峰 σ 可独立） */
+/** 密度图外观参数（面板/命令/会话恢复共用；差图正负峰 σ、双层嵌套外包络与 Color Zone 均可独立调节） */
 export interface MapLook {
   iso?: number
   isoNeg?: number
@@ -90,13 +92,28 @@ export interface MapLook {
   negColor?: string
   opacity?: number
   visible?: boolean
+  dualContour?: boolean
+  outerIso?: number
+  outerColor?: string
+  outerOpacity?: number
+  colorZoneRadius?: number
+  colorZoneBaseColor?: string
 }
 
 /** 同步引擎图层 → map-store 镜像 */
 function syncMapMirror(
   source: MapInfoMirror['source'],
   ms: number,
-  meta?: { pdbId?: string; kind?: MapKind },
+  meta?: {
+    pdbId?: string
+    kind?: MapKind
+    emdbId?: string
+    emdbResolution?: number
+    emdbPdb?: string
+    emdbTitle?: string
+    downsample?: number
+    origDims?: [number, number, number]
+  },
 ) {
   const eng = engineRef.current
   const info = eng?.getMapInfo()
@@ -239,12 +256,42 @@ export async function fetchAndComputeMap(
   }
   const data = phase.data
   try {
-    const res = await apiFetch(`/api/sf/${pdbId}`)
-    if (!res.ok) {
-      const body = (await res.json().catch(() => ({}))) as { error?: string }
-      throw new Error(body.error || tt({ zh: `获取失败 (${res.status})`, en: `Fetch failed (${res.status})` }))
+    let text = ''
+    let proxyErr: string | null = null
+    try {
+      const res = await apiFetch(`/api/sf/${pdbId}`)
+      if (res.ok) {
+        text = await res.text()
+      } else {
+        const body = (await res.json().catch(() => ({}))) as { error?: string }
+        proxyErr = body.error || tt({ zh: `获取失败 (${res.status})`, en: `Fetch failed (${res.status})` })
+        if (res.status === 400 || res.status === 404 || res.status === 413 || res.status === 422) {
+          throw new Error(proxyErr)
+        }
+      }
+    } catch (e) {
+      if (proxyErr) throw e
+      proxyErr = e instanceof Error ? e.message : String(e)
     }
-    const text = await res.text()
+
+    // 浏览器直连 CORS 容错（Node 服务端未继承系统代理导致 502/fetch failed 时自动兜底）
+    if (!text || text.length < 200) {
+      try {
+        const r = await fetch(`https://files.rcsb.org/download/${pdbId}-sf.cif`, { mode: 'cors' })
+        if (r.ok) {
+          const body = await r.text()
+          if (body && body.length >= 200 && body.includes('_refln')) {
+            text = body
+          }
+        }
+      } catch {
+        // 保持原始 proxyErr
+      }
+    }
+
+    if (!text || text.length < 200) {
+      throw new Error(proxyErr || tt({ zh: '结构因子内容为空', en: 'Empty structure-factor response' }))
+    }
     const t0 = performance.now()
     const model: ModelAtoms = {
       pos: data.atoms.positions,
@@ -338,9 +385,31 @@ export async function fetchAndComputeMap(
   }
 }
 
-/** 读取 CCP4/MRC 地图文件（ArrayBuffer）并安装为密度图层 */
-export function loadMapBuffer(buffer: ArrayBuffer, name: string): void {
-  const parsed = parseCcp4(buffer)
+export interface LoadMapBufferOptions {
+  /** 显式整数体素下采样步长（1=原始分辨率，2/3/4=隔点采样） */
+  downsample?: number
+  /** 自动下采样单轴上限（默认 128；传 0 表示不限制） */
+  maxDim?: number
+  source?: 'file' | 'emdb'
+  emdbId?: string
+  emdbResolution?: number
+  origDimsOverride?: [number, number, number]
+  downsampleOverride?: number
+  /** EMDB 推荐等值面绝对阈值（换算为 σ 级别应用） */
+  recommendedContour?: number
+  /** 关联拟合 PDB 提示 */
+  fittedPdb?: string
+  /** EMDB 条目标题 */
+  emdbTitle?: string
+}
+
+/** 读取 CCP4/MRC 地图文件（ArrayBuffer）并安装为密度图层（默认对大体积 MRC 自动下采样至单轴 ≤128） */
+export function loadMapBuffer(buffer: ArrayBuffer, name: string, opts?: LoadMapBufferOptions): void {
+  const t0 = performance.now()
+  const parseOpts = opts?.downsample
+    ? { downsample: opts.downsample, allowTrailingBytes: true }
+    : { maxDim: opts?.maxDim === 0 ? undefined : (opts?.maxDim ?? 128), allowTrailingBytes: true }
+  const parsed = parseCcp4(buffer, parseOpts)
   if ('error' in parsed) {
     toast.error(tt({ zh: `地图文件解析失败：${parsed.error}`, en: `Map file parsing failed: ${parsed.error}` }))
     useMolStore.getState().appendLog('err', tt({ zh: `地图文件解析失败：${parsed.error}（${name}）`, en: `Map file parsing failed: ${parsed.error} (${name})` }))
@@ -351,7 +420,6 @@ export function loadMapBuffer(buffer: ArrayBuffer, name: string): void {
     toast.error(tt({ zh: '渲染引擎未就绪', en: 'Render engine not ready' }))
     return
   }
-  const t0 = performance.now()
   eng.setDensityMap({
     name,
     grid: parsed.data,
@@ -361,10 +429,152 @@ export function loadMapBuffer(buffer: ArrayBuffer, name: string): void {
     cell: { a: parsed.cell[0], b: parsed.cell[1], c: parsed.cell[2], alpha: parsed.cell[3], beta: parsed.cell[4], gamma: parsed.cell[5] },
     mean: parsed.mean, rms: parsed.rms, min: parsed.min, max: parsed.max,
   })
+  // EMDB 推荐等值面阈值换算为 σ 并自动应用
+  if (opts?.recommendedContour !== undefined && Number.isFinite(opts.recommendedContour) && parsed.rms > 1e-9) {
+    const rawSigma = (opts.recommendedContour - parsed.mean) / parsed.rms
+    if (Number.isFinite(rawSigma) && rawSigma >= 0.3 && rawSigma <= 12) {
+      const clamped = Math.max(0.5, Math.min(8.0, Math.round(rawSigma * 20) / 20))
+      eng.setMapAppearance({ iso: clamped })
+    }
+  }
   const ms = performance.now() - t0
-  syncMapMirror('file', ms)
-  useMolStore.getState().appendLog('out', tt({ zh: `已加载密度图 ${name}：${parsed.dims.join('×')} 体素 · 空间群 #${parsed.spaceGroup} · rms ${parsed.rms.toFixed(3)} · ${ms.toFixed(0)} ms`, en: `Density map loaded: ${name} · ${parsed.dims.join('×')} voxels · space group #${parsed.spaceGroup} · rms ${parsed.rms.toFixed(3)} · ${ms.toFixed(0)} ms` }))
-  toast.success(tt({ zh: '密度图已加载', en: 'Density map loaded' }), { description: tt({ zh: `${name} · ${parsed.dims.join('×')} 体素`, en: `${name} · ${parsed.dims.join('×')} voxels` }) })
+  const effectiveDownsample = opts?.downsampleOverride ?? parsed.downsample
+  const effectiveOrigDims = opts?.origDimsOverride ?? parsed.origDims
+  const src = opts?.source ?? 'file'
+  syncMapMirror(src, ms, {
+    emdbId: opts?.emdbId,
+    emdbResolution: opts?.emdbResolution,
+    emdbPdb: opts?.fittedPdb,
+    emdbTitle: opts?.emdbTitle,
+    downsample: effectiveDownsample,
+    origDims: effectiveOrigDims,
+  })
+  const dsTagZh = effectiveDownsample > 1
+    ? `（自 ${effectiveOrigDims.join('×')} 按 ${effectiveDownsample}× 下采样）`
+    : ''
+  const dsTagEn = effectiveDownsample > 1
+    ? ` (${effectiveDownsample}× downsampled from ${effectiveOrigDims.join('×')})`
+    : ''
+  const resTag = opts?.emdbResolution ? ` · ${opts.emdbResolution.toFixed(2)} Å` : ''
+  const pdbHintZh = opts?.fittedPdb && !useMolStore.getState().structures.length
+    ? ` · 提示：可运行 load ${opts.fittedPdb} 叠加拟合原子模型`
+    : ''
+  const pdbHintEn = opts?.fittedPdb && !useMolStore.getState().structures.length
+    ? ` · Tip: run "load ${opts.fittedPdb}" to overlay the fitted atomic model`
+    : ''
+  useMolStore.getState().appendLog('out', tt({
+    zh: `已加载密度图 ${name}${resTag}：${parsed.dims.join('×')} 体素${dsTagZh} · rms ${parsed.rms.toFixed(4)} · ${ms.toFixed(0)} ms${pdbHintZh}`,
+    en: `Density map loaded: ${name}${resTag} · ${parsed.dims.join('×')} voxels${dsTagEn} · rms ${parsed.rms.toFixed(4)} · ${ms.toFixed(0)} ms${pdbHintEn}`,
+  }))
+  toast.success(tt({ zh: '密度图已加载', en: 'Density map loaded' }), {
+    description: tt({
+      zh: `${name}${resTag} · ${parsed.dims.join('×')} 体素${effectiveDownsample > 1 ? ` · ${effectiveDownsample}×下采样` : ''}`,
+      en: `${name}${resTag} · ${parsed.dims.join('×')} voxels${effectiveDownsample > 1 ? ` · ${effectiveDownsample}× binned` : ''}`,
+    }),
+  })
+}
+
+/** 在线拉取 EMDB Cryo-EM 密度图（经 /api/emdb/[id] 代理，服务端自动 gunzip 并按体素下采样；withModel=true 时自动叠加关联拟合 PDB 模型） */
+export async function fetchAndLoadEmdbMap(
+  rawId: string,
+  opts?: { maxDim?: number; stride?: number; withModel?: boolean },
+): Promise<void> {
+  const m = rawId.trim().toUpperCase().match(/^(?:EMD[-_:]?)?(\d{4,6})$/)
+  if (!m) {
+    toast.error(tt({ zh: `无效的 EMDB 编号：${rawId}（示例：EMD-8194）`, en: `Invalid EMDB ID: ${rawId} (e.g. EMD-8194)` }))
+    return
+  }
+  const emdbId = `EMD-${m[1]}`
+  const store = useMapStore.getState()
+  if (store.computing) {
+    toast.info(tt({ zh: '密度图加载或计算正在进行中，请稍候…', en: 'A density map load/computation is already running…' }))
+    return
+  }
+  store.setComputing(true, tt({
+    zh: `正在从 EMDB 拉取 ${emdbId} Cryo-EM 密度图并解压…`,
+    en: `Fetching and decompressing ${emdbId} Cryo-EM map from EMDB…`,
+  }))
+  const qs = new URLSearchParams()
+  if (opts?.stride && opts.stride >= 1) qs.set('stride', String(Math.floor(opts.stride)))
+  else if (opts?.maxDim !== undefined) qs.set('maxDim', String(opts.maxDim))
+  const url = `/api/emdb/${encodeURIComponent(emdbId)}${qs.toString() ? `?${qs.toString()}` : ''}`
+
+  try {
+    const res = await apiFetch(url)
+    if (!res.ok) {
+      let errMsg = `HTTP ${res.status}`
+      try {
+        const j = await res.json() as { error?: string }
+        if (j.error) errMsg = j.error
+      } catch { /* ignore */ }
+      throw new Error(errMsg)
+    }
+    const origDimsHdr = res.headers.get('x-molvision-orig-dims')
+    const dsHdr = res.headers.get('x-molvision-downsample')
+    const contourHdr = res.headers.get('x-molvision-emdb-contour')
+    const resHdr = res.headers.get('x-molvision-emdb-resolution')
+    const pdbHdr = res.headers.get('x-molvision-emdb-pdb') ?? undefined
+    const titleHdr = res.headers.get('x-molvision-emdb-title')
+
+    let origDimsOverride: [number, number, number] | undefined
+    if (origDimsHdr) {
+      const parts = origDimsHdr.split(',').map(x => parseInt(x, 10))
+      if (parts.length === 3 && parts.every(n => Number.isFinite(n) && n > 0)) {
+        origDimsOverride = [parts[0], parts[1], parts[2]]
+      }
+    }
+    const downsampleOverride = dsHdr && Number.isFinite(parseInt(dsHdr, 10)) ? parseInt(dsHdr, 10) : undefined
+    const recommendedContour = contourHdr && Number.isFinite(parseFloat(contourHdr)) ? parseFloat(contourHdr) : undefined
+    const emdbResolution = resHdr && Number.isFinite(parseFloat(resHdr)) ? parseFloat(resHdr) : undefined
+    const emdbTitle = titleHdr ? decodeURIComponent(titleHdr) : undefined
+
+    store.setComputing(true, tt({
+      zh: `正在解析 ${emdbId} 体素网格并构建等值面…`,
+      en: `Parsing ${emdbId} voxel grid and building isosurface…`,
+    }))
+    const buf = await res.arrayBuffer()
+    loadMapBuffer(buf, emdbId, {
+      downsample: 1,
+      source: 'emdb',
+      emdbId,
+      emdbResolution,
+      origDimsOverride,
+      downsampleOverride,
+      recommendedContour,
+      fittedPdb: pdbHdr,
+      emdbTitle,
+    })
+    if (opts?.withModel) {
+      if (pdbHdr) {
+        const alreadyLoaded = useMolStore.getState().structures.some(
+          s => (s.meta.pdbId ?? '').toUpperCase() === pdbHdr.toUpperCase(),
+        )
+        if (alreadyLoaded) {
+          useMolStore.getState().appendLog('out', tt({
+            zh: `EMDB 关联拟合原子模型 ${pdbHdr} 已在场景中，直接叠加显示`,
+            en: `EMDB fitted atomic model ${pdbHdr} is already loaded in the scene`,
+          }))
+        } else {
+          useMolStore.getState().appendLog('out', tt({
+            zh: `正在同步拉取 ${emdbId} 关联的拟合原子模型 ${pdbHdr} 并叠加…`,
+            en: `Fetching and overlaying fitted atomic model ${pdbHdr} for ${emdbId}…`,
+          }))
+          const { fetchPdbId } = await import('./loader')
+          void fetchPdbId(pdbHdr)
+        }
+      } else {
+        useMolStore.getState().appendLog('out', tt({
+          zh: `${emdbId} 在 EMDB 元数据中未关联拟合 PDB 原子模型，已仅加载密度图`,
+          en: `No fitted PDB atomic model is linked to ${emdbId} in EMDB metadata; loaded density map only`,
+        }))
+      }
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    useMapStore.getState().setComputing(false)
+    toast.error(tt({ zh: `拉取 ${emdbId} 失败：${msg}`, en: `Failed to fetch ${emdbId}: ${msg}` }))
+    useMolStore.getState().appendLog('err', tt({ zh: `拉取 ${emdbId} 失败：${msg}`, en: `Failed to fetch ${emdbId}: ${msg}` }))
+  }
 }
 
 /** 移除密度图层 */
@@ -374,7 +584,7 @@ export function removeMap(): void {
 }
 
 /** 密度图外观调整（面板/命令共用；差图模式 color=正峰色 negColor=负峰色，isoNeg=负峰独立 σ） */
-export function setMapLook(patch: MapLook): void {
+export function setMapLook(patch: MapLook & { zoneRadius?: number }): void {
   engineRef.current?.setMapAppearance(patch)
   const eng = engineRef.current
   const info = eng?.getMapInfo()
@@ -384,8 +594,610 @@ export function setMapLook(patch: MapLook): void {
     ...info,
     source: cur?.source ?? 'sf',
     ms: cur?.ms ?? 0,
-    // 引擎不持有 SF 来源元信息——从当前镜像带过去（会话存档依赖）
+    // 引擎不持有来源元信息——从当前镜像带过去（会话存档依赖）
     pdbId: cur?.pdbId,
     kind: cur?.kind,
+    emdbId: cur?.emdbId,
+    emdbResolution: cur?.emdbResolution,
+    emdbPdb: cur?.emdbPdb,
+    emdbTitle: cur?.emdbTitle,
+    downsample: cur?.downsample,
+    origDims: cur?.origDims,
   })
+}
+
+/** 按指定结构的原子索引设置密度图选区局部裁剪（Zone Carve），支持仅显示目标周围 radius Å 的网格与透明表面 */
+export function setMapZoneFromIndices(
+  structureId: string,
+  indices: number[],
+  radius: number,
+  label: string,
+): { ok: true; triangles: number; atomCount: number; radius: number } | { ok: false; error: string } {
+  const eng = engineRef.current
+  if (!eng || !eng.getMapInfo()) {
+    return { ok: false, error: tt({ zh: '未加载电子密度图（请先加载 .mrc/.map/.ccp4 或 map fetch <PDB编号>）', en: 'No density map loaded (load a .mrc/.map/.ccp4 file or run "map fetch <PDB ID>" first)' }) }
+  }
+  const data = dataRegistry.get(structureId)
+  if (!data || !indices.length) {
+    return { ok: false, error: tt({ zh: '目标选区为空，无法执行密度裁剪', en: 'Target selection is empty; cannot carve density zone' }) }
+  }
+  const r = Math.max(1.0, Math.min(25.0, radius))
+  const centers = new Float32Array(indices.length * 3)
+  let valid = 0
+  const pos = data.atoms.positions
+  for (let i = 0; i < indices.length; i++) {
+    const ai = indices[i]
+    if (ai < 0 || ai >= data.atoms.count) continue
+    centers[valid * 3] = pos[ai * 3]
+    centers[valid * 3 + 1] = pos[ai * 3 + 1]
+    centers[valid * 3 + 2] = pos[ai * 3 + 2]
+    valid++
+  }
+  if (!valid) {
+    return { ok: false, error: tt({ zh: '选区中未找到有效原子坐标', en: 'No valid atom coordinates in selection' }) }
+  }
+  const trimmed = valid === indices.length ? centers : centers.subarray(0, valid * 3)
+  eng.setMapZone({ centers: trimmed, radius: r, label })
+  const info = eng.getMapInfo()
+  if (info) {
+    const cur = useMapStore.getState().info
+    useMapStore.getState().setInfo({
+      ...info,
+      source: cur?.source ?? 'sf',
+      ms: cur?.ms ?? 0,
+      pdbId: cur?.pdbId,
+      kind: cur?.kind,
+      emdbId: cur?.emdbId,
+      emdbResolution: cur?.emdbResolution,
+      emdbPdb: cur?.emdbPdb,
+      emdbTitle: cur?.emdbTitle,
+      downsample: cur?.downsample,
+      origDims: cur?.origDims,
+    })
+  }
+  return { ok: true, triangles: info?.triangles ?? 0, atomCount: valid, radius: r }
+}
+
+/** 清除密度图选区局部裁剪，恢复全图等值面 */
+export function clearMapZone(): boolean {
+  const eng = engineRef.current
+  if (!eng || !eng.getMapInfo()) return false
+  eng.setMapZone(null)
+  const info = eng.getMapInfo()
+  if (info) {
+    const cur = useMapStore.getState().info
+    useMapStore.getState().setInfo({
+      ...info,
+      source: cur?.source ?? 'sf',
+      ms: cur?.ms ?? 0,
+      pdbId: cur?.pdbId,
+      kind: cur?.kind,
+      emdbId: cur?.emdbId,
+      emdbResolution: cur?.emdbResolution,
+      emdbPdb: cur?.emdbPdb,
+      emdbTitle: cur?.emdbTitle,
+      downsample: cur?.downsample,
+      origDims: cur?.origDims,
+    })
+  }
+  return true
+}
+
+/**
+ * ChimeraX 风格按模型/链/选区为密度图逐顶点着色（Color Zone）：
+ * - mode='chain': 按模型链色逐顶点分色（自动排除水分子与氢原子，保留未建模区为 baseColor）
+ * - mode='model': 同步模型当前主表示法着色方案（支持彩虹/pLDDT/疏水/静电势/自定义色等）
+ * - mode='custom': 将指定选区周围 radius Å 的密度着为 color，其余保持 baseColor
+ */
+export function setMapColorZoneFromStructure(
+  structureId: string,
+  opts: {
+    mode: 'chain' | 'model' | 'custom'
+    indices?: number[]
+    color?: string
+    radius?: number
+    baseColor?: string
+    label?: string
+  },
+): { ok: true; atomCount: number; radius: number; label: string } | { ok: false; error: string } {
+  const eng = engineRef.current
+  const curInfo = eng?.getMapInfo()
+  if (!eng || !curInfo) {
+    return { ok: false, error: tt({ zh: '未加载电子密度图（请先加载 EMD-xxxxx 或 .mrc/.ccp4 文件）', en: 'No density map loaded (load an EMD-xxxxx or .mrc/.ccp4 file first)' }) }
+  }
+  if (curInfo.difference) {
+    return { ok: false, error: tt({ zh: 'Color Zone 不适用于 Fo−Fc 差图（差图固定绿正/红负配色）', en: 'Color Zone does not apply to Fo−Fc difference maps' }) }
+  }
+  const data = dataRegistry.get(structureId)
+  if (!data) {
+    return { ok: false, error: tt({ zh: '未找到目标原子模型数据', en: 'Target atomic model data not found' }) }
+  }
+  const entry = useMolStore.getState().structures.find(s => s.id === structureId)
+  const radius = Math.max(1.5, Math.min(15.0, opts.radius ?? 4.0))
+  const baseColor = opts.baseColor ?? '#cbd5e1'
+
+  let targetIndices: number[]
+  if (opts.indices && opts.indices.length > 0) {
+    targetIndices = opts.indices
+  } else {
+    targetIndices = []
+    for (let i = 0; i < data.atoms.count; i++) {
+      if (data.residues[data.atomResidue[i]]?.water) continue
+      if (data.atoms.elements[i] === 'H') continue
+      targetIndices.push(i)
+    }
+  }
+  if (!targetIndices.length) {
+    return { ok: false, error: tt({ zh: '目标模型中未找到有效非水重原子', en: 'No valid non-water heavy atoms found in target model' }) }
+  }
+
+  let atomRgb: Float32Array | null = null
+  let customCol: THREE.Color | null = null
+  if (opts.mode === 'custom') {
+    customCol = new THREE.Color(opts.color ?? '#f59e0b')
+  } else if (opts.mode === 'chain') {
+    atomRgb = computeAtomColors(data, 'chain')
+  } else {
+    const mainRep = entry?.reps.find(r => r.visible) ?? entry?.reps[0]
+    atomRgb = computeAtomColors(data, mainRep?.colorScheme ?? 'chain', {
+      uniformColor: mainRep?.uniformColor,
+    })
+  }
+
+  const n = targetIndices.length
+  const centers = new Float32Array(n * 3)
+  const colors = new Float32Array(n * 3)
+  const pos = data.atoms.positions
+  let valid = 0
+  for (let k = 0; k < n; k++) {
+    const ai = targetIndices[k]
+    if (ai < 0 || ai >= data.atoms.count) continue
+    centers[valid * 3] = pos[ai * 3]
+    centers[valid * 3 + 1] = pos[ai * 3 + 1]
+    centers[valid * 3 + 2] = pos[ai * 3 + 2]
+    if (customCol) {
+      colors[valid * 3] = customCol.r
+      colors[valid * 3 + 1] = customCol.g
+      colors[valid * 3 + 2] = customCol.b
+    } else if (atomRgb) {
+      colors[valid * 3] = atomRgb[ai * 3]
+      colors[valid * 3 + 1] = atomRgb[ai * 3 + 1]
+      colors[valid * 3 + 2] = atomRgb[ai * 3 + 2]
+    }
+    valid++
+  }
+  if (!valid) {
+    return { ok: false, error: tt({ zh: '未找到有效原子坐标', en: 'No valid atom coordinates found' }) }
+  }
+
+  const chainCount = data.chains.length
+  const label = opts.label ?? (
+    opts.mode === 'chain'
+      ? tt({ zh: `按链分色（${chainCount} 链）`, en: `By chain (${chainCount} chains)` })
+      : opts.mode === 'model'
+        ? tt({ zh: '同步模型着色', en: 'Match model colors' })
+        : tt({ zh: '选区着色', en: 'Selection color' })
+  )
+  eng.setMapColorZone({
+    centers: valid === n ? centers : centers.subarray(0, valid * 3),
+    colors: valid === n ? colors : colors.subarray(0, valid * 3),
+    radius,
+    baseColor,
+    label,
+    mode: opts.mode,
+  })
+  const info = eng.getMapInfo()
+  if (info) {
+    const cur = useMapStore.getState().info
+    useMapStore.getState().setInfo({
+      ...info,
+      source: cur?.source ?? 'sf',
+      ms: cur?.ms ?? 0,
+      pdbId: cur?.pdbId,
+      kind: cur?.kind,
+      emdbId: cur?.emdbId,
+      emdbResolution: cur?.emdbResolution,
+      emdbPdb: cur?.emdbPdb,
+      emdbTitle: cur?.emdbTitle,
+      downsample: cur?.downsample,
+      origDims: cur?.origDims,
+    })
+  }
+  return { ok: true, atomCount: valid, radius, label }
+}
+
+/** 清除密度图 Color Zone 逐顶点着色，恢复纯色渲染 */
+export function clearMapColorZone(): boolean {
+  const eng = engineRef.current
+  if (!eng || !eng.getMapInfo()) return false
+  eng.setMapColorZone(null)
+  const info = eng.getMapInfo()
+  if (info) {
+    const cur = useMapStore.getState().info
+    useMapStore.getState().setInfo({
+      ...info,
+      source: cur?.source ?? 'sf',
+      ms: cur?.ms ?? 0,
+      pdbId: cur?.pdbId,
+      kind: cur?.kind,
+      emdbId: cur?.emdbId,
+      emdbResolution: cur?.emdbResolution,
+      emdbPdb: cur?.emdbPdb,
+      emdbTitle: cur?.emdbTitle,
+      downsample: cur?.downsample,
+      origDims: cur?.origDims,
+    })
+  }
+  return true
+}
+
+const BACKBONE_ATOMS = new Set(['N', 'CA', 'C', 'O', 'P', "C4'", "O5'", "C3'", "O3'"])
+
+/** 将指定结构的 3D 蛋白/分子表示法切换为密度拟合（mapfit）着色 */
+export function applyMapFitColoring(structureId: string): boolean {
+  const store = useMolStore.getState()
+  const st = store.structures.find(s => s.id === structureId)
+  if (!st) return false
+  const targets = st.reps.filter(r => r.visible)
+  if (targets.length > 0) {
+    for (const rep of targets) {
+      store.updateRep(structureId, rep.id, { colorScheme: 'mapfit' })
+    }
+  } else {
+    store.applyColor('mapfit')
+  }
+  return true
+}
+
+/**
+ * 残基级 Map-to-Model 电子密度拟合打分：
+ * 对目标结构每个非水残基的重原子在当前密度图上做三线性 σ 采样，计算平均 σ、主链/侧链 σ 与 0–1 拟合优度，
+ * 写入 data.mapFit（不破坏原始 B 因子 / pLDDT）与 useMapStore.fitReport，用于 3D 着色、SequenceBar 着色与弱密度定位。
+ */
+/** 切换当前结构的 3D 与序列条密度拟合着色指标（'sigma' | 'rscc'），无需重算体素相关性 */
+export function setMapFitColorMetric(structureId: string, metric: 'sigma' | 'rscc'): boolean {
+  const report = useMapStore.getState().fitReport
+  const data = dataRegistry.get(structureId)
+  if (!report || report.structureId !== structureId || !data) return false
+  const atomMapFit = new Float32Array(data.atoms.count)
+  atomMapFit.fill(Number.NaN)
+  const src = metric === 'rscc' ? report.residueRscc : report.residueSigma
+  for (let ri = 0; ri < data.residues.length; ri++) {
+    const r = data.residues[ri]
+    const v = src[ri]
+    for (let ai = r.start; ai < r.end; ai++) atomMapFit[ai] = v
+  }
+  data.mapFit = atomMapFit
+  data.mapFitMode = metric
+  const worstResidues = [...report.residues]
+    .sort((a, b) => {
+      if (a.outOfMap !== b.outOfMap) return a.outOfMap ? 1 : -1
+      if (metric === 'rscc') {
+        const av = Number.isFinite(a.rscc) ? a.rscc : -2
+        const bv = Number.isFinite(b.rscc) ? b.rscc : -2
+        return av - bv
+      }
+      return a.meanSigma - b.meanSigma
+    })
+    .slice(0, 60)
+  useMapStore.getState().setFitReport({ ...report, colorMetric: metric, worstResidues })
+  applyMapFitColoring(structureId)
+  return true
+}
+
+export function evaluateMapModelFit(
+  structureId: string,
+  opts?: { weakThreshold?: number; applyColor?: boolean; colorMetric?: 'sigma' | 'rscc' },
+): { ok: true; report: MapFitReport } | { ok: false; error: string } {
+  const eng = engineRef.current
+  const mapInfo = eng?.getMapInfo()
+  if (!eng || !mapInfo) {
+    return { ok: false, error: tt({ zh: '未加载电子密度图（请先加载 EMD-xxxxx 或 .mrc/.ccp4 文件）', en: 'No density map loaded (load an EMD-xxxxx or .mrc/.ccp4 file first)' }) }
+  }
+  const data = dataRegistry.get(structureId)
+  if (!data) {
+    return { ok: false, error: tt({ zh: '未找到目标原子模型数据', en: 'Target atomic model data not found' }) }
+  }
+  const t0 = performance.now()
+  const atomSigmas = eng.sampleMapSigmaAtPoints(data.atoms.positions)
+  if (!atomSigmas) {
+    return { ok: false, error: tt({ zh: '密度图网格数据不可用', en: 'Density map grid data unavailable' }) }
+  }
+  const curMirror = useMapStore.getState().info
+  const resHint = curMirror?.emdbResolution ?? data.meta.resolution ?? undefined
+  const residueRscc = eng.computeResidueRscc(data.residues, data.atoms.positions, data.atoms.elements, resHint)
+    ?? new Float32Array(data.residues.length).fill(Number.NaN)
+
+  const isoRef = Math.max(0.5, mapInfo.iso)
+  const weakThreshold = opts?.weakThreshold !== undefined && Number.isFinite(opts.weakThreshold)
+    ? opts.weakThreshold
+    : Math.round(Math.max(0.5, Math.min(1.0, isoRef * 0.65)) * 100) / 100
+  const colorMetric: 'sigma' | 'rscc' = opts?.colorMetric ?? useMapStore.getState().fitReport?.colorMetric ?? 'sigma'
+
+  const residueSigma = new Float32Array(data.residues.length)
+  residueSigma.fill(Number.NaN)
+  const atomMapFit = new Float32Array(data.atoms.count)
+  atomMapFit.fill(Number.NaN)
+
+  const residues: ResidueMapFit[] = []
+  const inMapSigmas: number[] = []
+  const validRsccs: number[] = []
+  const rsccHistogram: [number, number, number, number, number] = [0, 0, 0, 0, 0]
+  let strongCount = 0
+  let weakCount = 0
+  let lowRsccCount = 0
+  let outOfMapResidues = 0
+  let sumMeanSigma = 0
+  let sumRscc = 0
+  let sumFitScore = 0
+
+  const chainIndexMap = new Map<string, number>()
+  data.chains.forEach((c, idx) => { if (!chainIndexMap.has(c.id)) chainIndexMap.set(c.id, idx) })
+  const chainAcc = new Map<string, {
+    total: number; inMap: number; strong: number; weak: number; lowRscc: number
+    sumSigma: number; sumRscc: number; rsccCnt: number; sumFit: number
+  }>()
+
+  const denomAmp = Math.max(isoRef * 1.5, 1.5)
+  const posCut = isoRef * 0.5
+
+  for (let ri = 0; ri < data.residues.length; ri++) {
+    const r = data.residues[ri]
+    if (r.water) continue
+    let heavyCount = 0
+    let inMapCount = 0
+    let posCount = 0
+    let sum = 0
+    let minS = Infinity
+    let bbSum = 0
+    let bbCount = 0
+    let scSum = 0
+    let scCount = 0
+
+    for (let ai = r.start; ai < r.end; ai++) {
+      if (data.atoms.elements[ai] === 'H') continue
+      heavyCount++
+      const s = atomSigmas[ai]
+      if (!Number.isFinite(s)) continue
+      inMapCount++
+      sum += s
+      if (s < minS) minS = s
+      if (s >= posCut) posCount++
+      const aname = data.atoms.names[ai].trim()
+      if (BACKBONE_ATOMS.has(aname)) {
+        bbSum += s
+        bbCount++
+      } else {
+        scSum += s
+        scCount++
+      }
+    }
+    if (heavyCount === 0) continue
+
+    const outOfMap = inMapCount === 0
+    const meanSigma = outOfMap ? Number.NaN : sum / inMapCount
+    const minSigma = outOfMap ? Number.NaN : minS
+    const rscc = outOfMap ? Number.NaN : residueRscc[ri]
+    const backboneSigma = bbCount > 0 ? bbSum / bbCount : Number.NaN
+    const sidechainSigma = scCount > 0 ? scSum / scCount : Number.NaN
+    const ampTerm = outOfMap ? 0 : Math.max(0, Math.min(1, meanSigma / denomAmp))
+    const covTerm = outOfMap ? 0 : posCount / heavyCount
+    const fitScore = outOfMap
+      ? 0
+      : Number.isFinite(rscc)
+        ? Math.max(0, Math.min(1, 0.45 * ampTerm + 0.35 * Math.max(0, Math.min(1, (rscc - 0.1) / 0.8)) + 0.20 * covTerm))
+        : Math.max(0, Math.min(1, 0.65 * ampTerm + 0.35 * covTerm))
+    const isWeak = !outOfMap && meanSigma < weakThreshold
+    const isLowRscc = Number.isFinite(rscc) && rscc < 0.6
+
+    residueSigma[ri] = meanSigma
+    const paintVal = colorMetric === 'rscc' ? rscc : meanSigma
+    for (let ai = r.start; ai < r.end; ai++) {
+      atomMapFit[ai] = paintVal
+    }
+
+    let acc = chainAcc.get(r.chainId)
+    if (!acc) {
+      acc = { total: 0, inMap: 0, strong: 0, weak: 0, lowRscc: 0, sumSigma: 0, sumRscc: 0, rsccCnt: 0, sumFit: 0 }
+      chainAcc.set(r.chainId, acc)
+    }
+    acc.total++
+    acc.sumFit += fitScore
+
+    if (outOfMap) {
+      outOfMapResidues++
+    } else {
+      inMapSigmas.push(meanSigma)
+      sumMeanSigma += meanSigma
+      acc.inMap++
+      acc.sumSigma += meanSigma
+      if (meanSigma >= isoRef) { strongCount++; acc.strong++ }
+      if (isWeak) { weakCount++; acc.weak++ }
+      if (Number.isFinite(rscc)) {
+        validRsccs.push(rscc)
+        sumRscc += rscc
+        acc.sumRscc += rscc
+        acc.rsccCnt++
+        if (isLowRscc) { lowRsccCount++; acc.lowRscc++ }
+        if (rscc < 0.4) rsccHistogram[0]++
+        else if (rscc < 0.6) rsccHistogram[1]++
+        else if (rscc < 0.75) rsccHistogram[2]++
+        else if (rscc < 0.85) rsccHistogram[3]++
+        else rsccHistogram[4]++
+      }
+    }
+    sumFitScore += fitScore
+
+    residues.push({
+      resIdx: ri,
+      chainId: r.chainId,
+      resName: r.resName,
+      resSeq: r.resSeq,
+      iCode: r.iCode,
+      polymer: r.polymer,
+      meanSigma,
+      minSigma,
+      rscc,
+      backboneSigma,
+      sidechainSigma,
+      fitScore,
+      heavyCount,
+      inMapCount,
+      isWeak,
+      outOfMap,
+    })
+  }
+
+  data.mapFit = atomMapFit
+  data.mapFitMode = colorMetric
+
+  const inMapResidues = inMapSigmas.length
+  const sortedSigmas = [...inMapSigmas].sort((a, b) => a - b)
+  const medianSigma = sortedSigmas.length > 0
+    ? sortedSigmas[Math.floor(sortedSigmas.length / 2)]
+    : Number.NaN
+  const overallMeanSigma = inMapResidues > 0 ? sumMeanSigma / inMapResidues : Number.NaN
+  const sortedRsccs = [...validRsccs].sort((a, b) => a - b)
+  const medianRscc = sortedRsccs.length > 0
+    ? sortedRsccs[Math.floor(sortedRsccs.length / 2)]
+    : Number.NaN
+  const overallMeanRscc = validRsccs.length > 0 ? sumRscc / validRsccs.length : Number.NaN
+  const overallFitScore = residues.length > 0 ? sumFitScore / residues.length : 0
+
+  const chainStats: ChainMapFitStat[] = Array.from(chainAcc.entries()).map(([cid, a]) => {
+    const cIdx = chainIndexMap.get(cid) ?? 0
+    return {
+      chainId: cid,
+      color: '#' + chainColor(cIdx).getHexString(),
+      totalResidues: a.total,
+      inMapResidues: a.inMap,
+      strongCount: a.strong,
+      weakCount: a.weak,
+      lowRsccCount: a.lowRscc,
+      meanSigma: a.inMap > 0 ? a.sumSigma / a.inMap : Number.NaN,
+      meanRscc: a.rsccCnt > 0 ? a.sumRscc / a.rsccCnt : Number.NaN,
+      meanFitScore: a.total > 0 ? a.sumFit / a.total : 0,
+    }
+  })
+
+  const worstResidues = [...residues]
+    .sort((a, b) => {
+      if (a.outOfMap !== b.outOfMap) return a.outOfMap ? 1 : -1
+      if (colorMetric === 'rscc') {
+        const av = Number.isFinite(a.rscc) ? a.rscc : -2
+        const bv = Number.isFinite(b.rscc) ? b.rscc : -2
+        return av - bv
+      }
+      return a.meanSigma - b.meanSigma
+    })
+    .slice(0, 60)
+
+  const report: MapFitReport = {
+    structureId,
+    structureName: data.name,
+    mapName: mapInfo.name,
+    isoRef,
+    weakThreshold,
+    colorMetric,
+    totalResidues: residues.length,
+    inMapResidues,
+    outOfMapResidues,
+    weakCount,
+    lowRsccCount,
+    strongCount,
+    overallMeanSigma,
+    medianSigma,
+    overallMeanRscc,
+    medianRscc,
+    overallFitScore,
+    rsccHistogram,
+    chainStats,
+    residueSigma,
+    residueRscc,
+    residues,
+    worstResidues,
+    ms: Math.round(performance.now() - t0),
+  }
+
+  useMapStore.getState().setFitReport(report)
+  if (opts?.applyColor !== false) {
+    applyMapFitColoring(structureId)
+  }
+  return { ok: true, report }
+}
+
+/** 清除当前 Map-to-Model 拟合打分结果 */
+export function clearMapFit(): void {
+  const report = useMapStore.getState().fitReport
+  if (report) {
+    const data = dataRegistry.get(report.structureId)
+    if (data) {
+      delete data.mapFit
+      delete data.mapFitMode
+    }
+  }
+  useMapStore.getState().setFitReport(null)
+}
+
+/** 将当前残基级 Map-to-Model 电子密度拟合打分报告导出为标准 CSV 文件（UTF-8 BOM，兼容 Excel 与 pandas） */
+export function exportMapFitCsv(
+  report?: MapFitReport | null,
+  opts?: { rsccCutoff?: number },
+): { ok: true; filename: string; rows: number } | { ok: false; error: string } {
+  const rep = report ?? useMapStore.getState().fitReport
+  if (!rep || !rep.residues.length) {
+    return { ok: false, error: tt({ zh: '暂无可导出的密度拟合打分结果，请先运行拟合打分', en: 'No map-to-model fit scores to export; run fit scoring first' }) }
+  }
+  const rsccCutoff = opts?.rsccCutoff ?? 0.6
+  const fmt = (v: number, digits = 3) => (Number.isFinite(v) ? v.toFixed(digits) : '')
+  const esc = (s: string) => (/[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s)
+
+  const header = 'chain,res_name,res_seq,icode,type,mean_sigma,min_sigma,rscc,backbone_sigma,sidechain_sigma,fit_score,heavy_atoms,in_map_atoms,status'
+  const lines = [header]
+  for (const r of rep.residues) {
+    const lowRscc = !r.outOfMap && Number.isFinite(r.rscc) && r.rscc < rsccCutoff
+    const status = r.outOfMap
+      ? 'out_of_map'
+      : r.isWeak && lowRscc
+        ? 'weak_and_low_rscc'
+        : r.isWeak
+          ? 'weak_sigma'
+          : lowRscc
+            ? 'low_rscc'
+            : 'ok'
+    lines.push([
+      esc(r.chainId || ''),
+      esc(r.resName),
+      String(r.resSeq),
+      esc(r.iCode || ''),
+      r.polymer ? 'polymer' : 'ligand',
+      fmt(r.meanSigma, 3),
+      fmt(r.minSigma, 3),
+      fmt(r.rscc, 4),
+      fmt(r.backboneSigma, 3),
+      fmt(r.sidechainSigma, 3),
+      fmt(r.fitScore, 4),
+      String(r.heavyCount),
+      String(r.inMapCount),
+      status,
+    ].join(','))
+  }
+
+  const safeStruct = rep.structureName.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_|_$/g, '') || 'model'
+  const safeMap = rep.mapName.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_|_$/g, '') || 'map'
+  const filename = `${safeStruct}_${safeMap}_mapfit.csv`
+
+  if (typeof document !== 'undefined' && typeof URL !== 'undefined') {
+    const blob = new Blob(['\uFEFF' + lines.join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  return { ok: true, filename, rows: rep.residues.length }
 }

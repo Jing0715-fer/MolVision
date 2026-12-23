@@ -34,19 +34,26 @@ export interface PoreResult {
   ms: number
 }
 
+export type PoreStyle = 'both' | 'surface' | 'rings'
+
 interface PoreState {
   result: PoreResult | null
-  /** 3D 环带可见（剖面卡上的眼睛开关） */
+  /** 3D 孔道可见（剖面卡上的眼睛开关） */
   visible: boolean
+  /** 3D 孔道渲染样式：管面+环带 / 半透明管面 / 经典环带 */
+  style: PoreStyle
   set: (r: PoreResult) => void
   setVisible: (v: boolean) => void
+  setStyle: (s: PoreStyle) => void
   clear: () => void
 }
 
 export const usePoreStore = create<PoreState>()(set => ({
   result: null,
   visible: true,
+  style: 'both',
   set: r => set({ result: r, visible: true }),
   setVisible: v => set({ visible: v }),
+  setStyle: style => set({ style }),
   clear: () => set({ result: null, visible: true }),
 }))

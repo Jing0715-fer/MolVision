@@ -4,7 +4,7 @@
 // - 缩略图点击 → 平滑过渡跳转；悬停删除；双击名称重命名
 // - 快捷键：V 保存新书签；数字键 1-9 跳转（注册于 MolViewer）
 import { useEffect, useRef, useState } from 'react'
-import { Bookmark, BookmarkPlus, Camera, ChevronRight, Loader2, Trash2 } from 'lucide-react'
+import { Bookmark, BookmarkPlus, ChevronRight, Loader2, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { MAX_BOOKMARKS, useViewsStore, type ViewBookmark } from '@/lib/molecular/views-store'
 import { useMolStore } from '@/lib/molecular/store'
@@ -70,7 +70,12 @@ export function ViewBar() {
   const collapsed = userCollapsed ?? isMobile
 
   return (
-    <div className="pointer-events-none absolute right-3 top-1/2 z-10 flex -translate-y-1/2 flex-col items-end gap-1.5">
+    <div
+      className={cn(
+        'pointer-events-none absolute right-3.5 z-10 flex flex-col items-end gap-1.5',
+        bookmarks.length === 0 ? 'bottom-3.5' : 'top-1/2 -translate-y-1/2',
+      )}
+    >
       {/* 头部：保存 + 折叠开关（r94：轨道容器 pointer-events-none——拖拽旋转穿透到画布，
           此前空态提示卡盖在画布右缘：从右往左拖拽的起点落在卡上 = 「转不动」死区；
           可交互子元素单独 pointer-events-auto 恢复） */}
@@ -78,9 +83,9 @@ export function ViewBar() {
         <button
           onClick={save}
           title={t({ zh: '保存当前视角为书签 (V)', en: 'Save the current view as a bookmark (V)' })}
-          className="mol-elevate flex h-7 items-center gap-1.5 rounded-full border border-border bg-card px-2.5 text-[11px] font-medium transition hover:border-primary/40 hover:text-primary active:scale-[0.97]"
+          className="mol-elevate flex h-7.5 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-card/85 px-3 text-[11px] font-medium backdrop-blur-md transition hover:border-primary/45 hover:text-primary active:scale-[0.97]"
         >
-          <BookmarkPlus className="h-3 w-3" />
+          <BookmarkPlus className="h-3.5 w-3.5 text-primary/85" />
           {t({ zh: '保存视角', en: 'Save view' })}
         </button>
         {bookmarks.length > 0 && (
@@ -88,19 +93,19 @@ export function ViewBar() {
             onClick={() => setUserCollapsed(!collapsed)}
             title={collapsed ? t({ zh: '展开书签列表', en: 'Expand the bookmark list' }) : t({ zh: '折叠书签列表', en: 'Collapse the bookmark list' })}
             aria-label={collapsed ? t({ zh: '展开书签列表', en: 'Expand the bookmark list' }) : t({ zh: '折叠书签列表', en: 'Collapse the bookmark list' })}
-            className="mol-elevate flex h-7 w-7 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition hover:text-foreground active:scale-[0.97]"
+            className="mol-elevate flex h-7.5 w-7.5 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-card/85 text-muted-foreground backdrop-blur-md transition hover:border-primary/35 hover:text-foreground active:scale-[0.97]"
           >
             <ChevronRight className={cn('h-3.5 w-3.5 transition-transform', collapsed ? '' : 'rotate-180')} />
           </button>
         )}
       </div>
 
-      {/* 折叠态：计数徽章 */}
-      {collapsed ? (
+      {/* 折叠态：仅在已有书签时显示计数徽章；空态不浮出虚线占位框遮挡 3D 画布 */}
+      {bookmarks.length > 0 && (collapsed ? (
         <button
           onClick={() => setUserCollapsed(false)}
           title={t({ zh: `视角书签 × ${bookmarks.length}`, en: `View bookmarks × ${bookmarks.length}` })}
-          className="mol-elevate pointer-events-auto relative flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground transition hover:text-foreground"
+          className="mol-elevate pointer-events-auto relative flex h-8.5 w-8.5 cursor-pointer items-center justify-center rounded-xl border border-border/80 bg-card/85 text-muted-foreground backdrop-blur-md transition hover:border-primary/40 hover:text-foreground"
         >
           <Bookmark className="h-4 w-4" />
           <span className="absolute -right-1.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-[9px] font-bold text-primary-foreground">
@@ -109,15 +114,6 @@ export function ViewBar() {
         </button>
       ) : (
         <div className={cn('mol-scroll flex max-h-[min(56vh,520px)] flex-col items-end gap-1.5 overflow-y-auto pb-0.5 pr-0.5', isMobile && 'max-h-[46vh]')}>
-          {bookmarks.length === 0 && (
-            <div className="mol-elevate w-28 rounded-lg border border-dashed border-border bg-card px-2.5 py-3 text-center">
-              <Camera className="mx-auto mb-1.5 h-4 w-4 text-muted-foreground/70" />
-              <p className="text-[10px] leading-relaxed text-muted-foreground">
-                {t({ zh: '暂无书签', en: 'No bookmarks yet' })}<br />{t({ zh: '保存常用视角', en: 'Save your favorite views' })}<br />
-                <span className="text-muted-foreground/70">{t({ zh: '（结合口袋 / 活性位点）', en: '(pockets / active sites)' })}</span>
-              </p>
-            </div>
-          )}
           {bookmarks.map((b, i) => (
             <BookmarkCard
               key={b.id}
@@ -133,13 +129,11 @@ export function ViewBar() {
               onRenameCommit={name => { renameBookmark(b.id, name); setRenamingId(null) }}
             />
           ))}
-          {bookmarks.length > 0 && (
-            <p className="px-1 pt-0.5 text-right text-[9px] leading-tight text-muted-foreground/80">
-              {t({ zh: 'V 保存 · 数字键跳转', en: 'V to save · number keys to jump' })}
-            </p>
-          )}
+          <p className="px-1 pt-0.5 text-right text-[9px] leading-tight text-muted-foreground/80">
+            {t({ zh: 'V 保存 · 数字键跳转', en: 'V to save · number keys to jump' })}
+          </p>
         </div>
-      )}
+      ))}
     </div>
   )
 }

@@ -14,7 +14,11 @@ import type { StructureData } from '@/lib/molecular/parser'
 import { useI18n, tt } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { SectionTitle, PanelHint } from '../LeftPanel'
+import { Ligand2DSection } from './Ligand2DSection'
+import { PaeMatrixSection } from './PaeMatrixSection'
 import { RamaSection } from './RamaSection'
+import { ClashValidationSection } from './ClashValidationSection'
+import { BfactorProfileSection } from './BfactorProfileSection'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 
@@ -323,7 +327,41 @@ export function AnalysisPanel() {
     appendLog('out', tt({ zh: `已选择${side === 'a' ? 'A 侧' : side === 'b' ? 'B 侧' : '全部'}界面残基：${idx.length} 原子（${side === 'a' ? residuesA.length : side === 'b' ? residuesB.length : residuesA.length + residuesB.length} 残基）`, en: `Selected ${side === 'a' ? 'A-side' : side === 'b' ? 'B-side' : 'all'} interface residues: ${idx.length} atoms (${side === 'a' ? residuesA.length : side === 'b' ? residuesB.length : residuesA.length + residuesB.length} residues)` }))
   }
 
-  // ---------- 残基对跳转（接触/氢键表格共用：选择两侧残基原子 + 相机聚焦） ----------
+  /** 为一组残基构建蛋白侧链选择表达式并添加去重棍状表示（含 CA 与主链衔接） */
+  const showPolymerSidechains = useCallback((resIndices: number[], focusAfter = false) => {
+    if (!activeId || !data) return false
+    const byChain = new Map<string, number[]>()
+    const polymerIdx: number[] = []
+    for (const ri of resIndices) {
+      const r = data.residues[ri]
+      if (!r || !r.polymer) continue
+      const ch = (r.chainId || '').trim()
+      let list = byChain.get(ch)
+      if (!list) { list = []; byChain.set(ch, list) }
+      list.push(r.resSeq)
+      for (let i = r.start; i < r.end; i++) polymerIdx.push(i)
+    }
+    const clauses: string[] = []
+    for (const [ch, nums] of byChain.entries()) {
+      const uniq = [...new Set(nums)].sort((a, b) => a - b)
+      if (!uniq.length) continue
+      clauses.push(ch ? `(chain ${ch} and resi ${uniq.join('+')})` : `(resi ${uniq.join('+')})`)
+    }
+    if (!clauses.length) return false
+    const expr = `(${clauses.join(' or ')}) and (sidechain or name CA)`
+    const store = useMolStore.getState()
+    const cur = store.structures.find(x => x.id === activeId)
+    const exists = cur?.reps.some(r => (r.type === 'sticks' || r.type === 'ballstick') && r.selection === expr)
+    if (!exists) {
+      store.addRep(activeId, { type: 'sticks', selection: expr, colorScheme: 'element' })
+    }
+    if (focusAfter && polymerIdx.length > 0) {
+      const allIdx = [...interfaceAtomIndices(data, resIndices)]
+      engineRef.current?.fitView([{ structureId: activeId, indices: allIdx.length ? allIdx : polymerIdx }])}
+    return true
+  }, [activeId, data])
+
+  // ---------- 残基对跳转（接触/氢键表格共用：选择两侧残基原子 + 显示互作侧链 + 相机聚焦） ----------
   const focusResiduePair = useCallback((resA: number, resB: number, label: string) => {
     if (!activeId || !data) return
     const ra = data.residues[resA]
@@ -332,10 +370,11 @@ export function AnalysisPanel() {
     const idx: number[] = []
     for (let i = ra.start; i < ra.end; i++) idx.push(i)
     for (let i = rb.start; i < rb.end; i++) idx.push(i)
+    showPolymerSidechains([resA, resB], false)
     setSelection(activeId, idx)
     engineRef.current?.fitView([{ structureId: activeId, indices: idx }])
-    appendLog('out', tt({ zh: `已选择并聚焦残基对：${label}`, en: `Selected and focused residue pair: ${label}` }))
-  }, [activeId, data, setSelection, appendLog])
+    appendLog('out', tt({ zh: `已选择、显示互作侧链并聚焦残基对：${label}`, en: `Selected, revealed sidechains and focused residue pair: ${label}` }))
+  }, [activeId, data, setSelection, appendLog, showPolymerSidechains])
 
   // ---------- 氢键网络残基对（跟随 B 键 / hbonds 命令的实时状态） ----------
   const hbPairs = useHBondStore(s => s.pairs)
@@ -694,6 +733,15 @@ export function AnalysisPanel() {
                     {t({ zh: '选全部界面', en: 'Select full interface' })}
                   </button>
                 </div>
+                <button
+                  onClick={() => {
+                    const ok = showPolymerSidechains([...residuesA, ...residuesB], true)
+                    if (ok) appendLog('out', tt({ zh: `已以棍状显示全部 ${residuesA.length + residuesB.length} 个互作界面残基侧链并聚焦`, en: `Rendered sidechain sticks for ${residuesA.length + residuesB.length} interacting interface residues and focused` }))
+                  }}
+                  className="mt-1.5 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-primary/40 bg-primary/12 px-2.5 py-1.5 text-[10.5px] font-semibold text-primary transition hover:border-primary/65 hover:bg-primary/18"
+                >
+                  {t({ zh: '显示全部互作侧链并聚焦', en: 'Show all interacting sidechains & focus' })}
+                </button>
 
                 {/* 接触残基对列表（按距离/接触数排序 · 筛选 · 点击跳转聚焦） */}
                 {mapData && (
@@ -894,8 +942,18 @@ export function AnalysisPanel() {
             </button>
           </div>
 
+          {/* 2D 配体-蛋白互作图（LigPlot+ 风格 SVG/PNG 导出 + 3D 侧链聚焦） */}
+          <Ligand2DSection />
+
+          {/* AlphaFold PAE 交互矩阵（自动拉取/本地上传 + 框选结构域 + 3D/SequenceBar 联动） */}
+          <PaeMatrixSection />
+
           {/* r113：拉马钱德兰图 QC（孤儿模块 rama.ts 接入 UI——φ/ψ 散点 + 分区背景 + 离群审计/选择） */}
           <RamaSection />
+
+          {/* 全模型空间碰撞（Clashscore）、主链断链与顺式肽键 3D 诊断 */}
+          <ClashValidationSection />
+          <BfactorProfileSection />
         </>
       )}
 

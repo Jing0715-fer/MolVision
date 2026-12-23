@@ -49,6 +49,8 @@ export interface MovieState {
   setTimelineOpen: (open: boolean) => void
   /** 从当前书签重建时间轴（保留已有 viewId 的时长设置） */
   syncTimeline: () => number
+  /** 在时间轴末尾追加一个关键帧（上限 12 帧） */
+  appendEntry: (viewId: string, duration?: number) => boolean
   /** 拖拽排序：数组移动（from → to，均为当前数组下标） */
   reorderTimeline: (from: number, to: number) => void
   setEntryDuration: (i: number, ms: number) => void
@@ -124,6 +126,15 @@ export const useMovieStore = create<MovieState>((set, get) => ({
     persistTimeline(timeline, get().loopsEdit)
     set({ timeline })
     return timeline.length
+  },
+
+  appendEntry: (viewId, duration = 2600) => {
+    const cur = get().timeline
+    if (cur.length >= 12) return false
+    const timeline = [...cur, { viewId, duration: clampDur(duration) }]
+    persistTimeline(timeline, get().loopsEdit)
+    set({ timeline })
+    return true
   },
 
   reorderTimeline: (from, to) => {

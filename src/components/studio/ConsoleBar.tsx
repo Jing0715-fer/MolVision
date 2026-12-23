@@ -309,11 +309,11 @@ export function ConsoleBar() {
   const heightLabel = t(LOG_HEIGHT_LABEL[consoleHeight] ?? LOG_HEIGHT_LABEL.normal)
 
   return (
-    <div className="mol-elevate absolute inset-x-0 bottom-0 z-30 border-t border-border bg-card">
-      <div className="flex h-8 items-center gap-2 border-b border-border/60 px-3">
-        <Terminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground/70" />
-        <span className="mol-micro shrink-0 text-foreground/75">{t({ zh: '命令行', en: 'Command line' })}</span>
-        <span className="min-w-0 truncate text-[10px] text-muted-foreground/60">{t({ zh: 'Tab 补全 · ↑↓ 历史 · Ctrl+R 搜索 · 徽章快跑 · help 查看命令', en: 'Tab complete · ↑↓ history · Ctrl+R search · quick chips · help for commands' })}</span>
+    <div className="mol-elevate-lg absolute inset-x-0 bottom-0 z-30 border-t border-border/80 bg-card/92 backdrop-blur-xl">
+      <div className="flex h-9 items-center gap-2 border-b border-border/60 bg-foreground/[0.02] px-3.5">
+        <Terminal className="h-3.5 w-3.5 shrink-0 text-primary" />
+        <span className="mol-micro shrink-0 text-foreground/85">{t({ zh: '命令行', en: 'Command line' })}</span>
+        <span className="min-w-0 truncate text-[10.5px] text-muted-foreground/70">{t({ zh: 'Tab 补全 · ↑↓ 历史 · Ctrl+R 搜索 · 徽章快跑 · help 查看命令', en: 'Tab complete · ↑↓ history · Ctrl+R search · quick chips · help for commands' })}</span>
         <button
           onClick={() => setUi({ historyOpen: true })}
           className="ml-auto flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[10px] font-medium text-muted-foreground transition hover:bg-accent hover:text-foreground"

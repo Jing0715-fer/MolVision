@@ -204,8 +204,31 @@ check('label 仅接受 on/off，不再静默误标当前选择', molCommandsTs.i
 check('set 命令容忍 PyMOL 逗号语法（set key, value）', molCommandsTs.includes("replace(/,+$/, '')"))
 check('hide 未知表示法只报错不误清空全部表示法', molCommandsTs.includes('未知表示法 "${headWords[0]}"，场景未改动') && molCommandsTs.includes("arg === 'all' || arg === 'everything'"))
 check('V4-C hide <rep> <局部选择> 支持表示法级 excludeSelections 局部隐藏与恢复', molCommandsTs.includes('excludeSelections') && engineTs.includes('rep.excludeSelections'))
+check('V4-C zoom in|out 支持可选倍率参数（如 zoom out 0.75 / zoom in 1.5）', molCommandsTs.includes('/^(in|out)(?:[\\s,]+([\\d.]+))?$/'))
+const surfacePotTs = readRel('src/lib/molecular/surface-potential.ts')
+const colorsTs = readRel('src/lib/molecular/colors.ts')
+const colorLegendTsx = readRel('src/components/studio/ColorLegend.tsx')
+check('V5-A 静电势 (ESP) 与分子亲脂势 (MLP) 空间哈希场计算引擎', surfacePotTs.includes('computeSurfacePotentialField') && surfacePotTs.includes('assignAtomPartialCharge') && surfacePotTs.includes('assignAtomLipophilicity'))
+check('V5-A colors.ts / ColorLegend.tsx / commands.ts 接入 esp 与 mlp 着色及自动图例卡', colorsTs.includes('ESP_STOPS') && colorsTs.includes('MLP_STOPS') && colorLegendTsx.includes('ESP_STOPS') && molCommandsTs.includes("coulombic: 'esp'") && molCommandsTs.includes("lipophilicity: 'mlp'"))
+const satScanTs = readRel('src/lib/molecular/saturation-scan.ts')
+check('V5-B 单点 19-AA 饱和突变扫描引擎与矢量柱状图 SVG', satScanTs.includes('runSiteSaturationScan') && satScanTs.includes('MolVision Saturation Scan'))
+check('V5-B scan_site_saturation 工具已注册且 AgentPanel 识别专属下载文件名', molTools.includes("name: 'scan_site_saturation'") && agentPanelTs.includes('MolVision%20Saturation%20Scan') && agentPanelTs.includes('molvision-saturation-scan.svg'))
+check('V5-B 支持多点组合突变 3D 叠层与 mutate save 导出标准 PDB', mutationTs.includes('buildMutantPdbText') && engineTs.includes('getMutantOverlays') && molCommandsTs.includes("first === 'save' || first === 'export'"))
+check('V5 提示词引导 esp/mlp 表面着色、19-AA 饱和扫描与多点 mutate/save', prompts.includes('color esp') && prompts.includes('scan_site_saturation') && prompts.includes('mutate save'))
 const layoutTsx = readRel('src/app/layout.tsx')
 check('V4-C 构建期零 Google Fonts 外部请求（离线构建稳态）', !layoutTsx.includes('next/font/google'))
+const edgeShaderTs = readRel('src/lib/molecular/edge-shader.ts')
+check('渲染画质：EdgeShader 集成 FXAA 抗锯齿与 Scharr 各向同性轮廓核', edgeShaderTs.includes('fxaaDisplay') && edgeShaderTs.includes('10.0 * b21'))
+const pdbRouteTs = readRel('src/app/api/pdb/[id]/route.ts')
+const sfRouteTs = readRel('src/app/api/sf/[id]/route.ts')
+const loaderTs = readRel('src/lib/molecular/loader.ts')
+const mapLoadTs = readRel('src/lib/molecular/map-load.ts')
+const shareLinkTs = readRel('src/lib/molecular/share-link.ts')
+check('网络容错：/api/pdb 与 /api/sf 具备热缓存与镜像/重试兜底', pdbRouteTs.includes('fetchFromMirrors') && sfRouteTs.includes('sfHotCache'))
+check('网络容错：loader / map-load / share-link 均支持 502 浏览器直连 CORS 回退', loaderTs.includes('fetchStructureTextWithFallback') && mapLoadTs.includes("mode: 'cors'") && shareLinkTs.includes('fetchStructureTextWithFallback'))
+const nextConfigTs = readRel('next.config.ts')
+check('网络容错：CSP connect-src 放行浏览器直连镜像域（files.rcsb.org / www.ebi.ac.uk / alphafold.ebi.ac.uk）',
+  nextConfigTs.includes('connect-src') && nextConfigTs.includes('https://files.rcsb.org') && nextConfigTs.includes('https://www.ebi.ac.uk') && nextConfigTs.includes('https://alphafold.ebi.ac.uk'))
 check('capture_viewport 超过 2 次自检不再返回新截图（防文本模型空转）', molTools.includes('Visual self-check limit reached (2/2 captures this run)'))
 
 const workflowExport = readRel('src/lib/molecular/agent/workflow-export.ts')
@@ -233,6 +256,28 @@ check('V2-B 多会话持久化保留轻量 2D SVG 互作图', chatStore.includes
 
 const patchScript = readRel('scripts/patch-standalone.js')
 check('patch-standalone.js 同步 .molvision 目录', patchScript.includes("'.molvision'"))
+
+// 论文模板审查与缩略图一致性回归检查
+const figTpl = readRel('src/lib/molecular/figure-templates.ts')
+const tplSpecs = readRel('scripts/template-specs.sh')
+const genThumbs = readRel('scripts/gen-template-thumbs.sh')
+const tightenThumbs = readRel('scripts/tighten-thumbs.py')
+const tplIds = [...figTpl.matchAll(/^\s*id:\s*'([a-z-]+)'/gm)].map(m => m[1])
+const specIds = [...tplSpecs.matchAll(/^\s*([a-z-]+):\d+:/gm)].map(m => m[1])
+const pngExistsAll = tplIds.length > 0 && tplIds.every(id => fs.existsSync(path.join(root, 'public', 'templates', `${id}.png`)))
+check('56 个论文模板 ID、SPECS 与缩略图 PNG 一一对齐',
+  tplIds.length === 56 && specIds.length === 56 && tplIds.every((id, i) => specIds[i] === id) && pngExistsAll,
+  `tpl=${tplIds.length} specs=${specIds.length} pngAll=${pngExistsAll}`)
+check('模板规则⑧ hotspotMismatch 仅限定含 alter 的热点模板',
+  figTpl.includes('const tplIsHotspot = tpl.commands.some') && figTpl.includes('const hotspotMismatch = tplIsHotspot &&'))
+check('模板适配覆盖 interface 链色重映射与 K/CRO/RET/nucleic 降级',
+  figTpl.includes('tplIsInterface') && figTpl.includes('tplPotassium') && figTpl.includes('tplCro') && figTpl.includes('tplRet') && figTpl.includes('spectrum\\b.*\\bnucleic'))
+check('demoThenApply 对二次 load 命令去重防双份结构',
+  figTpl.includes('const dedupedCommands = tpl.commands.filter'))
+check('electrostatic-surface 升级为真库仑 ESP 且 publication-ready 无静默下载',
+  figTpl.includes("commands: ['preset surface', 'hide ballstick', 'color esp'") && !figTpl.includes("'ray 1920'"))
+check('缩略图生成与裁切脚本无硬编码 /home/z/my-project 路径',
+  !genThumbs.includes('/home/z/my-project') && !tightenThumbs.includes('/home/z/my-project'))
 
 if (live) {
   console.log(`\n[2/2] 实时接口回归检查 (${baseUrl})`)

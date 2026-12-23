@@ -185,6 +185,17 @@ export function ScenePanel() {
             ? t({ zh: '开启：拖拽旋转限制在 ±78° 仰角内——不过顶/不过底，防止无限制翻滚导致方向迷失；view top/bottom 轴视角不受影响。', en: 'On: drag rotation is clamped to ±78° elevation — never past the poles, preventing disorienting free tumble; the view top/bottom axis views are unaffected.' })
             : t({ zh: '关闭：自由全向翻转（PyMOL 行为）——可越过顶/底极点连续翻滚。', en: 'Off: free omnidirectional tumbling (PyMOL behavior) — continuous roll over the top/bottom poles.' })}
         </p>
+        <div className="flex items-center justify-between">
+          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Aperture className="h-3.5 w-3.5 text-sky-400" /> {t({ zh: '旋转中心在视角中心', en: 'Rotate around view center' })}
+          </span>
+          <Switch aria-label={t({ zh: '旋转中心在视角中心', en: 'Rotate around view center' })} checked={settings.centerOfView} onCheckedChange={v => updateSettings({ centerOfView: v })} />
+        </div>
+        <p className="text-[10px] leading-relaxed text-muted-foreground/70">
+          {settings.centerOfView
+            ? t({ zh: '开启（默认）：平移或缩放后自动将旋转枢轴对齐到当前画面中心处的结构深度（ChimeraX 习惯），旋转时目标区域不跑偏。', en: 'On (default): automatically aligns the rotation pivot to the structure depth at the center of the viewport after panning or zooming (ChimeraX style).' })
+            : t({ zh: '关闭：始终绕上次聚焦的固定目标点旋转。', en: 'Off: always rotates around the last fixed target point.' })}
+        </p>
         <div>
           <div className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-xs text-muted-foreground">

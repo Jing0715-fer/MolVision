@@ -4,7 +4,7 @@
 import type { AgentChatMessage, AgentCmdRecord } from './protocol'
 
 /** 只读探查/生信/截图等非 MolVision 命令行工具的展示前缀（导出 .pml 时排除） */
-const NON_CMD_TOOL_RE = /^(inspect_structure|get_ligand_contacts|query_selection_stats|analyze_interface|check_geometry|inspect_pore|inspect_density_map|fetch_pdb_metadata|fetch_uniprot_features|fetch_alphafold_info|fetch_emdb_info|generate_ligand_2d_plot|inspect_pockets|compare_structures|simulate_mutation|compose_figure|scan_alanine_hotspots|load_skill_guide|capture_viewport|run_mol_commands?)\s*\(/i
+const NON_CMD_TOOL_RE = /^(inspect_structure|get_ligand_contacts|query_selection_stats|analyze_interface|analyze_pae_domains|check_geometry|inspect_pore|inspect_density_map|fetch_pdb_metadata|fetch_uniprot_features|fetch_alphafold_info|fetch_emdb_info|generate_ligand_2d_plot|inspect_pockets|compare_structures|simulate_mutation|compose_figure|scan_alanine_hotspots|scan_site_saturation|load_skill_guide|capture_viewport|run_mol_commands?)\s*\(/i
 
 /** 从单条命令卡片提取实际成功执行过的 MolVision 命令列表 */
 export function extractCommandsFromRecord(rec: AgentCmdRecord): string[] {

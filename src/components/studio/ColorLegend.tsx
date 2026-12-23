@@ -11,17 +11,33 @@ import { useMemo, useState } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { useMolStore, dataRegistry } from '@/lib/molecular/store'
 import { useI18n } from '@/i18n'
-import { BFACTOR_STOPS, SASA_STOPS, HYDRO_STOPS, stopsToGradient } from '@/lib/molecular/colors'
+import { BFACTOR_STOPS, SASA_STOPS, HYDRO_STOPS, ESP_STOPS, MLP_STOPS, SPECTRUM_STOPS, POCKET_STOPS, MAPFIT_STOPS, stopsToGradient } from '@/lib/molecular/colors'
 import type { RepConfig } from '@/lib/molecular/types'
 
-type LegendKind = 'putty' | 'bfactor' | 'hydrophobicity' | 'sasa'
+type LegendKind = 'putty' | 'bfactor' | 'esp' | 'mlp' | 'hydrophobicity' | 'sasa' | 'spectrum' | 'pocket' | 'mapfit'
 
 /** 方案短名（折叠行与卡标题共用；单字粒度便于小屏） */
 const KIND_SHORT: Record<LegendKind, { zh: string; en: string }> = {
   putty: { zh: 'putty 柔性', en: 'putty flex' },
   bfactor: { zh: 'B 因子', en: 'B-factor' },
+  esp: { zh: '静电势 ESP', en: 'Electrostatic' },
+  mlp: { zh: '亲脂势 MLP', en: 'Lipophilicity' },
   hydrophobicity: { zh: '疏水性', en: 'Hydrophobicity' },
   sasa: { zh: 'SASA 暴露', en: 'SASA' },
+  spectrum: { zh: '彩虹 N→C', en: 'Rainbow N→C' },
+  pocket: { zh: '口袋距离', en: 'Pocket dist' },
+  mapfit: { zh: '密度拟合', en: 'Map fit' },
+}
+
+function kindStops(kind: LegendKind): [number, string][] {
+  if (kind === 'sasa') return SASA_STOPS
+  if (kind === 'esp') return ESP_STOPS
+  if (kind === 'mlp') return MLP_STOPS
+  if (kind === 'hydrophobicity') return HYDRO_STOPS
+  if (kind === 'spectrum') return SPECTRUM_STOPS
+  if (kind === 'pocket') return POCKET_STOPS
+  if (kind === 'mapfit') return MAPFIT_STOPS
+  return BFACTOR_STOPS
 }
 
 /** 折叠阈值：≥3 卡时默认折叠（r122 建议③——四卡满配 ~300px 小屏遮挡） */
@@ -90,16 +106,26 @@ export function ColorLegend() {
     const visible = st.reps.filter((r: RepConfig) => r.visible)
     const puttyRep = visible.find(r => r.type === 'putty')
     const bfactorRep = visible.find(r => r.colorScheme === 'bfactor')
+    const espRep = visible.find(r => r.colorScheme === 'esp')
+    const mlpRep = visible.find(r => r.colorScheme === 'mlp')
     const hydroRep = visible.find(r => r.colorScheme === 'hydrophobicity')
     const sasaRep = visible.find(r => r.colorScheme === 'sasa')
+    const spectrumRep = visible.find(r => r.colorScheme === 'spectrum')
+    const pocketRep = visible.find(r => r.colorScheme === 'pocket')
+    const mapfitRep = visible.find(r => r.colorScheme === 'mapfit')
     const data = dataRegistry.get(st.id)
 
     const entries: LegendEntry[] = []
     if (puttyRep) entries.push({ kind: 'putty', bRange: computeBRange('putty', puttyRep, st.id) })
     if (bfactorRep) entries.push({ kind: 'bfactor', bRange: computeBRange('bfactor', bfactorRep, st.id) })
+    if (espRep) entries.push({ kind: 'esp', bRange: null })
+    if (mlpRep) entries.push({ kind: 'mlp', bRange: null })
     // r121-c：疏水性固定标度（KD -4.5..+4.5）——无逐结构数据依赖，静态图例即可
     if (hydroRep) entries.push({ kind: 'hydrophobicity', bRange: null })
     if (sasaRep && data?.sasa) entries.push({ kind: 'sasa', bRange: null })
+    if (mapfitRep && data?.mapFit) entries.push({ kind: 'mapfit', bRange: null })
+    if (spectrumRep) entries.push({ kind: 'spectrum', bRange: null })
+    if (pocketRep) entries.push({ kind: 'pocket', bRange: null })
     return entries
   }, [st])
 
@@ -122,40 +148,77 @@ export function ColorLegend() {
           className="rounded-lg border border-border bg-card p-2 mol-elevate"
           aria-label={kind === 'sasa'
             ? t({ zh: 'SASA 暴露度标尺', en: 'SASA exposure scale' })
-            : kind === 'hydrophobicity'
-              ? t({ zh: '疏水性标尺', en: 'Hydrophobicity scale' })
-              : t({ zh: 'B 因子标尺', en: 'B-factor scale' })}
+            : kind === 'esp'
+              ? t({ zh: '静电势标尺', en: 'Electrostatic potential scale' })
+              : kind === 'mlp'
+                ? t({ zh: '分子亲脂势标尺', en: 'Lipophilicity potential scale' })
+                : kind === 'hydrophobicity'
+                  ? t({ zh: '疏水性标尺', en: 'Hydrophobicity scale' })
+                  : kind === 'spectrum'
+                    ? t({ zh: '光谱彩虹标尺', en: 'Rainbow spectrum scale' })
+                    : kind === 'pocket'
+                      ? t({ zh: '配体口袋距离标尺', en: 'Pocket distance scale' })
+                      : kind === 'mapfit'
+                        ? t({ zh: '电子密度拟合标尺', en: 'Density fit scale' })
+                        : t({ zh: 'B 因子标尺', en: 'B-factor scale' })}
         >
           <div className="mb-1 flex items-center justify-between">
             <span className="text-[10px] font-semibold tracking-wide text-foreground/80">
               {kind === 'sasa'
                 ? t({ zh: 'SASA 暴露度', en: 'SASA exposure' })
-                : kind === 'hydrophobicity'
-                  ? t({ zh: '疏水性 (KD)', en: 'Hydrophobicity (KD)' })
-                  : t({ zh: 'B 因子 (Å²)', en: 'B-factor (Å²)' })}
+                : kind === 'esp'
+                  ? t({ zh: '静电势 (ESP)', en: 'Electrostatic (ESP)' })
+                  : kind === 'mlp'
+                    ? t({ zh: '亲脂势 (MLP)', en: 'Lipophilicity (MLP)' })
+                    : kind === 'hydrophobicity'
+                      ? t({ zh: '疏水性 (KD)', en: 'Hydrophobicity (KD)' })
+                      : kind === 'spectrum'
+                        ? t({ zh: '链序列走向', en: 'Chain sequence' })
+                        : kind === 'pocket'
+                          ? t({ zh: '口袋距离 (Å)', en: 'Pocket dist (Å)' })
+                          : kind === 'mapfit'
+                            ? (st && dataRegistry.get(st.id)?.mapFitMode === 'rscc'
+                                ? t({ zh: '密度拟合 (RSCC)', en: 'Map fit (RSCC)' })
+                                : t({ zh: '密度拟合 (σ)', en: 'Map fit (σ)' }))
+                            : t({ zh: 'B 因子 (Å²)', en: 'B-factor (Å²)' })}
             </span>
             {kind === 'putty' && (
               <span className="text-[9px] text-muted-foreground/80">{t({ zh: 'putty 管径', en: 'putty tube radius' })}</span>
+            )}
+            {kind === 'pocket' && (
+              <span className="flex items-center gap-1 text-[8.5px] text-emerald-500"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />{t({ zh: '配体', en: 'Ligand' })}</span>
             )}
           </div>
 
           {/* 渐变条 */}
           <div
             className="h-2.5 w-full rounded-[3px] border border-border/50"
-            style={{ background: stopsToGradient(kind === 'sasa' ? SASA_STOPS : kind === 'hydrophobicity' ? HYDRO_STOPS : BFACTOR_STOPS) }}
+            style={{ background: stopsToGradient(kindStops(kind)) }}
           />
 
           {/* 数值刻度 */}
           <div className="mt-0.5 flex items-baseline justify-between font-mono text-[9px] leading-none text-muted-foreground">
             {kind === 'sasa'
               ? <><span>{t({ zh: '埋藏 0%', en: 'buried 0%' })}</span><span className="text-[8px]">{t({ zh: '暴露分数', en: 'exposure' })}</span><span>{t({ zh: '100% 暴露', en: '100% exposed' })}</span></>
-              : kind === 'hydrophobicity'
-                ? <>
+              : kind === 'esp'
+                ? <><span>{t({ zh: '−10 负电', en: '−10 neg' })}</span><span className="text-[8px]">kcal/(mol·e)</span><span>{t({ zh: '+10 正电', en: '+10 pos' })}</span></>
+                : kind === 'mlp'
+                  ? <><span>{t({ zh: '−1 亲水', en: '−1 polar' })}</span><span className="text-[8px]">MLP</span><span>{t({ zh: '+1 疏水', en: '+1 lipo' })}</span></>
+                  : kind === 'spectrum'
+                    ? <><span>{t({ zh: 'N 端', en: 'N-term' })}</span><span className="text-[8px]">N → C</span><span>{t({ zh: 'C 端', en: 'C-term' })}</span></>
+                    : kind === 'pocket'
+                      ? <><span>≤2.7 Å</span><span className="text-[8px]">{t({ zh: '近 → 远', en: 'near → far' })}</span><span>≥4.5 Å</span></>
+                      : kind === 'mapfit'
+                        ? (st && dataRegistry.get(st.id)?.mapFitMode === 'rscc'
+                            ? <><span>{t({ zh: '≤0.2 差', en: '≤0.2 poor' })}</span><span className="text-[8px]">0.55</span><span>{t({ zh: '≥0.9 优', en: '≥0.9 high' })}</span></>
+                            : <><span>{t({ zh: '≤0σ 弱', en: '≤0σ weak' })}</span><span className="text-[8px]">1.5σ</span><span>{t({ zh: '≥3σ 强', en: '≥3σ strong' })}</span></>)
+                      : kind === 'hydrophobicity'
+                        ? <>
                 <span>{t({ zh: '亲水 −4.5 (Arg)', en: 'hydrophilic −4.5 (Arg)' })}</span>
                 <span className="text-[8px]">KD</span>
                 <span>{t({ zh: '+4.5 疏水 (Ile)', en: '+4.5 hydrophobic (Ile)' })}</span>
               </>
-                : <>
+                        : <>
                 <span>{bRange ? bRange.min.toFixed(1) : '—'}</span>
                 <span>{bRange ? ((bRange.min + (bRange.cap ?? bRange.max)) / 2).toFixed(0) : ''}</span>
                 <span>
@@ -221,7 +284,7 @@ export function ColorLegend() {
               <div key={kind} className="flex items-center gap-1.5">
                 <div
                   className="h-1.5 w-14 shrink-0 rounded-full border border-border/40"
-                  style={{ background: stopsToGradient(kind === 'sasa' ? SASA_STOPS : kind === 'hydrophobicity' ? HYDRO_STOPS : BFACTOR_STOPS) }}
+                  style={{ background: stopsToGradient(kindStops(kind)) }}
                   aria-hidden
                 />
                 <span className="truncate text-[9px] leading-none text-muted-foreground">{t(KIND_SHORT[kind])}</span>

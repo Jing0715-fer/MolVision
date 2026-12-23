@@ -90,6 +90,10 @@ export interface StructureData {
   hasHydrogens: boolean
   /** 逐原子溶剂可及面积（Shrake–Rupley，分析后填充；氢为 0）。用于 SASA 着色与统计 */
   sasa?: Float32Array
+  /** 逐原子电子密度拟合 σ 或 RSCC（Map-to-Model 残基映射；越界/未落入密度图为 NaN）。用于 mapfit 着色与弱密度定位 */
+  mapFit?: Float32Array
+  /** mapFit 当前存储的指标类型：'sigma'（平均 σ）或 'rscc'（局部实空间相关系数） */
+  mapFitMode?: 'sigma' | 'rscc'
   /** NMR ensemble：多构象坐标帧（frames[0] 即初始坐标副本，长度与 atoms.positions 相同） */
   ensemble?: { frames: Float32Array[] }
   /** ensemble 来源标记：NMR 多模型（默认）/ morph 双构象插值 / multimorph 多态样条插值（UI 徽章区分显示） */

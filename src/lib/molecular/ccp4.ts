@@ -48,10 +48,12 @@ import { tt } from '@/i18n'
 
 /** 解析成功的 CCP4/MRC 密度图（全部已规范化为晶轴 (x,y,z) 序） */
 export interface Ccp4Map {
-  dims: [number, number, number]      // 规范化 (x,y,z) 轴序后采样数
+  dims: [number, number, number]      // 规范化 (x,y,z) 轴序后采样数（下采样后）
+  origDims: [number, number, number]  // 原始（下采样前）规范化 (x,y,z) 采样数
+  downsample: number                  // 体素下采样步长（1=全分辨率，2=隔点采样 1/8 体积…）
   data: Float32Array                   // 规范化顺序，索引 = (k*ny + j)*nx + i（i 沿 x 最快）
   fracOrigin: [number, number, number] // 第一个体素分数坐标
-  fracStep: [number, number, number]   // 每体素分数步长（规范化后各轴）
+  fracStep: [number, number, number]   // 每体素分数步长（规范化后各轴，已乘 downsample）
   cell: [number, number, number, number, number, number] // a,b,c,α,β,γ
   mean: number; rms: number; min: number; max: number
   spaceGroup: number
@@ -59,15 +61,26 @@ export interface Ccp4Map {
   orthoCcP4: number[]
 }
 
+/** CCP4/MRC 解析选项（支持大体积 Cryo-EM MRC 边读边下采样，避免分配全尺寸 Float32Array） */
+export interface ParseCcp4Options {
+  /** 显式整数下采样步长（1..8；1=原始分辨率，2=2×下采样，4=4×下采样） */
+  downsample?: number
+  /** 自动下采样单轴上限（如 128；当未显式指定 downsample 且 max(origDims) > maxDim 时自动计算最小整数步长） */
+  maxDim?: number
+  /** 容忍文件尾部额外填充字节（部分 Cryo-EM 工具写入的 MRC 含尾填充；默认 false 保持严格校验） */
+  allowTrailingBytes?: boolean
+}
+
 /** 单轴采样数上限（防损坏头部导致的天文数字分配） */
 const MAX_DIM = 4096
 
 /**
- * 解析 CCP4/MRC 密度图二进制。
+ * 解析 CCP4/MRC 密度图二进制（支持 MRC2014 ORIGIN 与流式整数步长下采样）。
  * @param buffer 完整文件内容（1024 字节 CCP4 头 + 数据，ArrayBuffer）
+ * @param opts 可选下采样与兼容参数
  * @returns 成功返回 Ccp4Map；任何校验失败返回 { error: 中文错误信息 }
  */
-export function parseCcp4(buffer: ArrayBuffer): Ccp4Map | { error: string } {
+export function parseCcp4(buffer: ArrayBuffer, opts?: ParseCcp4Options): Ccp4Map | { error: string } {
   // ── 0) 最小长度：需读到 word55（字节 216..219）──
   if (buffer.byteLength < 224) {
     return { error: tt({ zh: `文件过短：仅 ${buffer.byteLength} 字节（CCP4 头部至少需 224 字节）`, en: `File too short: only ${buffer.byteLength} bytes (CCP4 header requires at least 224 bytes)` }) }
@@ -100,6 +113,7 @@ export function parseCcp4(buffer: ArrayBuffer): Ccp4Map | { error: string } {
   const maps = i32(19)
   const ispg = i32(23)
   const nsymbt = i32(24)
+  const originCart: [number, number, number] = [f32(50), f32(51), f32(52)] // MRC2014 word50-52 正交原点（Å）
   const arms = f32(55) // word55 ARMS
 
   // ── 3) 逐项校验 ──
@@ -158,55 +172,100 @@ export function parseCcp4(buffer: ArrayBuffer): Ccp4Map | { error: string } {
   if (remaining < needBytes) {
     return { error: tt({ zh: `数据不足：需 ${needBytes} 字节（${nvox} 体素 × ${bps} 字节），实际仅剩 ${remaining} 字节——文件被截断`, en: `Insufficient data: need ${needBytes} bytes (${nvox} voxels × ${bps} bytes), only ${remaining} remain — file truncated` }) }
   }
-  if (remaining > needBytes) {
+  if (remaining > needBytes && !opts?.allowTrailingBytes) {
     return { error: tt({ zh: `数据长度不符：剩余 ${remaining} 字节 ≠ 预期 ${needBytes} 字节（多出 ${remaining - needBytes} 字节）`, en: `Data length mismatch: ${remaining} bytes remain ≠ expected ${needBytes} bytes (${remaining - needBytes} extra)` }) }
   }
 
-  // ── 4) 存储轴 → 晶轴重排（dims、起点），并求分数原点/步长 ──
+  // ── 4) 存储轴 → 晶轴重排（dims、起点），计算下采样步长与分数原点/步长 ──
   // posOf[晶轴] = 该晶轴所在的存储位置（0=列,1=行,2=节）
   const posOf: [number, number, number] = [-1, -1, -1]
   posOf[axOf[0]] = 0 // 列
   posOf[axOf[1]] = 1 // 行
   posOf[axOf[2]] = 2 // 节
-  const dims: [number, number, number] = [nStor[posOf[0]], nStor[posOf[1]], nStor[posOf[2]]]
+  const origDims: [number, number, number] = [nStor[posOf[0]], nStor[posOf[1]], nStor[posOf[2]]]
   const startCry: [number, number, number] = [startS[posOf[0]], startS[posOf[1]], startS[posOf[2]]]
   // 晶胞采样兜底：M*=0 或非正 → M*=N*（该晶轴采样数）
   const m: [number, number, number] = [mCry[0], mCry[1], mCry[2]]
   for (let axI = 0; axI < 3; axI++) {
-    if (!(m[axI] > 0)) m[axI] = dims[axI]
+    if (!(m[axI] > 0)) m[axI] = origDims[axI]
   }
-  const fracStep: [number, number, number] = [1 / m[0], 1 / m[1], 1 / m[2]]
+
+  // 下采样步长：优先显式 downsample，其次按 maxDim 自动选取最小整数步长
+  let step = 1
+  if (opts?.downsample && Number.isFinite(opts.downsample) && opts.downsample >= 1) {
+    step = Math.min(8, Math.max(1, Math.floor(opts.downsample)))
+  } else if (opts?.maxDim && Number.isFinite(opts.maxDim) && opts.maxDim >= 16) {
+    const maxOrig = Math.max(origDims[0], origDims[1], origDims[2])
+    if (maxOrig > opts.maxDim) {
+      step = Math.min(8, Math.ceil(maxOrig / opts.maxDim))
+    }
+  }
+
+  const dims: [number, number, number] = [
+    Math.ceil(origDims[0] / step),
+    Math.ceil(origDims[1] / step),
+    Math.ceil(origDims[2] / step),
+  ]
+  const fracStep: [number, number, number] = [step / m[0], step / m[1], step / m[2]]
   const fracOrigin: [number, number, number] = [startCry[0] / m[0], startCry[1] / m[1], startCry[2] / m[2]]
 
-  // ── 5) 体素数据：按存储顺序读入并散写到晶序 (k*ny + j)*nx + i ──
+  // MRC2014 正交原点（words 50-52，单位 Å）：Cryo-EM 地图常见 NXSTART=0 但 ORIGIN≠0，叠加到 fracOrigin
+  const cZ = Math.sqrt(cZ2)
+  const [ox, oy, oz] = originCart
+  if (
+    Number.isFinite(ox) && Number.isFinite(oy) && Number.isFinite(oz) &&
+    (Math.abs(ox) > 1e-6 || Math.abs(oy) > 1e-6 || Math.abs(oz) > 1e-6)
+  ) {
+    const ofz = oz / cZ
+    const ofy = (oy - cY * ofz) / (b * sg)
+    const ofx = (ox - b * cg * ofy - cX * ofz) / a
+    fracOrigin[0] += ofx
+    fracOrigin[1] += ofy
+    fracOrigin[2] += ofz
+  }
+
+  // ── 5) 体素数据：仅分配下采样后输出数组，按存储顺序跨步读入并散写到晶序 (k*ny + j)*nx + i ──
+  const outNvox = dims[0] * dims[1] * dims[2]
   let out: Float32Array
   try {
-    out = new Float32Array(nvox)
+    out = new Float32Array(outNvox)
   } catch {
-    return { error: tt({ zh: `体素数 ${nvox} 过大，无法分配密度数组（${nvox * 4} 字节）`, en: `Voxel count ${nvox} too large to allocate the density array (${nvox * 4} bytes)` }) }
+    return { error: tt({ zh: `体素数 ${outNvox} 过大，无法分配密度数组（${outNvox * 4} 字节）`, en: `Voxel count ${outNvox} too large to allocate the density array (${outNvox * 4} bytes)` }) }
   }
   const outStride = [1, dims[0], dims[0] * dims[1]] // 晶轴 x/y/z 的输出步长（x 最快）
   const isIdentity = axOf[0] === 0 && axOf[1] === 1 && axOf[2] === 2
-  if (mode === 2 && le && isIdentity && dataOffset % 4 === 0) {
-    // 快路径：小端 float32 + 恒等轴序 + 4 字节对齐 → 视图一次拷贝
-    out.set(new Float32Array(buffer, dataOffset, nvox))
+  if (step === 1 && mode === 2 && le && isIdentity && dataOffset % 4 === 0) {
+    // 快路径：无下采样 + 小端 float32 + 恒等轴序 + 4 字节对齐 → 视图一次拷贝
+    out.set(new Float32Array(buffer, dataOffset, outNvox))
   } else {
-    // 通用路径：列/行/节乘以各自晶轴的输出步长（非恒等轴序时内层跳步写出）
+    // 通用与下采样路径：直接从 DataView 跨步采样，无需分配全尺寸中间数组
+    const outStor: [number, number, number] = [
+      Math.ceil(nStor[0] / step),
+      Math.ceil(nStor[1] / step),
+      Math.ceil(nStor[2] / step),
+    ]
     const sm = [outStride[axOf[0]], outStride[axOf[1]], outStride[axOf[2]]]
-    let inB = dataOffset
-    for (let sec = 0; sec < nStor[2]; sec++) {
+    const colStepB = step * bps
+    const rowStepB = step * nStor[0] * bps
+    const secStepB = step * nStor[1] * nStor[0] * bps
+    let secB = dataOffset
+    for (let sec = 0; sec < outStor[2]; sec++) {
       const base2 = sec * sm[2]
-      for (let row = 0; row < nStor[1]; row++) {
+      let rowB = secB
+      for (let row = 0; row < outStor[1]; row++) {
         const base1 = base2 + row * sm[1]
-        for (let col = 0; col < nStor[0]; col++) {
+        let inB = rowB
+        for (let col = 0; col < outStor[0]; col++) {
           let v: number
           if (mode === 0) v = dv.getInt8(inB)
           else if (mode === 1) v = dv.getInt16(inB, le)
           else v = dv.getFloat32(inB, le)
           out[base1 + col * sm[0]] = v
-          inB += bps
+          inB += colStepB
         }
+        rowB += rowStepB
       }
+      secB += secStepB
     }
   }
 
@@ -215,18 +274,20 @@ export function parseCcp4(buffer: ArrayBuffer): Ccp4Map | { error: string } {
   let vmax = -Infinity
   let sum = 0
   let sumsq = 0
-  for (let t = 0; t < nvox; t++) {
+  for (let t = 0; t < outNvox; t++) {
     const v = out[t]
     if (v < vmin) vmin = v
     if (v > vmax) vmax = v
     sum += v
     sumsq += v * v
   }
-  const mean = sum / nvox
-  const rms = Number.isFinite(arms) && arms > 0 ? arms : Math.sqrt(sumsq / nvox)
+  const mean = sum / outNvox
+  const rms = Number.isFinite(arms) && arms > 0 ? arms : Math.sqrt(sumsq / outNvox)
 
   return {
     dims,
+    origDims,
+    downsample: step,
     data: out,
     fracOrigin,
     fracStep,
@@ -237,7 +298,7 @@ export function parseCcp4(buffer: ArrayBuffer): Ccp4Map | { error: string } {
     max: vmax,
     spaceGroup: ispg,
     // 行主序：M[0..2] = 第一行；三列分别为 a_vec / b_vec / c_vec
-    orthoCcP4: [a, b * cg, cX, 0, b * sg, cY, 0, 0, Math.sqrt(cZ2)],
+    orthoCcP4: [a, b * cg, cX, 0, b * sg, cY, 0, 0, cZ],
   }
 }
 

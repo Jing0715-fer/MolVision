@@ -289,7 +289,7 @@ export function buildCartoon(
       else seg.push(list[i])
     }
     segments.push(seg)
-    for (const s of segments) buildRibbonSegment(structure, s, widthScale, group, pickables, disposables, extras.putty === true, bRange)
+    for (const s of segments) buildRibbonSegment(structure, s, widthScale, opts.quality, group, pickables, disposables, extras.putty === true, bRange)
   }
   return {
     group,
@@ -302,6 +302,7 @@ function buildRibbonSegment(
   structure: StructureData,
   list: ResidueCA[],
   widthScale: number,
+  quality: BuildOptions['quality'],
   group: THREE.Group,
   pickables: Pickable[],
   disposables: (THREE.BufferGeometry | THREE.Material)[],
@@ -334,7 +335,8 @@ function buildRibbonSegment(
     atoms.positions[r.ca * 3], atoms.positions[r.ca * 3 + 1], atoms.positions[r.ca * 3 + 2],
   ))
   const curve = new THREE.CatmullRomCurve3(ctrl, false, 'centripetal', 0.5)
-  const samplesPer = n < 8 ? 8 : 4
+  // 随画质档位提升样条纵密（high 档 8 段/残基，消除 α 螺旋弯曲折线感）
+  const samplesPer = n < 8 ? 8 : quality === 'high' ? (n > 1200 ? 5 : 8) : quality === 'medium' ? (n > 1200 ? 4 : 6) : 4
   const S = (n - 1) * samplesPer + 1
   const samplePos: THREE.Vector3[] = []
   for (let k = 0; k < S; k++) samplePos.push(curve.getPoint(k / (S - 1)))
@@ -424,7 +426,7 @@ function buildRibbonSegment(
   }
 
   // ---- 网格 ----
-  const K = 10
+  const K = quality === 'high' ? 14 : quality === 'medium' ? 12 : 10
   const vertCount = S * K + 2
   const positions = new Float32Array(vertCount * 3)
   const vertColors = new Float32Array(vertCount * 3)
@@ -500,7 +502,7 @@ function buildRibbonSegment(
   geo.setIndex(indices)
   geo.computeVertexNormals()
   const mat = new THREE.MeshStandardMaterial({
-    vertexColors: true, roughness: 0.5, metalness: 0.02, envMapIntensity: 0.7, side: THREE.DoubleSide,
+    vertexColors: true, roughness: 0.42, metalness: 0.04, envMapIntensity: 0.85, side: THREE.DoubleSide,
   })
   const mesh = new THREE.Mesh(geo, mat)
   group.add(mesh)

@@ -7,6 +7,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Spline, Crosshair, Clapperboard, Layers } from 'lucide-react'
 import { dataRegistry, engineRef, useMolStore } from '@/lib/molecular/store'
+import { useClashStore } from '@/lib/molecular/clash-store'
+import { useMapStore } from '@/lib/molecular/map-store'
 import { runCommand } from '@/lib/molecular/commands'
 import { computeRama, classifyRama, residueAtomRange, type RamaPoint } from '@/lib/molecular/rama'
 import type { StructureData } from '@/lib/molecular/parser'
@@ -38,12 +40,13 @@ function clsColor(cls: number, isDark: boolean): string {
 }
 
 /** 残基类型筛选（同时驱动散点过滤与背景分区体系——Gly/Pro 容差体系不同） */
-type RamaFilter = 'all' | 'general' | 'gly' | 'pro'
+type RamaFilter = 'all' | 'general' | 'gly' | 'pro' | 'prepro'
 const FILTERS: { key: RamaFilter; label: { zh: string; en: string }; probe: string }[] = [
   { key: 'all', label: { zh: '全部', en: 'All' }, probe: 'ALA' },
   { key: 'general', label: { zh: '通用', en: 'General' }, probe: 'ALA' },
   { key: 'gly', label: { zh: 'Gly', en: 'Gly' }, probe: 'GLY' },
   { key: 'pro', label: { zh: 'Pro', en: 'Pro' }, probe: 'PRO' },
+  { key: 'prepro', label: { zh: 'Pre-Pro', en: 'Pre-Pro' }, probe: 'ALA' },
 ]
 
 /** r116-c 隔离开关偏好持久化键（'on' = 开；缺席/异常 = 默认关——与 AGENT_VISUAL_KEY
@@ -57,6 +60,10 @@ export function RamaSection() {
   const activeId = useMolStore(s => s.activeId)
   const setSelection = useMolStore(s => s.setSelection)
   const appendLog = useMolStore(s => s.appendLog)
+  const clashReport = useClashStore(s => s.report)
+  const fitReport = useMapStore(s => s.fitReport)
+  const activeClash = clashReport && clashReport.structureId === activeId ? clashReport : null
+  const activeFit = fitReport && fitReport.structureId === activeId ? fitReport : null
 
   const data: StructureData | null = activeId ? dataRegistry.get(activeId) ?? null : null
 
@@ -95,15 +102,19 @@ export function RamaSection() {
     return () => ob.disconnect()
   }, [])
 
-  // 按残基类型过滤的散点（背景分区用 FILTERS.probe 驱动 classifyRama 采样）
+  // 按残基类型过滤的散点（含 Pre-Pro：下一残基为 PRO 且同链的残基）
   const points = useMemo(() => {
     if (!rama || !data) return []
     if (filter === 'all') return rama.points
     return rama.points.filter(p => {
-      const rn = data.residues[p.resIdx]?.resName.toUpperCase() ?? ''
+      const cur = data.residues[p.resIdx]
+      const rn = cur?.resName.toUpperCase() ?? ''
+      const next = data.residues[p.resIdx + 1]
+      const isPrePro = Boolean(cur && next && next.chainId === cur.chainId && next.resName.toUpperCase() === 'PRO' && rn !== 'GLY' && rn !== 'PRO')
       if (filter === 'gly') return rn === 'GLY'
       if (filter === 'pro') return rn === 'PRO'
-      return rn !== 'GLY' && rn !== 'PRO'
+      if (filter === 'prepro') return isPrePro
+      return rn !== 'GLY' && rn !== 'PRO' && !isPrePro
     })
   }, [rama, data, filter])
 
@@ -422,6 +433,9 @@ export function RamaSection() {
               {outliers.slice(0, 60).map(p => {
                 const r = data.residues[p.resIdx]
                 if (!r) return null
+                const clashOv = activeClash?.clashingResidues[p.resIdx]
+                const rsccVal = activeFit ? activeFit.residueRscc[p.resIdx] : Number.NaN
+                const lowRscc = Number.isFinite(rsccVal) && rsccVal < 0.6
                 return (
                   // r114-a 行重组：外层 div + 双按钮（嵌套 button 非法 HTML）——行点击
                   // 选择+聚焦（r113 建议①前半）；场记板图标一键影视级检视（后半）。
@@ -429,11 +443,21 @@ export function RamaSection() {
                   <div key={p.resIdx} className="flex items-center gap-0.5 transition hover:bg-accent/50">
                     <button
                       onClick={() => selectResidue(p, { focus: true, isolate: rowIsolate })}
-                      className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1 text-left"
+                      className="flex min-w-0 flex-1 items-center gap-1.5 px-2 py-1 text-left"
                       aria-label={t({ zh: `选择并聚焦离群残基 ${r.chainId.trim()}:${r.resName}${r.resSeq}`, en: `Select and focus outlier residue ${r.chainId.trim()}:${r.resName}${r.resSeq}` })}
                     >
-                      <span className="w-[74px] shrink-0 truncate font-mono text-[10px] font-medium">{r.chainId.trim()}:{r.resName}{r.resSeq}</span>
-                      <span className="flex-1 font-mono text-[9px] tabular-nums text-muted-foreground">φ {p.phi.toFixed(0)}° · ψ {p.psi.toFixed(0)}°</span>
+                      <span className="w-[68px] shrink-0 truncate font-mono text-[10px] font-medium">{r.chainId.trim()}:{r.resName}{r.resSeq}</span>
+                      <span className="min-w-0 flex-1 truncate font-mono text-[9px] tabular-nums text-muted-foreground">φ {p.phi.toFixed(0)}° · ψ {p.psi.toFixed(0)}°</span>
+                      {clashOv !== undefined && (
+                        <span className="shrink-0 rounded bg-rose-500/15 px-1 py-px font-mono text-[8px] font-semibold text-rose-600 dark:text-rose-400" title={t({ zh: `空间碰撞 +${clashOv.toFixed(2)}Å`, en: `Steric clash +${clashOv.toFixed(2)}Å` })}>
+                          {t({ zh: '碰撞', en: 'clash' })}
+                        </span>
+                      )}
+                      {lowRscc && (
+                        <span className="shrink-0 rounded bg-amber-500/15 px-1 py-px font-mono text-[8px] font-semibold text-amber-700 dark:text-amber-300" title={`RSCC ${rsccVal.toFixed(2)}`}>
+                          r={rsccVal.toFixed(2)}
+                        </span>
+                      )}
                       <Crosshair className="h-3 w-3 shrink-0 text-muted-foreground/60" />
                     </button>
                     <button

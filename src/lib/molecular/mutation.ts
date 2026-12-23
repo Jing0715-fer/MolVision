@@ -49,9 +49,12 @@ export interface MutationSimulationResult {
   focusCommand: string
 }
 
-/** V4-B：3D 原位点突变侧链叠层与空间碰撞虚线几何数据 */
+/** V4-B / V5-B：3D 原位点突变侧链叠层、空间碰撞虚线与 PDB 导出几何数据 */
 export interface MutantOverlayGeometry {
   mutationLabel: string
+  chain: string
+  resSeq: number
+  mutResName: string
   caPos: [number, number, number]
   atoms: Array<{ name: string; el: string; pos: [number, number, number] }>
   bonds: Array<[[number, number, number], [number, number, number]]>
@@ -553,6 +556,9 @@ function simulatePointMutationCore(
 
   const overlay: MutantOverlayGeometry = {
     mutationLabel,
+    chain: res.chainId,
+    resSeq: res.resSeq,
+    mutResName: mutRes,
     caPos: pCA,
     atoms: bestPlaced,
     bonds,
@@ -577,4 +583,113 @@ export function computeMutantOverlayGeometry(
   opts: { chain: string; resSeq: number; toRes: string },
 ): { result: MutationSimulationResult; overlay: MutantOverlayGeometry } | { error: string } {
   return simulatePointMutationCore(data, opts)
+}
+
+/** V5-B：将单点或多点最优旋转异构体突变侧链坐标回写到原结构，导出标准 PDB 文本（可供下游对接 / AF3 / Boltz 复核） */
+export function buildMutantPdbText(data: StructureData, overlays: MutantOverlayGeometry[]): string {
+  const padL = (v: string, w: number) => v.slice(0, w).padEnd(w)
+  const padR = (v: string | number, w: number) => String(v).slice(0, w).padStart(w)
+  const fmt = (v: number, w: number, d = 3) => (Number.isNaN(v) ? '0' : v.toFixed(d)).padStart(w).slice(0, w)
+  const atomNameField = (name: string, element: string): string => {
+    let n = name.slice(0, 4)
+    if (n.length >= 4) return n
+    if (element.trim().length < 2) n = ' ' + n
+    return n.padEnd(4).slice(0, 4)
+  }
+
+  const byKey = new Map<string, MutantOverlayGeometry>()
+  for (const ov of overlays) {
+    byKey.set(`${ov.chain.toUpperCase()}:${ov.resSeq}`, ov)
+  }
+
+  const lines: string[] = [
+    `REMARK 200 MOLVISION IN-SILICO MUTANT (${overlays.map(o => o.mutationLabel).join(', ')})`,
+    `REMARK 200 PARENT STRUCTURE: ${data.name}`,
+  ]
+  if (data.crystal) {
+    const c = data.crystal
+    const sg = padL((c.spaceGroup || 'P 1').trim() || 'P 1', 11)
+    lines.push(
+      `CRYST1${fmt(c.a, 9)}${fmt(c.b, 9)}${fmt(c.c, 9)}${fmt(c.alpha, 7, 2)}${fmt(c.beta, 7, 2)}${fmt(c.gamma, 7, 2)} ${sg}          1`,
+    )
+  }
+
+  const a = data.atoms
+  let serial = 0
+  let prevChain: string | null = null
+  let prevRes: { resName: string; resSeq: number; iCode: string } | null = null
+  const emittedMutantSidechain = new Set<string>()
+
+  const emitMutantSidechain = (ov: MutantOverlayGeometry, chain: string, iCode: string, bfactor: number) => {
+    const key = `${ov.chain.toUpperCase()}:${ov.resSeq}`
+    if (emittedMutantSidechain.has(key)) return
+    emittedMutantSidechain.add(key)
+    for (const ma of ov.atoms) {
+      serial = (serial + 1) % 100000
+      const name = atomNameField(ma.name, ma.el)
+      const elem = ma.el.toUpperCase().padStart(2).slice(0, 2)
+      lines.push(
+        `ATOM  ${padR(serial, 5)} ${name} ${padL(ov.mutResName.slice(0, 3), 3)} ${chain}${padR(ov.resSeq, 4)}${iCode ? iCode.slice(0, 1) : ' '}   ` +
+        `${fmt(ma.pos[0], 8)}${fmt(ma.pos[1], 8)}${fmt(ma.pos[2], 8)}` +
+        `${fmt(1, 6, 2)}${fmt(bfactor, 6, 2)}          ${elem}  `,
+      )
+    }
+  }
+
+  for (let i = 0; i < a.count; i++) {
+    const chain = (a.chainIds[i] || ' ').slice(0, 1)
+    const key = `${(a.chainIds[i] || '').toUpperCase()}:${a.resSeqs[i]}`
+    const ov = !a.hetero[i] ? byKey.get(key) : undefined
+
+    if (prevRes && (chain !== prevChain || a.resSeqs[i] !== prevRes.resSeq)) {
+      const prevKey = `${(prevChain ?? '').toUpperCase()}:${prevRes.resSeq}`
+      const prevOv = byKey.get(prevKey)
+      if (prevOv) emitMutantSidechain(prevOv, prevChain ?? ' ', prevRes.iCode, 20)
+    }
+
+    if (prevChain !== null && chain !== prevChain && prevRes) {
+      serial = (serial + 1) % 100000
+      lines.push(`TER   ${padR(serial, 5)}      ${padL(prevRes.resName.slice(0, 3), 3)} ${prevChain}${padR(prevRes.resSeq, 4)}${prevRes.iCode ? prevRes.iCode.slice(0, 1) : ' '}`)
+    }
+
+    const atomName = (a.names[i] || 'X').toUpperCase()
+    const iCode = a.iCodes[i] || ''
+    if (ov) {
+      if (!BACKBONE_NAMES.has(atomName)) continue
+      prevChain = chain
+      prevRes = { resName: ov.mutResName, resSeq: a.resSeqs[i], iCode }
+      serial = (serial + 1) % 100000
+      const name = atomNameField(a.names[i] || 'X', a.elements[i] || 'X')
+      const elem = (a.elements[i] || 'X').toUpperCase().padStart(2).slice(0, 2)
+      lines.push(
+        `ATOM  ${padR(serial, 5)} ${name} ${padL(ov.mutResName.slice(0, 3), 3)} ${chain}${padR(a.resSeqs[i], 4)}${iCode ? iCode.slice(0, 1) : ' '}   ` +
+        `${fmt(a.positions[i * 3], 8)}${fmt(a.positions[i * 3 + 1], 8)}${fmt(a.positions[i * 3 + 2], 8)}` +
+        `${fmt(a.occupancies[i] ?? 1, 6, 2)}${fmt(a.bfactors[i] ?? 20, 6, 2)}          ${elem}  `,
+      )
+      if (atomName === 'O') emitMutantSidechain(ov, chain, iCode, a.bfactors[i] ?? 20)
+      continue
+    }
+
+    prevChain = chain
+    prevRes = { resName: a.resNames[i] || 'UNK', resSeq: a.resSeqs[i], iCode }
+    serial = (serial + 1) % 100000
+    const name = atomNameField(a.names[i] || 'X', a.elements[i] || 'X')
+    const elem = (a.elements[i] || 'X').toUpperCase().padStart(2).slice(0, 2)
+    lines.push(
+      `${a.hetero[i] ? 'HETATM' : 'ATOM  '}${padR(serial, 5)} ${name} ` +
+      `${padL(prevRes.resName.slice(0, 3), 3)} ${chain}${padR(prevRes.resSeq, 4)}${iCode ? iCode.slice(0, 1) : ' '}   ` +
+      `${fmt(a.positions[i * 3], 8)}${fmt(a.positions[i * 3 + 1], 8)}${fmt(a.positions[i * 3 + 2], 8)}` +
+      `${fmt(a.occupancies[i] ?? 1, 6, 2)}${fmt(a.bfactors[i] ?? 0, 6, 2)}          ${elem}  `,
+    )
+  }
+
+  if (prevRes) {
+    const lastKey = `${(prevChain ?? '').toUpperCase()}:${prevRes.resSeq}`
+    const lastOv = byKey.get(lastKey)
+    if (lastOv) emitMutantSidechain(lastOv, prevChain ?? ' ', prevRes.iCode, 20)
+    serial = (serial + 1) % 100000
+    lines.push(`TER   ${padR(serial, 5)}      ${padL(prevRes.resName.slice(0, 3), 3)} ${prevChain ?? ' '}${padR(prevRes.resSeq, 4)}${prevRes.iCode ? prevRes.iCode.slice(0, 1) : ' '}`)
+  }
+  lines.push('END')
+  return lines.join('\n') + '\n'
 }

@@ -9,6 +9,7 @@ import { computeAtomColors } from './colors'
 import { elementInfo } from './chemistry'
 import { evaluateSelection } from './selection'
 import { buildNamedMasks, dataRegistry, engineRef, useMolStore } from './store'
+import { buildScaleBarSvg, computeOrthoScaleBar } from './scale-bar'
 import type { RepConfig, StructureEntry } from './types'
 import type { StructureData } from './parser'
 
@@ -43,7 +44,7 @@ function linearToHex(r: number, g: number, b: number): string {
 
 const fmt = (v: number) => Math.round(v * 10) / 10
 
-export function buildSvgExport(opts: { width?: number } = {}): SvgExportResult {
+export function buildSvgExport(opts: { width?: number; transparent?: boolean } = {}): SvgExportResult {
   const t0 = performance.now()
   const s = useMolStore.getState()
   const eng = engineRef.current
@@ -92,6 +93,13 @@ export function buildSvgExport(opts: { width?: number } = {}): SvgExportResult {
   const ndc = new THREE.Vector3()
   const px = (v: number) => (v * 0.5 + 0.5) * width
   const py = (v: number) => (1 - v) * 0.5 * height
+  const bg = s.settings.background || '#ffffff'
+  const bgLum = (() => {
+    const c = new THREE.Color(bg)
+    return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+  })()
+  const outlineOn = !!s.settings.outline
+  const inkColor = bgLum > 0.45 ? '#1e293b' : '#090d16'
 
   for (const entry of s.structures) {
     if (!entry.visible) continue
@@ -132,11 +140,11 @@ export function buildSvgExport(opts: { width?: number } = {}): SvgExportResult {
       const hexOf = (i: number) => linearToHex(colors[i * 3], colors[i * 3 + 1], colors[i * 3 + 2])
 
       if (rep.type === 'cartoon' || rep.type === 'putty') {
-        drawTrace(data, entry, rep, mask, colors, prims, { toNdc, viewZ, px, py })
+        drawTrace(data, entry, rep, mask, colors, prims, { toNdc, viewZ, px, py, outlineOn, inkColor })
         continue
       }
 
-      // 原子类表示：圆
+      // 原子类表示：3D 高光球 + 可选出版描边
       const atomRadius = rep.type === 'spacefill'
         ? (r: number, el: string) => elementInfo(el).vdw * r
         : rep.type === 'ballstick'
@@ -153,15 +161,19 @@ export function buildSvgExport(opts: { width?: number } = {}): SvgExportResult {
           if (!toNdc(atoms.positions[i * 3], atoms.positions[i * 3 + 1], atoms.positions[i * 3 + 2], ndc)) continue
           if (ndc.x < -1.15 || ndc.x > 1.15 || ndc.y < -1.15 || ndc.y > 1.15) continue
           const cx = fmt(px(ndc.x)), cy = fmt(py(ndc.y))
-          const r = worldRadiusPx(atoms.positions[i * 3], atoms.positions[i * 3 + 1], atoms.positions[i * 3 + 2], rf(rep.ballScale, atoms.elements[i]), vz)
+          const r = Math.max(0.6, worldRadiusPx(atoms.positions[i * 3], atoms.positions[i * 3 + 1], atoms.positions[i * 3 + 2], rf(rep.ballScale, atoms.elements[i]), vz))
+          const strokeAttr = outlineOn || rep.type === 'spacefill' ? ` stroke="${inkColor}" stroke-width="${fmt(Math.max(0.45, Math.min(1.2, r * 0.12)))}" stroke-opacity="0.65"` : ''
+          const specular = (rep.type === 'spacefill' || rep.type === 'ballstick') && r >= 2.2
+            ? `<circle cx="${fmt(cx - r * 0.28)}" cy="${fmt(cy - r * 0.28)}" r="${fmt(r * 0.34)}" fill="#ffffff" fill-opacity="0.34"/>`
+            : ''
           prims.push({
             z: vz,
-            svg: `<circle cx="${cx}" cy="${cy}" r="${fmt(Math.max(0.6, r))}" fill="${hexOf(i)}"/>`,
+            svg: `<circle cx="${cx}" cy="${cy}" r="${fmt(r)}" fill="${hexOf(i)}"${strokeAttr}/>${specular}`,
           })
         }
       }
 
-      // 键：双色圆头线段（原子色 → 中点 / 中点 → 原子色）
+      // 键：双色圆头线段（含可选深色底层描边，立体分隔更清晰）
       if (rep.type === 'ballstick' || rep.type === 'sticks' || rep.type === 'lines') {
         for (let b = 0; b < data.bonds.count; b++) {
           const a1 = data.bonds.a[b], a2 = data.bonds.b[b]
@@ -182,9 +194,12 @@ export function buildSvgExport(opts: { width?: number } = {}): SvgExportResult {
           const x2p = fmt(px(pb.x)), y2p = fmt(py(pb.y))
           const wpx = rep.type === 'lines' ? 1 : Math.max(0.7, worldRadiusPx(mx, my, mz, 2 * rep.stickRadius, vz) * 2)
           const c1 = hexOf(a1), c2 = hexOf(a2)
+          const halo = outlineOn && rep.type !== 'lines'
+            ? `<path d="M${x1p} ${y1p}L${x2p} ${y2p}" stroke="${inkColor}" stroke-width="${fmt(wpx + 1.3)}" stroke-opacity="0.6" fill="none" stroke-linecap="round"/>`
+            : ''
           prims.push({
             z: vz,
-            svg: `<path d="M${x1p} ${y1p}L${xmp} ${ymp}" stroke="${c1}" stroke-width="${fmt(wpx)}" fill="none" stroke-linecap="round"/><path d="M${xmp} ${ymp}L${x2p} ${y2p}" stroke="${c2}" stroke-width="${fmt(wpx)}" fill="none" stroke-linecap="round"/>`,
+            svg: `${halo}<path d="M${x1p} ${y1p}L${xmp} ${ymp}" stroke="${c1}" stroke-width="${fmt(wpx)}" fill="none" stroke-linecap="round"/><path d="M${xmp} ${ymp}L${x2p} ${y2p}" stroke="${c2}" stroke-width="${fmt(wpx)}" fill="none" stroke-linecap="round"/>`,
           })
         }
       }
@@ -197,16 +212,92 @@ export function buildSvgExport(opts: { width?: number } = {}): SvgExportResult {
 
   prims.sort((a, b) => b.z - a.z)
 
+  // 叠加 3D 距离测量线与原子标注（置顶层，出版级可读）
+  const overlayEls: string[] = []
+  for (const m of s.measurements) {
+    if (m.type !== 'distance' || m.atoms.length < 2) continue
+    const data = dataRegistry.get(m.structureId)
+    if (!data) continue
+    const [a1, a2] = m.atoms
+    const p = data.atoms.positions
+    const x1 = p[a1 * 3], y1 = p[a1 * 3 + 1], z1 = p[a1 * 3 + 2]
+    const x2 = p[a2 * 3], y2 = p[a2 * 3 + 1], z2 = p[a2 * 3 + 2]
+    if (viewZ(x1, y1, z1) <= 0.1 || viewZ(x2, y2, z2) <= 0.1) continue
+    if (!toNdc(x1, y1, z1, pa) || !toNdc(x2, y2, z2, pb)) continue
+    const x1p = fmt(px(pa.x)), y1p = fmt(py(pa.y))
+    const x2p = fmt(px(pb.x)), y2p = fmt(py(pb.y))
+    const mxp = fmt((x1p + x2p) / 2), myp = fmt((y1p + y2p) / 2)
+    const distTxt = `${m.value.toFixed(2)} Å`
+    overlayEls.push(
+      `<line x1="${x1p}" y1="${y1p}" x2="${x2p}" y2="${y2p}" stroke="#d97706" stroke-width="1.8" stroke-dasharray="5,3.5" stroke-linecap="round"/>`,
+      `<rect x="${fmt(mxp - 24)}" y="${fmt(myp - 10)}" width="48" height="18" rx="4" fill="${bgLum > 0.45 ? '#ffffff' : '#0f172a'}" fill-opacity="0.92" stroke="#d97706" stroke-width="0.9"/>`,
+      `<text x="${mxp}" y="${fmt(myp + 3)}" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" fill="${bgLum > 0.45 ? '#92400e' : '#fcd34d'}">${distTxt}</text>`,
+    )
+  }
+  // 2D 屏幕空间残基标签防重叠排布（迭代包围盒排斥 + 细引导线）
+  const labelNodes: { ax: number; ay: number; x: number; y: number; hw: number; hh: number; text: string }[] = []
+  for (const lb of s.labels) {
+    const data = dataRegistry.get(lb.structureId)
+    if (!data) continue
+    const p = data.atoms.positions
+    const x = p[lb.atomIdx * 3], y = p[lb.atomIdx * 3 + 1], z = p[lb.atomIdx * 3 + 2]
+    if (viewZ(x, y, z) <= 0.1 || !toNdc(x, y, z, ndc)) continue
+    const ax = px(ndc.x), ay = py(ndc.y)
+    labelNodes.push({
+      ax, ay, x: ax, y: ay - 10,
+      hw: Math.max(20, lb.text.length * 3.6 + 6),
+      hh: 8.5,
+      text: lb.text,
+    })
+  }
+  for (let iter = 0; iter < 16 && labelNodes.length > 1; iter++) {
+    for (let i = 0; i < labelNodes.length; i++) {
+      const a = labelNodes[i]
+      for (let j = i + 1; j < labelNodes.length; j++) {
+        const b = labelNodes[j]
+        const dx = b.x - a.x
+        const dy = b.y - a.y
+        const ox = (a.hw + b.hw) - Math.abs(dx)
+        const oy = (a.hh + b.hh) - Math.abs(dy)
+        if (ox > 0 && oy > 0) {
+          if (oy <= ox) {
+            const push = (oy * 0.52) * (dy >= 0 ? 1 : -1)
+            a.y -= push; b.y += push
+          } else {
+            const push = (ox * 0.52) * (dx >= 0 ? 1 : -1)
+            a.x -= push; b.x += push
+          }
+        }
+      }
+      // 轻度拉回锚点，避免标签漂移过远
+      a.x += (a.ax - a.x) * 0.06
+      a.y += ((a.ay - 10) - a.y) * 0.06
+      a.x = Math.max(a.hw + 4, Math.min(width - a.hw - 4, a.x))
+      a.y = Math.max(14, Math.min(height - 22, a.y))
+    }
+  }
+  const leaderStroke = bgLum > 0.45 ? '#475569' : '#cbd5e1'
+  for (const ln of labelNodes) {
+    const dist = Math.hypot(ln.x - ln.ax, ln.y - ln.ay)
+    if (dist > 14) {
+      overlayEls.push(
+        `<line x1="${fmt(ln.ax)}" y1="${fmt(ln.ay)}" x2="${fmt(ln.x)}" y2="${fmt(ln.y + 3)}" stroke="${leaderStroke}" stroke-width="1" stroke-dasharray="2.5,2" stroke-opacity="0.75"/>`,
+        `<circle cx="${fmt(ln.ax)}" cy="${fmt(ln.ay)}" r="2" fill="${leaderStroke}" fill-opacity="0.85"/>`,
+      )
+    }
+    overlayEls.push(
+      `<text x="${fmt(ln.x)}" y="${fmt(ln.y)}" text-anchor="middle" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" font-weight="700" fill="${bgLum > 0.45 ? '#0f172a' : '#f8fafc'}" paint-order="stroke" stroke="${bgLum > 0.45 ? '#ffffff' : '#0f172a'}" stroke-width="3" stroke-linejoin="round">${escapeXml(ln.text)}</text>`,
+    )
+  }
+
+  // 正交投影下同步绘制出版级 Å 物理比例尺
+  const orthoScaleBar = computeOrthoScaleBar(cam, height)
+  const scaleBarSvg = orthoScaleBar ? buildScaleBarSvg(width, height, orthoScaleBar, bgLum <= 0.45) : ''
+
   // 页脚：结构名 + 原子数 + 署名（出版友好）
   const names = s.structures.filter(x => x.visible).map(x => tt({ zh: `${x.name}（${x.summary.atoms.toLocaleString(loc())} 原子）`, en: `${x.name} (${x.summary.atoms.toLocaleString(loc())} atoms)` })).join(' · ')
   const now = new Date()
   const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
-  const bg = s.settings.background || '#ffffff'
-  // 页脚文字色：按背景亮度自适应
-  const bgLum = (() => {
-    const c = new THREE.Color(bg)
-    return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
-  })()
   const footerColor = bgLum > 0.45 ? '#8a8f98' : '#b8bcc4'
   const footerY = height - 14
 
@@ -214,18 +305,20 @@ export function buildSvgExport(opts: { width?: number } = {}): SvgExportResult {
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
     `<title>${escapeXml(names)}</title>`,
     `<desc>${tt({ zh: 'MolVision 矢量导出', en: 'MolVision vector export' })} · ${escapeXml(names)} · ${dateStr}</desc>`,
-    `<rect width="${width}" height="${height}" fill="${bg}"/>`,
+    opts.transparent ? '' : `<rect width="${width}" height="${height}" fill="${bg}"/>`,
     `<g stroke-linejoin="round">`,
     ...prims.map(p => p.svg),
     `</g>`,
+    overlayEls.length ? `<g>${overlayEls.join('')}</g>` : '',
+    scaleBarSvg,
     `<text x="${width - 12}" y="${footerY}" text-anchor="end" font-family="ui-sans-serif,system-ui,sans-serif" font-size="11" fill="${footerColor}">${escapeXml(names)} · MolVision · ${dateStr}</text>`,
     `</svg>`,
-  ].join('\n')
+  ].filter(Boolean).join('\n')
 
-  return { ok: true, svg, width, height, items: prims.length, skippedSurfaces, ms: performance.now() - t0 }
+  return { ok: true, svg, width, height, items: prims.length + overlayEls.length, skippedSurfaces, ms: performance.now() - t0 }
 }
 
-/** cartoon/putty：CA/P 骨架平滑折线（Catmull-Rom 细分），逐段着色 + 圆头描边 */
+/** cartoon/putty：CA/P 骨架平滑折线（Catmull-Rom 细分），逐段着色 + 圆头描边 + 可选出版轮廓线 */
 function drawTrace(
   data: StructureData, entry: StructureEntry, rep: RepConfig, mask: Uint8Array, colors: Float32Array,
   prims: Prim[],
@@ -233,9 +326,10 @@ function drawTrace(
     toNdc: (x: number, y: number, z: number, out: THREE.Vector3) => boolean
     viewZ: (x: number, y: number, z: number) => number
     px: (v: number) => number; py: (v: number) => number
+    outlineOn: boolean; inkColor: string
   },
 ) {
-  const { toNdc, viewZ, px, py } = helpers
+  const { toNdc, viewZ, px, py, outlineOn, inkColor } = helpers
   const atoms = data.atoms
   const pa = new THREE.Vector3()
   const hexOf = (i: number) => linearToHex(colors[i * 3], colors[i * 3 + 1], colors[i * 3 + 2])
@@ -311,9 +405,13 @@ function drawTrace(
     for (let k = 0; k < proj.length - 1; k++) {
       const a = proj[k], b = proj[k + 1]
       if (isNaN(a.x) || isNaN(b.x)) continue
+      const sw = Math.max(1, (a.w + b.w) / 2)
+      const segHalo = outlineOn
+        ? `<path d="M${fmt(a.x)} ${fmt(a.y)}L${fmt(b.x)} ${fmt(b.y)}" stroke="${inkColor}" stroke-width="${fmt(sw + 1.8)}" stroke-opacity="0.65" fill="none" stroke-linecap="round"/>`
+        : ''
       prims.push({
         z: (a.vz + b.vz) / 2,
-        svg: `<path d="M${fmt(a.x)} ${fmt(a.y)}L${fmt(b.x)} ${fmt(b.y)}" stroke="${a.c}" stroke-width="${fmt(Math.max(1, (a.w + b.w) / 2))}" fill="none" stroke-linecap="round"/>`,
+        svg: `${segHalo}<path d="M${fmt(a.x)} ${fmt(a.y)}L${fmt(b.x)} ${fmt(b.y)}" stroke="${a.c}" stroke-width="${fmt(sw)}" fill="none" stroke-linecap="round"/>`,
       })
     }
   }

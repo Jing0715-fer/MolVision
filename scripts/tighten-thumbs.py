@@ -22,11 +22,11 @@ import re
 from PIL import Image
 import numpy as np
 
-PROJECT = '/home/z/my-project'
-OUT_DIR = os.path.join(PROJECT, 'public/templates')
-W, H = 640, 320          # 16:10 目标画布（与管线产出同尺寸）
+PROJECT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+OUT_DIR = os.path.join(PROJECT, 'public', 'templates')
+W, H = 1280, 800         # 16:10 2× Retina 目标画布（精准匹配 WelcomeScreen aspect-[16/10]）
 MARGIN = 0.08            # 包围盒外余量（相对 max(bboxW, bboxH)）
-COVERAGE = 0.92          # 内容在目标画布的覆盖率（留一点呼吸边）
+COVERAGE = 0.90          # 内容在目标画布的覆盖率（保留约 5% 论文图呼吸白边）
 DIFF_TH = 40             # 与背景色的总色差阈值（RGB 三通道和）
 MIN_BOX = 24             # 最小包围盒（防全空图误裁）
 

@@ -312,6 +312,20 @@ export const PRESETS: Record<string, { label: DualText; reps: () => RepConfig[] 
       { ...defaultRep('lines', 'water', 'element') },
     ],
   },
+  electrostatic: {
+    label: { zh: '静电势表面', en: 'Electrostatic surface' },
+    reps: () => [
+      { ...defaultRep('surface', 'polymer', 'esp') },
+      { ...defaultRep('ballstick', 'ligand', 'element') },
+    ],
+  },
+  lipophilicity: {
+    label: { zh: '亲脂势表面', en: 'Lipophilicity surface' },
+    reps: () => [
+      { ...defaultRep('surface', 'polymer', 'mlp') },
+      { ...defaultRep('ballstick', 'ligand', 'element') },
+    ],
+  },
 }
 
 /** 引导日志文案：模块初始化早于 I18nProvider 首次 setLocale（en 用户首算会得 zh），
@@ -520,7 +534,7 @@ export const useMolStore = create<MolState>()((set, get) => ({
       ? new Set(s.selection.indices)
       : null // null = 全结构
     // 目标可能是 scheme 名或 css 颜色
-    const schemes: ColorScheme[] = ['element', 'chain', 'spectrum', 'residue', 'ss', 'bfactor', 'sasa', 'hydrophobicity', 'uniform', 'pocket']
+    const schemes: ColorScheme[] = ['element', 'chain', 'spectrum', 'residue', 'ss', 'bfactor', 'sasa', 'hydrophobicity', 'esp', 'mlp', 'uniform', 'pocket']
     const isScheme = schemes.includes(target as ColorScheme)
     // —— r99-f1 E：无选择域的整体改色改写 reps 配色，不再逐原子烘焙 ——
     // 旧版 25k 原子结构 `color red` 烘焙 25k 条 colorOverrides（~10-20MB Record）：

@@ -10,16 +10,21 @@ import { useEnsembleStore } from './ensemble-store'
 import { useRecordStore } from './record-store'
 import { runContactAnalysis, runBuriedSasa, runCrossContactAnalysis, runCrossBuriedSasa } from './contacts'
 import { runPore, clearPore, HOLE_NARROW, HOLE_MAX_GREEN } from './pore'
-import { computeMutantOverlayGeometry, parseMutationShorthand } from './mutation'
+import { computeMutantOverlayGeometry, parseMutationShorthand, buildMutantPdbText, type MutantOverlayGeometry } from './mutation'
+import { computeSurfacePotentialField } from './surface-potential'
 import { usePoreStore } from './pore-store'
 import { useContactStore } from './contacts-store'
 import { useSasaStore } from './sasa-store'
+import { computeClashReport, exportClashCsv } from './clash'
+import { useClashStore } from './clash-store'
+import { computeRama } from './rama'
+import { computeBfactorProfile, exportBfactorCsv, residuesToAtomIndices } from './bfactor-profile'
 import { subsetStructure } from './parser'
 import type { StructureData } from './parser'
 import { structureToPdbText } from './pdbwriter'
 import { textRegistry } from './text-registry'
 import { evaluateSelection, maskToIndices } from './selection'
-import { fetchAndComputeMap, removeMap, setMapLook } from './map-load'
+import { fetchAndComputeMap, fetchAndLoadEmdbMap, removeMap, setMapLook, setMapZoneFromIndices, clearMapZone, setMapColorZoneFromStructure, clearMapColorZone, evaluateMapModelFit, setMapFitColorMetric, clearMapFit, exportMapFitCsv } from './map-load'
 import { useMapStore } from './map-store'
 import { MAX_BOOKMARKS, useViewsStore } from './views-store'
 import { useSceneStore } from './scene-store'
@@ -29,6 +34,11 @@ import { buildMorph, buildMultiMorph } from './morph'
 import { playMovie, stopMovie, useMovieStore } from './movie'
 import { buildSvgExport, downloadSvg } from './svg-export'
 import { downloadDataUrl } from './image-export'
+import {
+  computeChainInterfacePae, computeInterDomainPae, detectAlphaFoldAccession, detectPaeDomains,
+  extractPaeChains, fetchPaeForAccession, getCachedPae, PAE_DOMAIN_PALETTE, setCachedPae,
+  type PaeMatrix,
+} from './pae'
 import { clearCmdHistory } from './cmd-history'
 import { whenEngineReady } from './engine-ready'
 import { toast } from 'sonner'
@@ -80,8 +90,12 @@ const SCHEME_ALIASES: Record<string, ColorScheme> = {
   // ChimeraX byX 双词风格兼容（byelement/bychain 同族）
   hydrophobicity: 'hydrophobicity', hydropathy: 'hydrophobicity', hydrophobic: 'hydrophobicity',
   kd: 'hydrophobicity', byhydrophobicity: 'hydrophobicity',
+  // V5-A：库仑静电势（ESP）与分子亲脂势（MLP）
+  esp: 'esp', electrostatic: 'esp', electrostatics: 'esp', coulombic: 'esp', apbs: 'esp', byesp: 'esp',
+  mlp: 'mlp', lipophilicity: 'mlp', lipophilic: 'mlp', bymlp: 'mlp',
   uniform: 'uniform',
   pocket: 'pocket', liganddist: 'pocket',
+  mapfit: 'mapfit', map_fit: 'mapfit', densityfit: 'mapfit', bymapfit: 'mapfit',
 }
 
 /** 按残基实例分组（同一残基编号的原子归为一实例——如 4 个 HEM 各为一实例）*/
@@ -151,11 +165,13 @@ export const COMMAND_HELP: { cmd: string; cmdEn?: string; desc: DualText; exampl
   { cmd: 'slab <n>|move <±Å>|center|cap|off', desc: { zh: '视向切层（厚度/位置/截面封盖）', en: 'Depth clipping (thickness / position / section caps)' }, example: 'slab 20 · slab move -5 · slab cap off' },
   { cmd: 'stereo on|off', desc: { zh: '红蓝立体渲染', en: 'Red-cyan stereo rendering' }, example: 'stereo on' },
   { cmd: 'symmetry <半径Å>|off', cmdEn: 'symmetry <radius Å>|off', desc: { zh: '晶体对称伴侣（CRYST1）', en: 'Crystallographic symmetry mates (CRYST1)' }, example: 'symmetry 25' },
-  { cmd: 'map fetch <id>|fofc|isolevel pos/neg', desc: { zh: '电子密度图（SF→FFT，Worker 零阻塞；结构未加载时自动获取；差图双 σ）', en: 'Electron density maps (SF→FFT in a worker, zero blocking; auto-fetch if not loaded; difference map dual σ)' }, example: 'map fofc 3ekj' },
+  { cmd: 'map fetch <id>|emdb <EMD-id> [withmodel]|dual [<低σ> <高σ>]|colorzone [chain|model]|fit [weak <σ>]|zone [<选区>]', cmdEn: 'map fetch <id>|emdb <EMD-id> [withmodel]|dual [<lowσ> <highσ>]|colorzone [chain|model]|fit [weak <σ>]|zone [<sel>]', desc: { zh: '电子密度图（SF→FFT / EMDB 拉取 / MRC；支持双层嵌套包络、colorzone 按链着色、残基拟合打分 map fit 与 zone 裁剪）', en: 'Electron density maps (SF→FFT / EMDB fetch / MRC; supports dual contours, colorzone, residue map-to-model fit scoring & zone carving)' }, example: 'load EMD-8194 withmodel · map fit · map fit weak 1.0 · map colorzone chain 4 · map dual 0.8 2.5' },
   { cmd: 'hbonds on|off [n]', desc: { zh: '氢键网络开关/距离', en: 'H-bond network toggle / distance' }, example: 'hbonds on 3.2' },
   { cmd: 'ssao on|off [r]', desc: { zh: '环境光遮蔽开关/半径', en: 'Ambient occlusion toggle / radius' }, example: 'ssao on 3' },
   { cmd: 'superpose <名> [onto <名>] [chain X to Y]', cmdEn: 'superpose <name> [onto <name>] [chain X to Y]', desc: { zh: '结构叠合（序列比对+刚体拟合，可选链对）', en: 'Structure superposition (sequence alignment + rigid-body fit, optional chain pair)' }, example: 'superpose 4HHB onto 1A3N chain A to A' },
   { cmd: 'dssp', desc: { zh: 'DSSP 重算二级结构（含无记录结构）', en: 'DSSP secondary-structure reassignment (incl. structures without records)' }, example: 'dssp' },
+  { cmd: 'clash [off|hide|show|csv|<Å>] / validate [<Å>]', desc: { zh: '全模型空间碰撞（Clashscore）+ 断链/cis肽键/拉氏图 MolProbity 3D 质检', en: 'Full-model steric clash (Clashscore) + chain breaks / cis-peptide / Ramachandran MolProbity 3D validation' }, example: 'validate · clash 0.4 · clash csv · clash off' },
+  { cmd: 'plddt / bfactor [select|hide|show|putty|csv|<阈值>]', desc: { zh: '残基级 AlphaFold pLDDT / B-factor 分布统计、阈值筛选、一键隐藏无序/高柔性区与 CSV 导出', en: 'Residue-level AlphaFold pLDDT / B-factor profile, threshold selection, 1-click hide disordered regions & CSV export' }, example: 'plddt · plddt hide 70 · plddt show · bfactor select 60' },
   { cmd: 'contacts <exprA> | <exprB> [n]', desc: { zh: '界面接触检测（残基对+连线）', en: 'Interface contact detection (residue pairs + lines)' }, example: 'contacts chain A | chain B 4.0' },
   { cmd: 'interface <链A> <链B> [n]', cmdEn: 'interface <chainA> <chainB> [n]', desc: { zh: '链间界面快捷命令', en: 'Inter-chain interface shortcut' }, example: 'interface A B' },
   { cmd: 'xcontacts <A>:<expr> | <B>:<expr> [n]', desc: { zh: '跨结构接触（复合物界面，建议先 superpose）', en: 'Cross-structure contacts (complex interface; superpose first recommended)' }, example: 'xcontacts 1UBQ:chain A | 1D3Z:chain A 5.0' },
@@ -171,7 +187,7 @@ export const COMMAND_HELP: { cmd: string; cmdEn?: string; desc: DualText; exampl
   { cmd: 'save <名>.pdb [选择]', cmdEn: 'save <name>.pdb [selection]', desc: { zh: '导出坐标为 PDB 文件', en: 'Export coordinates as a PDB file' }, example: 'save myprot.pdb chain A' },
   { cmd: 'png [倍率] [transparent]', cmdEn: 'png [scale] [transparent]', desc: { zh: '截图导出 PNG（transparent=透明背景）', en: 'Screenshot export as PNG (transparent = transparent background)' }, example: 'png 2 · png 2 transparent' },
   { cmd: 'ray [宽px] [超采样] [transparent]', cmdEn: 'ray [width px] [supersample] [transparent]', desc: { zh: 'Ray 级静帧渲染（软阴影+真超采样抗锯齿：内部高分辨率渲染后高质量降采样，超采样 1-2×）', en: 'Ray-quality still render (soft shadows + true supersampling AA: internal hi-res render then quality downsample, 1-2× supersampling)' }, example: 'ray 1920 · ray 1920 2 transparent' },
-  { cmd: 'svg [宽px]', cmdEn: 'svg [width px]', desc: { zh: '矢量图导出（CPU 投影，无限缩放不失真；可入稿 Illustrator/Inkscape）', en: 'Vector export (CPU projection, infinitely scalable; ready for Illustrator/Inkscape)' }, example: 'svg 2400' },
+  { cmd: 'svg [宽px] [transparent]', cmdEn: 'svg [width px] [transparent]', desc: { zh: '矢量图导出（CPU 投影，无限缩放不失真；transparent=透明背景，可入稿 Illustrator/Inkscape）', en: 'Vector export (CPU projection, infinitely scalable; transparent = no background rect, ready for Illustrator/Inkscape)' }, example: 'svg 2400 · svg 2400 transparent' },
   { cmd: 'show cell / hide cell', desc: { zh: '晶胞盒线框（CRYST1，a红 b绿 c蓝）', en: 'Unit-cell wireframe (CRYST1, a red b green c blue)' }, example: 'show cell' },
   { cmd: 'axes on|off', desc: { zh: '视口坐标轴指示器（点击轴端对齐视角）', en: 'Viewport axis gizmo (click an axis tip to align the view)' }, example: 'axes off' },
   { cmd: 'fps on|off', desc: { zh: '状态栏性能指示器（FPS/绘制调用/三角形）', en: 'Status-bar performance indicator (FPS / draw calls / triangles)' }, example: 'fps on' },
@@ -190,6 +206,7 @@ export const COMMAND_HELP: { cmd: string; cmdEn?: string; desc: DualText; exampl
   { cmd: 'figure [id] | templates', desc: { zh: '论文图复现模板库（CNS 图式一键应用；figure rainbow 直接应用）', en: 'Paper-figure template library (CNS styles; figure rainbow applies directly)' }, example: 'figure · templates · figure rainbow' },
   { cmd: 'pore [封顶Å] [采样数] | off', cmdEn: 'pore [cap Å] [samples] | off', desc: { zh: '离子通道孔道剖面（HOLE 式球拟合：红/绿/蓝环带 + 收缩点半径；配 membrane 膜语境）', en: 'Ion-channel pore profile (HOLE-style sphere fitting: red/green/blue rings + constriction radius; pair with membrane)' }, example: 'pore · pore 8 200 · pore off' },
   { cmd: 'membrane [厚度Å]|off', cmdEn: 'membrane [thickness Å]|off', desc: { zh: '脂双层示意板（橙头基+灰疏水核心，沿主轴定向；膜蛋白作图语境）', en: 'Lipid-bilayer slab (orange headgroups + gray hydrophobic core, aligned to the principal axis; membrane-protein context)' }, example: 'membrane · membrane 34 · membrane off' },
+  { cmd: 'pae [domains|color|list|interface [A B]|fetch <ID>|select <N>|zoom <N>|reset]', cmdEn: 'pae [domains|color|list|interface [A B]|fetch <ID>|select <N>|zoom <N>|reset]', desc: { zh: 'AlphaFold PAE 自动划域、域分色、多链界面 ipAE 评分表与选区/聚焦联动', en: 'AlphaFold PAE auto domain segmentation, coloring, inter-chain ipAE table, and selection/zoom' }, example: 'pae · pae color 6.5 22 · pae interface · pae interface A B · pae zoom 1' },
   { cmd: 'help', desc: { zh: '显示帮助', en: 'Show help' }, example: 'help' },
 ]
 
@@ -463,9 +480,10 @@ export function runCommand(raw: string): void {
   // cmd 比较已用改写值，参数切取基于首个 token 长度不受影响；但 zoom 数字语义需在此先行拦截）
   if (cmd === 'zoom') {
     const rest0 = input.slice(parts[0].length).trim()
-    const zoomNum = parseFloat(rest0.split(/\s+/)[0] ?? '')
-    // ChimeraX zoom <倍率>：zoom 2 = 放大 2 倍（纯数字参数；PyMOL zoom 无数字语义——选择表达式不可能以纯数字开头）
-    if (rest0 && !isNaN(zoomNum) && /^[\d.]+\s*$/.test(rest0)) {
+    const zoomM = rest0.match(/^([\d.]+)\s*[x×]?$/i)
+    const zoomNum = zoomM ? parseFloat(zoomM[1]) : NaN
+    // ChimeraX zoom <倍率>：zoom 2 / zoom 1.5x = 放大 N 倍（纯数字或带 x/× 后缀）
+    if (zoomM && Number.isFinite(zoomNum) && zoomNum > 0) {
       const factor = Math.max(0.05, Math.min(20, zoomNum))
       whenEngineReady(() => engineRef.current?.dollyCamera(1 / factor))
       return ok(tt({ zh: `ChimeraX 式缩放 ×${factor}（zoom <倍率>；聚焦选择用 zoom <选择> 或 focus <选择>）`, en: `ChimeraX-style zoom ×${factor} (zoom <factor>; use zoom <selection> or focus <selection> to focus)` }))
@@ -565,8 +583,36 @@ export function runCommand(raw: string): void {
 
   if (cmd === 'load' || cmd === 'fetch') {
     const id = parts[1]
+    if (id && /^emd[-_:]?\d{4,6}$/i.test(id)) {
+      const flags = parts.slice(2).map(s => s.toLowerCase())
+      let opts: { maxDim?: number; stride?: number; withModel?: boolean } = { maxDim: 128 }
+      let stepDescZh = '自动下采样 ≤128³'
+      let stepDescEn = 'auto binning ≤128³'
+      for (const tok of flags) {
+        if (tok === 'withmodel' || tok === 'with_model' || tok === 'model' || tok === '+model' || tok === 'pdb') {
+          opts.withModel = true
+        } else if (tok === 'full' || tok === 'raw' || tok === '1' || tok === '1x') {
+          opts.maxDim = 0
+          delete opts.stride
+          stepDescZh = '全分辨率 1×'
+          stepDescEn = 'full resolution 1×'
+        } else if (/^[2-8]x?$/.test(tok)) {
+          const s = parseInt(tok, 10)
+          opts.stride = s
+          delete opts.maxDim
+          stepDescZh = `${s}× 下采样`
+          stepDescEn = `${s}× downsampling`
+        }
+      }
+      const normEmdb = id.toUpperCase().replace(/^EMD[-_:]?/, 'EMD-')
+      void fetchAndLoadEmdbMap(normEmdb, opts)
+      return ok(tt({
+        zh: `正在从 EMDB 在线拉取 ${normEmdb} Cryo-EM 密度图（${stepDescZh}${opts.withModel ? ' · 同步叠加拟合 PDB' : ''}）…`,
+        en: `Fetching ${normEmdb} Cryo-EM map from EMDB (${stepDescEn}${opts.withModel ? ' · overlaying fitted PDB' : ''})…`,
+      }))
+    }
     if (!id || (!/^[0-9][a-z0-9]{3}$/i.test(id) && !/^af[-:][a-z0-9]{6,10}$/i.test(id))) {
-      return err(tt({ zh: '用法: load <4位PDB编号 或 AF-UniProt编号>，如 load 4hhb / load AF-P69905', en: 'Usage: load <4-char PDB ID or AF-UniProt ID>, e.g. load 4hhb / load AF-P69905' }))
+      return err(tt({ zh: '用法: load <PDB编号 | AF-UniProt编号 | EMD-xxxxx [步长|full] [withmodel]>，如 load 4hhb / load AF-P69905 / load EMD-8194 withmodel', en: 'Usage: load <PDB ID | AF-UniProt ID | EMD-xxxxx [stride|full] [withmodel]>, e.g. load 4hhb / load AF-P69905 / load EMD-8194 withmodel' }))
     }
     void import('./loader').then(m => m.fetchPdbId(id))
     return
@@ -856,7 +902,25 @@ export function runCommand(raw: string): void {
         }
       }
     }
-    ok(tt({ zh: `已上色: ${scheme ? tt(COLOR_SCHEME_LABELS[scheme]) : css}${selExpr ? ` (${selExpr})` : ''}${hydroNote}${bfactorNote}`, en: `Colored: ${scheme ? tt(COLOR_SCHEME_LABELS[scheme]) : css}${selExpr ? ` (${selExpr})` : ''}${hydroNote}${bfactorNote}` }))
+    let potNote = ''
+    if (scheme === 'esp' || scheme === 'mlp') {
+      const data = dataRegistry.get(s.activeId)
+      if (data) {
+        const field = computeSurfacePotentialField(data)
+        if (scheme === 'esp') {
+          potNote = tt({
+            zh: `——库仑静电势（ε=4r，红负电 −10 → 白 0 → 蓝正电 +10 kcal/(mol·e)）；范围 ${field.espMin.toFixed(1)}–${field.espMax.toFixed(1)} · 显著负电原子 ${field.espNegCount} · 显著正电原子 ${field.espPosCount}`,
+            en: ` — Coulombic ESP (ε=4r, red −10 → white 0 → blue +10 kcal/(mol·e)); range ${field.espMin.toFixed(1)}–${field.espMax.toFixed(1)} · negative atoms ${field.espNegCount} · positive atoms ${field.espPosCount}`,
+          })
+        } else {
+          potNote = tt({
+            zh: `——分子亲脂势 MLP（青亲水 −1 → 白 0 → 金疏水 +1）；范围 ${field.mlpMin.toFixed(2)}–${field.mlpMax.toFixed(2)} · 亲水原子 ${field.mlpPhilCount} · 疏水原子 ${field.mlpPhobCount}`,
+            en: ` — Molecular Lipophilicity Potential (cyan −1 → white 0 → gold +1); range ${field.mlpMin.toFixed(2)}–${field.mlpMax.toFixed(2)} · hydrophilic ${field.mlpPhilCount} · lipophilic ${field.mlpPhobCount}`,
+          })
+        }
+      }
+    }
+    ok(tt({ zh: `已上色: ${scheme ? tt(COLOR_SCHEME_LABELS[scheme]) : css}${selExpr ? ` (${selExpr})` : ''}${hydroNote}${bfactorNote}${potNote}`, en: `Colored: ${scheme ? tt(COLOR_SCHEME_LABELS[scheme]) : css}${selExpr ? ` (${selExpr})` : ''}${hydroNote}${bfactorNote}${potNote}` }))
     return
   }
 
@@ -874,16 +938,37 @@ export function runCommand(raw: string): void {
 
   if (cmd === 'zoom' || cmd === 'fit') {
     const rest = input.slice(parts[0].length).trim()
-    // 推拉镜头：zoom in / zoom out（拉近 / 拉远一步）
+    // 推拉镜头：zoom in [倍率|%] / zoom out [倍率|%]（兼容 0.75、1.5、1.5x、2×、25% 等写法）
     const zoomArg = rest.toLowerCase()
-    if (zoomArg === 'in') {
-      // 引擎可能尚未挂载（欢迎页首发 load 后立即 zoom 的命令链）——入队等待，不静默丢失
-      whenEngineReady(() => engineRef.current?.dollyCamera(0.72))
-      return ok(tt({ zh: '已拉近（可连按；zoom <选择> 可聚焦特定部分）', en: 'Zoomed in (repeatable; zoom <selection> focuses a specific part)' }))
-    }
-    if (zoomArg === 'out') {
-      whenEngineReady(() => engineRef.current?.dollyCamera(1.38))
-      return ok(tt({ zh: '已拉远（可连按；zoom 无参数回到全量适配）', en: 'Zoomed out (repeatable; bare zoom re-fits everything)' }))
+    const dollyMatch = zoomArg.match(/^(in|out)(?:[\s,]+([\d.]+)\s*(x|×|%)?)?$/)
+    if (dollyMatch) {
+      const dir = dollyMatch[1]
+      const rawNum = dollyMatch[2] ? parseFloat(dollyMatch[2]) : NaN
+      const unit = dollyMatch[3] ?? ''
+      if (dir === 'in') {
+        const distScale = Number.isFinite(rawNum) && rawNum > 0
+          ? unit === '%'
+            ? Math.max(0.05, Math.min(0.98, 1 / (1 + rawNum / 100)))
+            : Math.max(0.05, Math.min(0.98, rawNum > 1 ? 1 / rawNum : rawNum < 1 ? rawNum : 0.72))
+          : 0.72
+        // 引擎可能尚未挂载（欢迎页首发 load 后立即 zoom 的命令链）——入队等待，不静默丢失
+        whenEngineReady(() => engineRef.current?.dollyCamera(distScale))
+        return ok(tt({
+          zh: `已拉近（距离 ×${distScale.toFixed(2)}；zoom <选择> 可聚焦特定部分）`,
+          en: `Zoomed in (distance ×${distScale.toFixed(2)}; zoom <selection> focuses a specific part)`,
+        }))
+      } else {
+        const distScale = Number.isFinite(rawNum) && rawNum > 0
+          ? unit === '%'
+            ? Math.max(1.02, Math.min(20, 1 + rawNum / 100))
+            : Math.max(1.02, Math.min(20, rawNum < 1 ? 1 / rawNum : rawNum > 1 ? rawNum : 1.38))
+          : 1.38
+        whenEngineReady(() => engineRef.current?.dollyCamera(distScale))
+        return ok(tt({
+          zh: `已拉远（距离 ×${distScale.toFixed(2)}；zoom 无参数回到全量适配）`,
+          en: `Zoomed out (distance ×${distScale.toFixed(2)}; bare zoom re-fits everything)`,
+        }))
+      }
     }
     // 逗号语法 + 可选缓冲距离（PyMOL：zoom ligand, 5 → 聚焦后退 5 Å）
     const { head, tail } = commaSplit(rest)
@@ -2030,7 +2115,8 @@ export function runCommand(raw: string): void {
   }
 
   if (cmd === 'mutate' || cmd === 'mut') {
-    // V4-B：原位点突变 3D 侧链叠加预览（mutate A:H58W | mutate A 58 W | mutate off）
+    // V4-B / V5-B：原位单点或多点组合突变 3D 侧链叠层与突变体 PDB 导出
+    // 用法：mutate A:H58W | mutate A:H87A+A:V62I | mutate A 58 TRP | mutate save [file.pdb] | mutate off
     const rest = parts.slice(1)
     const first = (rest[0] ?? '').toLowerCase()
     if (!first || first === 'off' || first === 'clear' || first === 'reset' || first === '0') {
@@ -2042,24 +2128,61 @@ export function runCommand(raw: string): void {
     const data = activeId ? dataRegistry.get(activeId) : undefined
     if (!data) return err(tt({ zh: '请先加载结构再执行 mutate（如 load 4hhb）', en: 'Load a structure first before running mutate (e.g. load 4hhb)' }))
 
-    let parsed: { chain: string; resSeq: number; toRes: string } | null = null
-    if (rest.length >= 3 && !isNaN(Number(rest[1]))) {
-      parsed = { chain: rest[0].toUpperCase(), resSeq: Math.round(Number(rest[1])), toRes: rest[2] }
-    } else {
-      parsed = parseMutationShorthand(rest.join(''), data)
-    }
-    if (!parsed) {
-      return err(tt({ zh: '用法：mutate A:H58W（或 mutate A 58 TRP），清除用 mutate off', en: 'Usage: mutate A:H58W (or mutate A 58 TRP); clear with mutate off' }))
+    if (first === 'save' || first === 'export') {
+      const overlays = engineRef.current?.getMutantOverlays() ?? []
+      if (!overlays.length) {
+        return err(tt({ zh: '当前无活动 3D 突变叠层——先执行 mutate A:H87A（或 mutate A:H87A+A:V62I）再导出', en: 'No active 3D mutant overlay — run mutate A:H87A (or mutate A:H87A+A:V62I) first before exporting' }))
+      }
+      const rawName = rest[1] || `${data.name}_${overlays.map(o => o.mutationLabel.replace(':', '_')).join('_')}.pdb`
+      const fileName = rawName.toLowerCase().endsWith('.pdb') ? rawName : `${rawName}.pdb`
+      const pdbText = buildMutantPdbText(data, overlays)
+      const blob = new Blob([pdbText], { type: 'text/plain' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = fileName
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(url), 5000)
+      return ok(tt({
+        zh: `已导出突变体 PDB：${fileName}（含 ${overlays.length} 处突变：${overlays.map(o => o.mutationLabel).join(' + ')}）`,
+        en: `Exported mutant PDB: ${fileName} (${overlays.length} mutation(s): ${overlays.map(o => o.mutationLabel).join(' + ')})`,
+      }))
     }
 
-    const res = computeMutantOverlayGeometry(data, parsed)
-    if ('error' in res) return err(res.error)
-    engineRef.current?.setMutantOverlay(res.overlay)
-    const r = res.result
-    const chiStr = r.bestRotamerChi1Deg !== null ? `χ1=${r.bestRotamerChi1Deg}°` : '无 χ1'
+    const parsedList: Array<{ chain: string; resSeq: number; toRes: string }> = []
+    if (rest.length === 3 && !isNaN(Number(rest[1])) && !rest.join('').includes('+')) {
+      parsedList.push({ chain: rest[0].toUpperCase(), resSeq: Math.round(Number(rest[1])), toRes: rest[2] })
+    } else {
+      const tokens = rest.join(' ').split(/[+,;\s]+/).map(x => x.trim()).filter(Boolean)
+      for (const tok of tokens) {
+        const p = parseMutationShorthand(tok, data)
+        if (!p) {
+          return err(tt({
+            zh: `无法解析突变写法 "${tok}"——用法：mutate A:H58W、mutate A:H87A+A:V62I、mutate save 或 mutate off`,
+            en: `Cannot parse mutation "${tok}" — usage: mutate A:H58W, mutate A:H87A+A:V62I, mutate save, or mutate off`,
+          }))
+        }
+        parsedList.push(p)
+      }
+    }
+    if (!parsedList.length) {
+      return err(tt({ zh: '用法：mutate A:H58W（多点用 + 连接：mutate A:H87A+A:V62I），导出用 mutate save，清除用 mutate off', en: 'Usage: mutate A:H58W (multi-site: mutate A:H87A+A:V62I), export with mutate save, clear with mutate off' }))
+    }
+
+    const overlays: MutantOverlayGeometry[] = []
+    const summaries: string[] = []
+    for (const parsed of parsedList) {
+      const res = computeMutantOverlayGeometry(data, parsed)
+      if ('error' in res) return err(res.error)
+      overlays.push(res.overlay)
+      const r = res.result
+      const chiStr = r.bestRotamerChi1Deg !== null ? `χ1=${r.bestRotamerChi1Deg}°` : '无 χ1'
+      summaries.push(`${r.mutationLabel}（${chiStr} · 碰撞 ${r.clashCount}/${r.severeClashCount} 严重 · ${r.verdict}）`)
+    }
+    engineRef.current?.setMutantOverlay(overlays)
     return ok(tt({
-      zh: `3D 突变叠加已渲染：${r.mutationLabel}（${chiStr} · 碰撞 ${r.clashCount} 处/${r.severeClashCount} 严重 · ${r.verdict}），品红球棍为突变侧链、红虚线为严重碰撞；清除用 mutate off`,
-      en: `3D mutant overlay rendered: ${r.mutationLabel} (${chiStr} · ${r.clashCount} clash(es)/${r.severeClashCount} severe · ${r.verdict}); magenta sticks = mutant side chain, red dashes = severe clashes; clear with mutate off`,
+      zh: `3D 突变叠加已渲染（${overlays.length} 处）：${summaries.join('；')}；品红球棍为突变侧链、红虚线为严重碰撞；导出 PDB 用 mutate save，清除用 mutate off`,
+      en: `3D mutant overlay rendered (${overlays.length} site(s)): ${summaries.join('; ')}; magenta sticks = mutant side chain, red dashes = severe clashes; export PDB with mutate save, clear with mutate off`,
     }))
   }
 
@@ -2108,6 +2231,38 @@ export function runCommand(raw: string): void {
 
   if (cmd === 'map') {
     const sub = (parts[1] ?? '').toLowerCase()
+    if (sub === 'emdb' || ((sub === 'fetch' || sub === 'load') && parts[2] && /^emd[-_:]?\d{4,6}$/i.test(parts[2]))) {
+      const emdbArg = parts[2]
+      if (!emdbArg || !/^(?:emd[-_:]?)?\d{4,6}$/i.test(emdbArg)) {
+        return err(tt({ zh: '用法：map emdb <EMD-xxxxx> [步长 2-8 | full] [withmodel]（如 map emdb EMD-8194 withmodel）', en: 'Usage: map emdb <EMD-xxxxx> [stride 2-8 | full] [withmodel] (e.g. map emdb EMD-8194 withmodel)' }))
+      }
+      const flags = parts.slice(3).map(s => s.toLowerCase())
+      let opts: { maxDim?: number; stride?: number; withModel?: boolean } = { maxDim: 128 }
+      let stepDescZh = '自动下采样 ≤128³'
+      let stepDescEn = 'auto binning ≤128³'
+      for (const tok of flags) {
+        if (tok === 'withmodel' || tok === 'with_model' || tok === 'model' || tok === '+model' || tok === 'pdb') {
+          opts.withModel = true
+        } else if (tok === 'full' || tok === 'raw' || tok === '1' || tok === '1x') {
+          opts.maxDim = 0
+          delete opts.stride
+          stepDescZh = '全分辨率 1×'
+          stepDescEn = 'full resolution 1×'
+        } else if (/^[2-8]x?$/.test(tok)) {
+          const s = parseInt(tok, 10)
+          opts.stride = s
+          delete opts.maxDim
+          stepDescZh = `${s}× 下采样`
+          stepDescEn = `${s}× downsampling`
+        }
+      }
+      const normEmdb = emdbArg.toUpperCase().replace(/^(?:EMD[-_:]?)?/, 'EMD-')
+      void fetchAndLoadEmdbMap(normEmdb, opts)
+      return ok(tt({
+        zh: `正在从 EMDB 在线拉取 ${normEmdb} Cryo-EM 密度图（${stepDescZh}${opts.withModel ? ' · 同步叠加拟合 PDB' : ''}）…`,
+        en: `Fetching ${normEmdb} Cryo-EM map from EMDB (${stepDescEn}${opts.withModel ? ' · overlaying fitted PDB' : ''})…`,
+      }))
+    }
     const isFofc = sub === 'fofc' || sub === 'diff' || sub === 'difference'
     if (sub === 'fetch' || sub === 'load' || sub === 'calc' || sub === 'compute' || isFofc) {
       const idArg = isFofc ? parts[2] : parts[2]
@@ -2158,21 +2313,344 @@ export function runCommand(raw: string): void {
     if (sub === 'mesh') { setMapLook({ mode: 'mesh' }); return ok(tt({ zh: '密度图切换为网格 isomesh', en: 'Map switched to mesh (isomesh)' })) }
     if (sub === 'surface') { setMapLook({ mode: 'surface' }); return ok(tt({ zh: '密度图切换为实体面 isosurface', en: 'Map switched to solid surface (isosurface)' })) }
     if (sub === 'both') { setMapLook({ mode: 'both' }); return ok(tt({ zh: '密度图切换为网格+面叠加', en: 'Map switched to mesh + surface overlay' })) }
+    if (sub === 'dual' || sub === 'nested' || sub === 'envelope') {
+      const info = engineRef.current?.getMapInfo()
+      if (!info) return err(tt({ zh: '未加载密度图（请先运行 load EMD-8194 或导入 .mrc/.ccp4 文件）', en: 'No density map loaded (run "load EMD-8194" or import a .mrc/.ccp4 file first)' }))
+      if (info.difference) return err(tt({ zh: '双层嵌套等值面不适用于 Fo−Fc 差图（差图请用 map isolevel pos/neg）', en: 'Dual nested contours do not apply to Fo−Fc difference maps (use "map isolevel pos/neg" instead)' }))
+      const a1 = (parts[2] ?? '').toLowerCase()
+      if (a1 === 'off' || a1 === 'false' || a1 === '0' || a1 === 'clear') {
+        setMapLook({ dualContour: false, opacity: 0.38 })
+        return ok(tt({ zh: '已关闭双层嵌套等值面，恢复单层密度显示', en: 'Dual nested contours disabled; restored single-level map' }))
+      }
+      const n1 = parseFloat(parts[2] ?? '')
+      const n2 = parseFloat(parts[3] ?? '')
+      const n3 = parseFloat(parts[4] ?? '')
+      if (!isNaN(n1) && !isNaN(n2)) {
+        const low = clampNum(Math.min(n1, n2), 0.2, 6.0, 0.8)
+        const high = clampNum(Math.max(n1, n2), 0.3, 8.0, 2.5)
+        const outOp = !isNaN(n3) ? clampNum(n3, 0.05, 0.65, 0.18) : info.outerOpacity
+        setMapLook({ dualContour: true, mode: 'surface', iso: high, outerIso: low, opacity: 0.95, outerOpacity: outOp })
+        return ok(tt({
+          zh: `已开启双层嵌套等值面：核心实心 ${high.toFixed(2)} σ + 半透明外包络 ${low.toFixed(2)} σ（不透明度 ${Math.round(outOp * 100)}%；map dual off 关闭）`,
+          en: `Dual nested contours enabled: solid core ${high.toFixed(2)} σ + translucent envelope ${low.toFixed(2)} σ (${Math.round(outOp * 100)}% opacity; "map dual off" to disable)`,
+        }))
+      }
+      if (!a1 || a1 === 'on' || a1 === 'true') {
+        const autoOuter = Math.max(0.3, Math.round(Math.min(info.iso * 0.5, Math.max(0.3, info.iso - 0.8)) * 20) / 20)
+        const outer = info.outerIso < info.iso ? info.outerIso : autoOuter
+        setMapLook({ dualContour: true, mode: 'surface', opacity: 0.95, outerIso: outer, outerOpacity: info.outerOpacity || 0.18 })
+        return ok(tt({
+          zh: `已开启双层嵌套等值面：核心实心 ${info.iso.toFixed(2)} σ + 半透明外包络 ${outer.toFixed(2)} σ（可用 map dual <低σ> <高σ> [不透明度] 自定义）`,
+          en: `Dual nested contours enabled: solid core ${info.iso.toFixed(2)} σ + translucent envelope ${outer.toFixed(2)} σ (customize via "map dual <lowσ> <highσ> [opacity]")`,
+        }))
+      }
+      return err(tt({ zh: '用法：map dual [on|off|<低σ> <高σ> [外不透明度]]（如 map dual 0.8 2.5 / map dual 1.0 3.0 0.2）', en: 'Usage: map dual [on|off|<lowσ> <highσ> [outerOpacity]] (e.g. map dual 0.8 2.5 / map dual 1.0 3.0 0.2)' }))
+    }
+    if (
+      sub === 'colorzone' || sub === 'color_zone' || sub === 'cz' ||
+      (sub === 'color' && (parts[2] ?? '').toLowerCase() === 'zone')
+    ) {
+      const rest = input
+        .slice(parts[0].length)
+        .trim()
+        .replace(/^(?:colorzone|color_zone|cz|color\s+zone)\s*/i, '')
+        .trim()
+      if (/^(off|clear|none|reset)$/i.test(rest)) {
+        if (!clearMapColorZone()) return err(tt({ zh: '未加载密度图', en: 'No density map loaded' }))
+        return ok(tt({ zh: '已清除 Color Zone 分色，恢复纯色密度图', en: 'Cleared Color Zone; restored uniform map color' }))
+      }
+      const s = useMolStore.getState()
+      const sid = s.activeId
+      if (!sid) return err(tt({ zh: '未加载原子模型（请先 load <PDB编号> 或 load EMD-xxxxx withmodel）', en: 'No atomic model loaded (run "load <PDB ID>" or "load EMD-xxxxx withmodel" first)' }))
+
+      let radius = 4.0
+      let work = rest
+      const rangeMatch = work.match(/\b(?:range|radius|distance)\s+([\d.]+)\s*$/i)
+      if (rangeMatch) {
+        radius = clampNum(parseFloat(rangeMatch[1]), 1.5, 15.0, 4.0)
+        work = work.slice(0, rangeMatch.index).trim()
+      } else {
+        const tailNum = work.match(/(?:^|\s)([\d.]+)\s*$/)
+        if (tailNum) {
+          const parsedR = parseFloat(tailNum[1])
+          if (!isNaN(parsedR)) {
+            radius = clampNum(parsedR, 1.5, 15.0, 4.0)
+            work = work.slice(0, tailNum.index).trim()
+          }
+        }
+      }
+      work = work.replace(/,\s*$/, '').trim()
+
+      // 空参数或 chain → 一键按链分色；model → 同步模型当前着色
+      if (!work || /^(chain|chains|bychain)$/i.test(work)) {
+        const r = setMapColorZoneFromStructure(sid, { mode: 'chain', radius })
+        if (!r.ok) return err(r.error)
+        return ok(tt({
+          zh: `密度图已按模型链逐顶点着色：${r.label} · 半径 ${r.radius.toFixed(1)} Å（${r.atomCount.toLocaleString(loc())} 原子；map colorzone off 恢复纯色）`,
+          en: `Density map colored by chain: ${r.label} · radius ${r.radius.toFixed(1)} Å (${r.atomCount.toLocaleString(loc())} atoms; "map colorzone off" to reset)`,
+        }))
+      }
+      if (/^(model|match|current)$/i.test(work)) {
+        const r = setMapColorZoneFromStructure(sid, { mode: 'model', radius })
+        if (!r.ok) return err(r.error)
+        return ok(tt({
+          zh: `密度图已同步模型当前配色逐顶点着色（半径 ${r.radius.toFixed(1)} Å · ${r.atomCount.toLocaleString(loc())} 原子；map colorzone off 恢复纯色）`,
+          en: `Density map colored to match active model (radius ${r.radius.toFixed(1)} Å · ${r.atomCount.toLocaleString(loc())} atoms; "map colorzone off" to reset)`,
+        }))
+      }
+
+      // 选区 [+ 可选尾部颜色]：如 map colorzone ligand #f59e0b 4.5 / volume color zone (chain A) cyan range 5
+      let customColor: string | undefined
+      const workTokens = work.split(/\s+/)
+      if (workTokens.length >= 2) {
+        const maybeColor = parseCssColor(workTokens[workTokens.length - 1].toLowerCase())
+        if (maybeColor) {
+          customColor = maybeColor
+          work = workTokens.slice(0, -1).join(' ').replace(/,\s*$/, '').trim()
+        }
+      }
+      const d = dataRegistry.get(sid)
+      if (!d) return err(tt({ zh: '未找到活动结构数据', en: 'Active structure data not found' }))
+      const named = buildNamedMasks(sid, d)
+      const selRes = evaluateSelection(work, { structure: d, named })
+      const indices = maskToIndices(selRes.mask)
+      if (!indices.length) {
+        return err(tt({ zh: `选择表达式 "${work}" 未匹配任何原子`, en: `Selection "${work}" matched 0 atoms` }))
+      }
+      const r = setMapColorZoneFromStructure(sid, {
+        mode: customColor ? 'custom' : 'chain',
+        indices,
+        color: customColor,
+        radius,
+        label: customColor ? `${work} (${customColor})` : work,
+      })
+      if (!r.ok) return err(r.error)
+      return ok(tt({
+        zh: `已按「${r.label}」周围 ${r.radius.toFixed(1)} Å 对密度图逐顶点着色（${r.atomCount.toLocaleString(loc())} 原子；map colorzone off 恢复纯色）`,
+        en: `Colored density vertices within ${r.radius.toFixed(1)} Å of "${r.label}" (${r.atomCount.toLocaleString(loc())} atoms; "map colorzone off" to reset)`,
+      }))
+    }
+    if (sub === 'fit' || sub === 'cc' || sub === 'rscc' || sub === 'score' || sub === 'qscore') {
+      const arg1 = (parts[2] ?? '').toLowerCase()
+      if (arg1 === 'off' || arg1 === 'clear' || arg1 === 'reset') {
+        clearMapFit()
+        return ok(tt({ zh: '已清除残基密度拟合打分', en: 'Cleared residue map-to-model fit scores' }))
+      }
+      const s = useMolStore.getState()
+      const sid = s.activeId
+      if (!sid) return err(tt({ zh: '没有加载原子模型，请先加载 PDB 结构', en: 'No atomic model loaded; load a PDB structure first' }))
+      if (arg1 === 'export' || arg1 === 'csv') {
+        let rep = useMapStore.getState().fitReport
+        if (!rep || rep.structureId !== sid) {
+          const res = evaluateMapModelFit(sid, { applyColor: true })
+          if (!res.ok) return err(res.error)
+          rep = res.report
+        }
+        const exp = exportMapFitCsv(rep)
+        if (!exp.ok) return err(exp.error)
+        return ok(tt({
+          zh: `已导出 ${exp.rows} 个残基的 Map-to-Model 拟合打分表：${exp.filename}`,
+          en: `Exported ${exp.rows} residue map-to-model fit scores to ${exp.filename}`,
+        }))
+      }
+      const wantRscc = sub === 'rscc' || sub === 'cc' || arg1 === 'rscc' || arg1 === 'cc'
+      const wantSigma = arg1 === 'sigma'
+      const isLowRsccMode = arg1 === 'lowrscc' || arg1 === 'low_rscc' || (wantRscc && parts.slice(sub === 'fit' ? 3 : 2).some(p => /^[\d.]+$|^zone$|^carve$/i.test(p)))
+      if (isLowRsccMode) {
+        const extra = parts.slice(sub === 'fit' ? 3 : 2)
+        let cutoff = 0.6
+        let doZone = false
+        let radius = 3.5
+        for (let i = 0; i < extra.length; i++) {
+          const tok = extra[i].toLowerCase()
+          if (tok === 'zone' || tok === 'carve') {
+            doZone = true
+            const nextN = parseFloat(extra[i + 1] ?? '')
+            if (Number.isFinite(nextN)) {
+              radius = clampNum(nextN, 1.0, 25.0, 3.5)
+              i++
+            }
+          } else {
+            const n = parseFloat(tok)
+            if (Number.isFinite(n)) cutoff = clampNum(n, 0.0, 0.99, 0.6)
+          }
+        }
+        let rep = useMapStore.getState().fitReport
+        if (!rep || rep.structureId !== sid) {
+          const res = evaluateMapModelFit(sid, { applyColor: true, colorMetric: 'rscc' })
+          if (!res.ok) return err(res.error)
+          rep = res.report
+        } else if (rep.colorMetric !== 'rscc') {
+          setMapFitColorMetric(sid, 'rscc')
+          rep = useMapStore.getState().fitReport!
+        }
+        const d = dataRegistry.get(sid)
+        if (!d) return err(tt({ zh: '未找到活动结构数据', en: 'Active structure data not found' }))
+        const lowList = rep.residues
+          .filter(x => !x.outOfMap && Number.isFinite(x.rscc) && x.rscc < cutoff)
+          .sort((a, b) => a.rscc - b.rscc)
+        if (!lowList.length) {
+          return ok(tt({
+            zh: `未发现 RSCC < ${cutoff.toFixed(2)} 的低相关残基（整体均 RSCC ${Number.isFinite(rep.overallMeanRscc) ? rep.overallMeanRscc.toFixed(2) : '—'}）`,
+            en: `No residues found with RSCC < ${cutoff.toFixed(2)} (overall mean RSCC ${Number.isFinite(rep.overallMeanRscc) ? rep.overallMeanRscc.toFixed(2) : '—'})`,
+          }))
+        }
+        const idxs: number[] = []
+        for (const item of lowList) {
+          const resObj = d.residues[item.resIdx]
+          if (!resObj) continue
+          for (let ai = resObj.start; ai < resObj.end; ai++) idxs.push(ai)
+        }
+        s.setSelection(sid, idxs)
+        let zoneNoteZh = ''
+        let zoneNoteEn = ''
+        if (doZone) {
+          const z = setMapZoneFromIndices(sid, idxs, radius, `RSCC<${cutoff.toFixed(2)} (${lowList.length})`)
+          if (z.ok) {
+            zoneNoteZh = `，并已局部裁剪周围 ${z.radius.toFixed(1)} Å 密度`
+            zoneNoteEn = ` and carved density within ${z.radius.toFixed(1)} Å`
+          }
+        }
+        engineRef.current?.fitView([{ structureId: sid, indices: idxs }])
+        const topLow = lowList.slice(0, 6).map(x => `${x.chainId}:${x.resName}${x.resSeq}(r=${x.rscc.toFixed(2)})`).join(', ')
+        return ok(tt({
+          zh: `已筛选并选中 ${lowList.length} 个低相关残基（RSCC < ${cutoff.toFixed(2)}）${zoneNoteZh} · 最低：${topLow}`,
+          en: `Selected ${lowList.length} low-RSCC residues (RSCC < ${cutoff.toFixed(2)})${zoneNoteEn} · lowest: ${topLow}`,
+        }))
+      }
+      if ((wantRscc || wantSigma) && setMapFitColorMetric(sid, wantRscc ? 'rscc' : 'sigma')) {
+        const curRep = useMapStore.getState().fitReport!
+        return ok(tt({
+          zh: `已将 3D 与序列条密度拟合着色切换为「${wantRscc ? '局部相关 RSCC' : '平均 σ'}」（均 RSCC ${Number.isFinite(curRep.overallMeanRscc) ? curRep.overallMeanRscc.toFixed(2) : '—'} · 均 σ ${Number.isFinite(curRep.overallMeanSigma) ? curRep.overallMeanSigma.toFixed(2) : '—'}σ）`,
+          en: `Switched 3D & sequence map-fit coloring to ${wantRscc ? 'local RSCC' : 'mean σ'} (mean RSCC ${Number.isFinite(curRep.overallMeanRscc) ? curRep.overallMeanRscc.toFixed(2) : '—'} · mean ${Number.isFinite(curRep.overallMeanSigma) ? curRep.overallMeanSigma.toFixed(2) : '—'}σ)`,
+        }))
+      }
+      const isWeakMode = arg1 === 'weak' || arg1 === 'poor' || arg1 === 'select'
+      const rawThresh = isWeakMode ? parseFloat(parts[3] ?? '') : parseFloat(parts[2] ?? '')
+      const weakThreshold = Number.isFinite(rawThresh) ? rawThresh : undefined
+      const res = evaluateMapModelFit(sid, {
+        weakThreshold,
+        applyColor: true,
+        colorMetric: wantRscc ? 'rscc' : wantSigma ? 'sigma' : undefined,
+      })
+      if (!res.ok) return err(res.error)
+      const r = res.report
+      const d = dataRegistry.get(sid)
+      if (isWeakMode && d) {
+        const idxs: number[] = []
+        for (const item of r.residues) {
+          if (!item.isWeak) continue
+          const resObj = d.residues[item.resIdx]
+          if (!resObj) continue
+          for (let ai = resObj.start; ai < resObj.end; ai++) idxs.push(ai)
+        }
+        if (idxs.length > 0) {
+          s.setSelection(sid, idxs)
+          engineRef.current?.fitView([{ structureId: sid, indices: idxs }])
+        }
+      }
+      const topWeak = r.worstResidues
+        .filter(x => !x.outOfMap)
+        .slice(0, 6)
+        .map(x => `${x.chainId}:${x.resName}${x.resSeq}(${x.meanSigma.toFixed(2)}σ${Number.isFinite(x.rscc) ? `/r=${x.rscc.toFixed(2)}` : ''})`)
+        .join(', ')
+      const chainSummary = r.chainStats.length > 1
+        ? ' · ' + r.chainStats.slice(0, 6).map(c => `${c.chainId}:r=${Number.isFinite(c.meanRscc) ? c.meanRscc.toFixed(2) : '—'}`).join(' ')
+        : ''
+      const strongPct = r.inMapResidues > 0 ? Math.round((r.strongCount / r.inMapResidues) * 100) : 0
+      return ok(tt({
+        zh: `Map-to-Model 拟合（${r.ms}ms，${r.inMapResidues}/${r.totalResidues} 残基）：均 ${Number.isFinite(r.overallMeanSigma) ? r.overallMeanSigma.toFixed(2) : '—'}σ · 均 RSCC ${Number.isFinite(r.overallMeanRscc) ? r.overallMeanRscc.toFixed(2) : '—'} · 强拟合 ${strongPct}% · 弱密度 ${r.weakCount} / 低RSCC(<0.6) ${r.lowRsccCount}${isWeakMode ? '（已选中聚焦）' : ''}${chainSummary}${topWeak ? ` · 最低：${topWeak}` : ''}`,
+        en: `Map-to-Model fit (${r.ms}ms, ${r.inMapResidues}/${r.totalResidues} res): mean ${Number.isFinite(r.overallMeanSigma) ? r.overallMeanSigma.toFixed(2) : '—'}σ · mean RSCC ${Number.isFinite(r.overallMeanRscc) ? r.overallMeanRscc.toFixed(2) : '—'} · strong ${strongPct}% · weak ${r.weakCount} / low-RSCC(<0.6) ${r.lowRsccCount}${isWeakMode ? ' (selected)' : ''}${chainSummary}${topWeak ? ` · lowest: ${topWeak}` : ''}`,
+      }))
+    }
+    if (sub === 'zone' || sub === 'carve') {
+      const rest = input.slice(parts[0].length).trim().replace(/^(?:zone|carve)\s*/i, '').trim()
+      if (!rest || /^(off|clear|none|reset|all)$/i.test(rest)) {
+        if (/^(off|clear|none|reset|all)$/i.test(rest)) {
+          if (!clearMapZone()) return err(tt({ zh: '未加载密度图', en: 'No density map loaded' }))
+          return ok(tt({ zh: '已清除密度图局部裁剪，恢复全图等值面', en: 'Cleared map zone carve; restored full map' }))
+        }
+      }
+      // 解析半径（支持尾部数字，或 ChimeraX 风格 range/radius <Å>）
+      let radius = 3.5
+      let exprStr = rest
+      const rangeMatch = exprStr.match(/\b(?:range|radius)\s+([\d.]+)\s*$/i)
+      if (rangeMatch) {
+        radius = clampNum(parseFloat(rangeMatch[1]), 1.0, 25.0, 3.5)
+        exprStr = exprStr.slice(0, rangeMatch.index).trim()
+      } else {
+        const tailNum = exprStr.match(/(?:^|\s)([\d.]+)\s*$/)
+        if (tailNum) {
+          const parsedR = parseFloat(tailNum[1])
+          if (!isNaN(parsedR)) {
+            radius = clampNum(parsedR, 1.0, 25.0, 3.5)
+            exprStr = exprStr.slice(0, tailNum.index).trim()
+          }
+        }
+      }
+      // 去掉 ChimeraX 常见的逗号分隔
+      exprStr = exprStr.replace(/,\s*$/, '').trim()
+
+      const s = useMolStore.getState()
+      let targetSid = s.activeId
+      let targetIndices: number[] = []
+      let label = exprStr || tt({ zh: '当前选区', en: 'Selection' })
+
+      if (exprStr) {
+        if (!targetSid) return err(tt({ zh: '没有加载结构', en: 'No structure loaded' }))
+        const d = dataRegistry.get(targetSid)
+        if (!d) return err(tt({ zh: '未找到活动结构数据', en: 'Active structure data not found' }))
+        const named = buildNamedMasks(targetSid, d)
+        const res = evaluateSelection(exprStr, { structure: d, named })
+        targetIndices = maskToIndices(res.mask)
+        if (!targetIndices.length) {
+          return err(tt({ zh: `选择表达式 "${exprStr}" 未匹配任何原子`, en: `Selection "${exprStr}" matched 0 atoms` }))
+        }
+      } else {
+        if (!s.selection.structureId || !s.selection.indices.length) {
+          return err(tt({
+            zh: '请先选中目标残基/配体，或指定选择表达式（如 map zone ligand 3.5 / volume zone (resi 42-60) 4）',
+            en: 'Select target atoms first or provide an expression (e.g. map zone ligand 3.5 / volume zone (resi 42-60) 4)',
+          }))
+        }
+        targetSid = s.selection.structureId
+        targetIndices = s.selection.indices
+      }
+
+      const r = setMapZoneFromIndices(targetSid!, targetIndices, radius, label)
+      if (!r.ok) return err(r.error)
+      return ok(tt({
+        zh: `已按「${label}」周围 ${r.radius.toFixed(1)} Å 局部裁剪密度图（${r.atomCount} 原子 · ${r.triangles.toLocaleString(loc())} 三角形；map zone off 恢复全图）`,
+        en: `Carved density map ${r.radius.toFixed(1)} Å around "${label}" (${r.atomCount} atoms · ${r.triangles.toLocaleString(loc())} triangles; "map zone off" restores full map)`,
+      }))
+    }
     if (sub === 'off' || sub === 'close' || sub === 'remove') { removeMap(); return ok(tt({ zh: '密度图已移除', en: 'Map removed' })) }
     if (sub === 'hide') { setMapLook({ visible: false }); return ok(tt({ zh: '密度图已隐藏（map show 恢复）', en: 'Map hidden (map show to restore)' })) }
     if (sub === 'show') { setMapLook({ visible: true }); return ok(tt({ zh: '密度图已显示', en: 'Map shown' })) }
     const info = engineRef.current?.getMapInfo()
     if (!info) {
-      return err(tt({ zh: '未加载密度图。用法：map fetch <PDB编号> | map fofc <PDB编号> | isolevel <σ> | mesh | surface | both | hide | show | off（未加载的结构会自动获取；也可拖入 .ccp4/.map/.mrc 文件）', en: 'No map loaded. Usage: map fetch <PDB ID> | map fofc <PDB ID> | isolevel <σ> | mesh | surface | both | hide | show | off (an unloaded structure is auto-fetched; you can also drop a .ccp4/.map/.mrc file)' }))
+      return err(tt({ zh: '未加载密度图。用法：map fetch <PDB编号> | map fofc <PDB编号> | isolevel <σ> | zone [<选区>] [半径Å] | zone off | mesh | surface | both | hide | show | off（未加载的结构会自动获取；也可拖入 .ccp4/.map/.mrc 文件）', en: 'No map loaded. Usage: map fetch <PDB ID> | map fofc <PDB ID> | isolevel <σ> | zone [<sel>] [radius Å] | zone off | mesh | surface | both | hide | show | off (an unloaded structure is auto-fetched; you can also drop a .ccp4/.map/.mrc file)' }))
     }
     return ok(tt({
       zh: `密度图 ${info.name}：${info.dims.join('×')} 体素 · ${info.triangles.toLocaleString(loc())} 三角形 · ${info.difference
         ? (Math.abs(info.iso - info.isoNeg) < 1e-6 ? `±${info.iso.toFixed(1)}σ 差图` : `+${info.iso.toFixed(1)}/−${info.isoNeg.toFixed(1)}σ 差图`)
-        : `${info.iso.toFixed(1)} σ`} · 模式 ${info.mode}${info.truncated ? '（已截断）' : ''} · rms ${info.rms.toFixed(3)}`,
+        : `${info.iso.toFixed(1)} σ`} · 模式 ${info.mode}${info.zone ? ` · 裁剪 ${info.zone.label} (${info.zone.radius.toFixed(1)} Å)` : ''}${info.truncated ? '（已截断）' : ''} · rms ${info.rms.toFixed(3)}`,
       en: `Map ${info.name}: ${info.dims.join('×')} voxels · ${info.triangles.toLocaleString(loc())} triangles · ${info.difference
         ? (Math.abs(info.iso - info.isoNeg) < 1e-6 ? `±${info.iso.toFixed(1)}σ difference map` : `+${info.iso.toFixed(1)}/−${info.isoNeg.toFixed(1)}σ difference map`)
-        : `${info.iso.toFixed(1)} σ`} · mode ${info.mode}${info.truncated ? ' (truncated)' : ''} · rms ${info.rms.toFixed(3)}`,
+        : `${info.iso.toFixed(1)} σ`} · mode ${info.mode}${info.zone ? ` · zone ${info.zone.label} (${info.zone.radius.toFixed(1)} Å)` : ''}${info.truncated ? ' (truncated)' : ''} · rms ${info.rms.toFixed(3)}`,
     }))
+  }
+
+  if (cmd === 'volume' || cmd === 'vol') {
+    // ChimeraX 兼容别名：volume zone / volume dual / volume color zone → 透传至 map
+    const rest = input.slice(parts[0].length).trim()
+    if (/^(?:zone|carve|dual|nested|envelope|colorzone|color_zone|cz|color\s+zone|fit|cc|rscc|score|qscore)\b/i.test(rest)) {
+      return runCommand(`map ${rest}`)
+    }
+    if (/^(?:hide|show|mesh|surface|both|off|close|remove|isolevel|iso|level)\b/i.test(rest)) {
+      return runCommand(`map ${rest}`)
+    }
+    return runCommand('map')
   }
 
   if (cmd === 'png') {
@@ -2253,20 +2731,333 @@ export function runCommand(raw: string): void {
 
   if (cmd === 'svg') {
     // 矢量图导出：CPU 侧投影（画家算法），无限缩放不失真，可入稿 Illustrator/Inkscape
+    // 支持 svg [宽px] [transparent]（transparent 关键字任意参数位可出现，向后兼容 svg / svg 2400）
+    const usage = tt({ zh: '用法：svg [宽 px] [transparent]（如 svg 2400 transparent；缺省 1600，高度按视口纵横比）', en: 'Usage: svg [width px] [transparent] (e.g. svg 2400 transparent; default 1600, height follows the viewport aspect)' })
     let width: number | undefined
-    if (parts[1]) {
-      width = clampNum(parseFloat(parts[1]), 320, 4096, NaN)
-      if (isNaN(width)) return err(tt({ zh: '用法：svg [宽 px]（如 svg 2400；缺省 1600，高度按视口纵横比）', en: 'Usage: svg [width px] (e.g. svg 2400; default 1600, height follows the viewport aspect)' }))
+    let transparent = false
+    for (const p of parts.slice(1)) {
+      if (TRANSPARENT_ARG_RE.test(p)) { transparent = true; continue }
+      const n = parseFloat(p)
+      if (isNaN(n) || width !== undefined) return err(usage)
+      width = clampNum(n, 320, 4096, NaN)
+      if (isNaN(width)) return err(usage)
     }
     const s = useMolStore.getState()
-    const r = buildSvgExport({ width })
+    const r = buildSvgExport({ width, transparent })
     if (!r.ok || !r.svg) return err(r.error ?? tt({ zh: 'SVG 导出失败', en: 'SVG export failed' }))
-    const name = s.structures[0]?.name ?? 'molvision'
+    const name = `${s.structures[0]?.name ?? 'molvision'}${transparent ? tt({ zh: '-透明', en: '-transparent' }) : ''}`
     downloadSvg(r.svg, name)
     const skipped = r.skippedSurfaces.length
       ? tt({ zh: `；跳过 ${r.skippedSurfaces.length} 个表面表示（等值面无矢量原语）`, en: `; skipped ${r.skippedSurfaces.length} surface representation(s) (isosurfaces have no vector primitives)` })
       : ''
-    return ok(tt({ zh: `已导出矢量图 ${r.width}×${r.height} · ${r.items.toLocaleString(loc())} 个原语 · ${r.ms.toFixed(0)} ms${skipped}——SVG 无限缩放不失真，可直接入稿`, en: `Vector image exported ${r.width}×${r.height} · ${r.items.toLocaleString(loc())} primitives · ${r.ms.toFixed(0)} ms${skipped} — SVG scales losslessly, ready for publication` }))
+    return ok(tt({ zh: `已导出矢量图 ${r.width}×${r.height} · ${r.items.toLocaleString(loc())} 个原语${transparent ? ' · 透明背景' : ''} · ${r.ms.toFixed(0)} ms${skipped}——SVG 无限缩放不失真，可直接入稿`, en: `Vector image exported ${r.width}×${r.height} · ${r.items.toLocaleString(loc())} primitives${transparent ? ' · transparent background' : ''} · ${r.ms.toFixed(0)} ms${skipped} — SVG scales losslessly, ready for publication` }))
+  }
+
+  if (cmd === 'pae') {
+    // AlphaFold PAE 自动结构域划分、域分色、选区与视角聚焦
+    const s = useMolStore.getState()
+    const sub = (parts[1] ?? 'color').toLowerCase()
+
+    if (sub === 'reset' || sub === 'off' || sub === 'clear') {
+      if (!s.activeId) return err(tt({ zh: '没有加载结构', en: 'No structure loaded' }))
+      s.resetColors('structure')
+      return ok(tt({ zh: '已重置 PAE 结构域着色', en: 'PAE domain coloring reset' }))
+    }
+
+    if (!s.activeId) return err(tt({ zh: '没有加载结构（可先 load AF-<UniProt编号>）', en: 'No structure loaded (try load AF-<UniProt> first)' }))
+    const activeId = s.activeId
+    const entry = s.structures.find(st => st.id === activeId)
+    const data = dataRegistry.get(activeId)
+    if (!entry || !data) return err(tt({ zh: '未找到活动结构数据', en: 'Active structure data not found' }))
+
+    const polymerResidues: number[] = []
+    for (let ri = 0; ri < data.residues.length; ri++) {
+      if (data.residues[ri].polymer) polymerResidues.push(ri)
+    }
+    if (!polymerResidues.length) {
+      return err(tt({ zh: '当前结构不含蛋白/核酸聚合物残基，无法映射 PAE', en: 'Active structure has no polymer residues to map PAE' }))
+    }
+
+    const indicesForRange = (lo: number, hi: number): number[] => {
+      const a = Math.max(0, Math.min(lo, hi))
+      const b = Math.min(polymerResidues.length - 1, Math.max(lo, hi))
+      const out: number[] = []
+      for (let k = a; k <= b; k++) {
+        const res = data.residues[polymerResidues[k]]
+        if (!res) continue
+        for (let i = res.start; i < res.end; i++) out.push(i)
+      }
+      return out
+    }
+
+    const formatRange = (lo: number, hi: number): string => {
+      const rStart = data.residues[polymerResidues[Math.max(0, lo)]]
+      const rEnd = data.residues[polymerResidues[Math.min(polymerResidues.length - 1, hi)]]
+      if (!rStart || !rEnd) return `${lo + 1}-${hi + 1}`
+      return rStart.chainId === rEnd.chainId
+        ? `${rStart.chainId}:${rStart.resSeq}-${rEnd.resSeq}`
+        : `${rStart.chainId}:${rStart.resSeq}-${rEnd.chainId}:${rEnd.resSeq}`
+    }
+
+    // 解析参数：支持可选 UniProt 编号、阈值（Å）、最小域长，或 interface 模式的链对
+    let mode: 'color' | 'list' | 'fetch' | 'select' | 'zoom' | 'interface' = 'color'
+    let argTokens = parts.slice(1)
+    if (sub === 'color' || sub === 'domains' || sub === 'split' || sub === 'auto') {
+      mode = 'color'
+      argTokens = parts.slice(2)
+    } else if (sub === 'list' || sub === 'info') {
+      mode = 'list'
+      argTokens = parts.slice(2)
+    } else if (sub === 'fetch' || sub === 'load') {
+      mode = 'fetch'
+      argTokens = parts.slice(2)
+    } else if (sub === 'select' || sub === 'sel') {
+      mode = 'select'
+      argTokens = parts.slice(2)
+    } else if (sub === 'zoom' || sub === 'focus') {
+      mode = 'zoom'
+      argTokens = parts.slice(2)
+    } else if (sub === 'interface' || sub === 'iface' || sub === 'ipae') {
+      mode = 'interface'
+      argTokens = parts.slice(2)
+    }
+
+    // 解析 interface 链对参数（支持 "A B"、"A-B"、"A:B"、"A/B"、"A↔B"）
+    let ifaceChainA: string | null = null
+    let ifaceChainB: string | null = null
+    if (mode === 'interface' && argTokens.length > 0) {
+      if (argTokens.length >= 2) {
+        ifaceChainA = argTokens[0].trim().toUpperCase()
+        ifaceChainB = argTokens[1].trim().toUpperCase()
+      } else {
+        const pairParts = argTokens[0].trim().split(/[-:/↔,+]+/).filter(Boolean)
+        if (pairParts.length >= 2) {
+          ifaceChainA = pairParts[0].toUpperCase()
+          ifaceChainB = pairParts[1].toUpperCase()
+        }
+      }
+    }
+
+    let accOverride: string | null = null
+    const nums: number[] = []
+    if (mode !== 'interface') {
+      for (const tok of argTokens) {
+        const n = Number(tok)
+        if (!Number.isNaN(n) && tok.trim() !== '') {
+          nums.push(n)
+        } else if (!accOverride) {
+          accOverride = tok
+        }
+      }
+    }
+
+    const threshold = (mode === 'select' || mode === 'zoom')
+      ? clampNum(nums[1] ?? 6.5, 2, 20, 6.5)
+      : clampNum(nums[0] ?? 6.5, 2, 20, 6.5)
+    const minLen = Math.round(
+      (mode === 'select' || mode === 'zoom')
+        ? clampNum(nums[2] ?? 22, 8, 200, 22)
+        : clampNum(nums[1] ?? 22, 8, 200, 22),
+    )
+    const targetDomainIdx = (mode === 'select' || mode === 'zoom')
+      ? Math.round(nums[0] ?? 1)
+      : 0
+
+    const runOnMatrix = (mat: PaeMatrix) => {
+      if (mode === 'fetch') {
+        const msg = tt({
+          zh: `已加载 ${mat.source} PAE 矩阵（${mat.length}×${mat.length}，已同步到右侧分析面板）；运行 pae color 可自动划域着色`,
+          en: `Loaded ${mat.source} PAE matrix (${mat.length}×${mat.length}, synced to Analysis panel); run "pae color" to segment and color domains`,
+        })
+        useMolStore.getState().appendLog('out', msg)
+        toast.success(tt({ zh: `PAE 已加载：${mat.source}`, en: `PAE loaded: ${mat.source}` }))
+        return
+      }
+
+      if (mode === 'interface') {
+        const structureChainIds = polymerResidues.map(ri => data.residues[ri]?.chainId || 'A')
+        const chains = extractPaeChains(mat, structureChainIds)
+        if (chains.length < 2) {
+          useMolStore.getState().appendLog('err', tt({
+            zh: `当前结构仅检出 ${chains.length} 条聚合物链，无多链界面可评估（仅适用于 Multimer / AF3 多链复合物）`,
+            en: `Only ${chains.length} polymer chain detected; inter-chain PAE requires a multi-chain complex (Multimer / AF3)`,
+          }))
+          return
+        }
+        const stats = computeChainInterfacePae(mat, chains)
+        const confText = (c: 'high' | 'medium' | 'low') =>
+          c === 'high' ? tt({ zh: '高置信', en: 'High' })
+            : c === 'medium' ? tt({ zh: '中等', en: 'Med' })
+              : tt({ zh: '低置信', en: 'Low' })
+
+        if (ifaceChainA && ifaceChainB) {
+          const hit = stats.find(st =>
+            (st.chainA.toUpperCase() === ifaceChainA && st.chainB.toUpperCase() === ifaceChainB)
+            || (st.chainA.toUpperCase() === ifaceChainB && st.chainB.toUpperCase() === ifaceChainA),
+          )
+          if (!hit) {
+            const avail = stats.map(st => `${st.chainA}↔${st.chainB}`).join('、')
+            useMolStore.getState().appendLog('err', tt({
+              zh: `未找到链对 ${ifaceChainA}↔${ifaceChainB}（可用链对：${avail}）`,
+              en: `Chain pair ${ifaceChainA}↔${ifaceChainB} not found (available: ${avail})`,
+            }))
+            return
+          }
+          const store = useMolStore.getState()
+          store.setActive(activeId)
+          const idxA = indicesForRange(hit.spanA.start, hit.spanA.end)
+          const idxB = indicesForRange(hit.spanB.start, hit.spanB.end)
+          if (idxA.length) {
+            store.setSelection(activeId, idxA)
+            store.applyColor('#38bdf8')
+          }
+          if (idxB.length) {
+            store.setSelection(activeId, idxB)
+            store.applyColor('#fb923c')
+          }
+          const merged = [...idxA, ...idxB]
+          if (merged.length) {
+            store.setSelection(activeId, merged)
+            store.saveNamedSelection(`pae_iface_${hit.chainA}_${hit.chainB}`, merged, activeId)
+            engineRef.current?.fitView([{ structureId: activeId, indices: merged }])
+          }
+          useMolStore.getState().appendLog('out', tt({
+            zh: `已双色高亮并聚焦链对 ${hit.chainA}（蓝）↔ ${hit.chainB}（橙）：ipAE ${hit.interfacePae.toFixed(1)} Å · min ${hit.minPae.toFixed(1)} Å · mean ${hit.meanPae.toFixed(1)} Å · <10Å 占比 ${hit.lowErrorPct}% [${confText(hit.confidence)}]`,
+            en: `Highlighted & focused ${hit.chainA} (sky-blue) ↔ ${hit.chainB} (amber): ipAE ${hit.interfacePae.toFixed(1)} Å · min ${hit.minPae.toFixed(1)} Å · mean ${hit.meanPae.toFixed(1)} Å · <10Å ${hit.lowErrorPct}% [${confText(hit.confidence)}]`,
+          }))
+          toast.success(tt({ zh: `已聚焦多链界面 ${hit.chainA}↔${hit.chainB}`, en: `Focused interface ${hit.chainA}↔${hit.chainB}` }))
+          return
+        }
+
+        const lines = stats.map(st =>
+          `  ${st.chainA}↔${st.chainB}  ipAE ${st.interfacePae.toFixed(1)} Å | min ${st.minPae.toFixed(1)} Å | mean ${st.meanPae.toFixed(1)} Å | <10Å ${st.lowErrorPct}% [${confText(st.confidence)}]`,
+        )
+        const top = stats[0]
+        const header = tt({
+          zh: `多链界面 PAE 评分表（${mat.source}，${chains.length} 链 · ${stats.length} 界面，按 ipAE 排序）：`,
+          en: `Inter-chain PAE table (${mat.source}, ${chains.length} chains · ${stats.length} pairs, sorted by ipAE):`,
+        })
+        const tip = top
+          ? tt({
+            zh: `提示：运行 pae interface ${top.chainA} ${top.chainB} 可双色高亮并聚焦该链对`,
+            en: `Tip: run "pae interface ${top.chainA} ${top.chainB}" to highlight and focus that pair`,
+          })
+          : ''
+        useMolStore.getState().appendLog('out', [header, ...lines, tip].filter(Boolean).join('\n'))
+        return
+      }
+
+      const domains = detectPaeDomains(mat, threshold, minLen)
+      if (!domains.length) {
+        useMolStore.getState().appendLog('err', tt({
+          zh: `在阈值 ${threshold} Å、最小长度 ${minLen} aa 下未检出稳定 PAE 结构域（可调大阈值如 pae color 9 15）`,
+          en: `No stable PAE domains found at threshold ${threshold} Å, minLen ${minLen} aa (try relaxing, e.g. pae color 9 15)`,
+        }))
+        return
+      }
+
+      if (mode === 'select' || mode === 'zoom') {
+        if (targetDomainIdx < 1 || targetDomainIdx > domains.length) {
+          useMolStore.getState().appendLog('err', tt({
+            zh: `域序号超出范围（共检出 ${domains.length} 个域，请输入 1–${domains.length}）`,
+            en: `Domain index out of range (${domains.length} domains found; use 1–${domains.length})`,
+          }))
+          return
+        }
+        const d = domains[targetDomainIdx - 1]
+        const indices = indicesForRange(d.start, d.end)
+        if (!indices.length) {
+          useMolStore.getState().appendLog('err', tt({ zh: '该域未映射到有效原子', en: 'Domain mapped to no atoms' }))
+          return
+        }
+        useMolStore.getState().setSelection(activeId, indices)
+        if (mode === 'zoom') {
+          engineRef.current?.fitView([{ structureId: activeId, indices }])
+        }
+        const rangeStr = formatRange(d.start, d.end)
+        useMolStore.getState().appendLog('out', tt({
+          zh: `${mode === 'zoom' ? '已聚焦' : '已选中'} PAE 域 D${targetDomainIdx}（${rangeStr}，${d.end - d.start + 1} aa，域内平均 PAE ${d.meanPae.toFixed(1)} Å）`,
+          en: `${mode === 'zoom' ? 'Focused' : 'Selected'} PAE domain D${targetDomainIdx} (${rangeStr}, ${d.end - d.start + 1} aa, mean PAE ${d.meanPae.toFixed(1)} Å)`,
+        }))
+        return
+      }
+
+      const store = useMolStore.getState()
+      if (mode === 'color') {
+        for (let i = 0; i < domains.length; i++) {
+          const d = domains[i]
+          const indices = indicesForRange(d.start, d.end)
+          if (!indices.length) continue
+          const hex = PAE_DOMAIN_PALETTE[i % PAE_DOMAIN_PALETTE.length]
+          store.setSelection(activeId, indices)
+          store.applyColor(hex)
+          store.saveNamedSelection(`pae_d${i + 1}`, indices, activeId)
+        }
+        useMolStore.setState(st => ({ selection: { structureId: null, indices: [], rev: st.selection.rev + 1 }, visualRev: st.visualRev + 1 }))
+      }
+
+      const inter = computeInterDomainPae(mat, domains)
+      const domainSummary = domains.map((d, i) => {
+        const hex = PAE_DOMAIN_PALETTE[i % PAE_DOMAIN_PALETTE.length]
+        const rangeStr = formatRange(d.start, d.end)
+        return `D${i + 1} (${rangeStr}, ${d.end - d.start + 1} aa, PAE ${d.meanPae.toFixed(1)} Å${mode === 'color' ? `, ${hex}` : ''})`
+      }).join(' · ')
+
+      const interSummary = inter.length
+        ? ' | ' + tt({ zh: '域间 PAE：', en: 'Inter-domain PAE: ' }) + inter.map(p => {
+          const tag = p.relation === 'rigid'
+            ? tt({ zh: '刚性', en: 'rigid' })
+            : p.relation === 'moderate'
+              ? tt({ zh: '中等', en: 'moderate' })
+              : tt({ zh: '柔性', en: 'flexible' })
+          return `D${p.from}↔D${p.to} ${p.meanPae.toFixed(1)} Å (${tag})`
+        }).join('，')
+        : ''
+
+      const header = mode === 'color'
+        ? tt({
+          zh: `PAE 自动划域并分色完成（${mat.source}，阈值 ${threshold} Å，共 ${domains.length} 个域，已存选区 pae_d1–pae_d${domains.length}）：`,
+          en: `PAE domains segmented and colored (${mat.source}, cutoff ${threshold} Å, ${domains.length} domains, saved pae_d1–pae_d${domains.length}): `,
+        })
+        : tt({
+          zh: `PAE 结构域划分（${mat.source}，阈值 ${threshold} Å，共 ${domains.length} 个域）：`,
+          en: `PAE domain segmentation (${mat.source}, cutoff ${threshold} Å, ${domains.length} domains): `,
+        })
+
+      useMolStore.getState().appendLog('out', `${header}${domainSummary}${interSummary}`)
+      if (mode === 'color') {
+        toast.success(tt({ zh: `PAE 已拆分并着色 ${domains.length} 个结构域`, en: `Colored ${domains.length} PAE domains` }))
+      }
+    }
+
+    const cached = mode === 'fetch' ? null : getCachedPae(activeId)
+    if (cached && !accOverride) {
+      runOnMatrix(cached)
+      return
+    }
+
+    const acc = accOverride ?? detectAlphaFoldAccession(entry.name, entry.meta.pdbId)
+    if (!acc) {
+      return err(tt({
+        zh: '未从当前结构名识别到 AlphaFold UniProt 编号；请运行 pae fetch <UniProt编号> 或在左侧「分析 → PAE」上传本地 JSON',
+        en: 'Could not detect an AlphaFold UniProt accession from this structure; run "pae fetch <UniProt>" or upload a local PAE JSON in Analysis → PAE',
+      }))
+    }
+
+    useMolStore.getState().appendLog('out', tt({
+      zh: `PAE 计算中：正在获取 ${acc.toUpperCase()} PAE 矩阵…`,
+      en: `Computing PAE: fetching ${acc.toUpperCase()} PAE matrix…`,
+    }))
+    void fetchPaeForAccession(acc)
+      .then(mat => {
+        setCachedPae(activeId, mat)
+        runOnMatrix(mat)
+      })
+      .catch(e => {
+        const msg = e instanceof Error ? e.message : String(e)
+        useMolStore.getState().appendLog('err', tt({ zh: `PAE 获取失败：${msg}`, en: `PAE fetch failed: ${msg}` }))
+      })
+    return
   }
 
   if (cmd === 'deselect' || cmd === 'desel') {
@@ -2407,6 +3198,137 @@ export function runCommand(raw: string): void {
     const pct = (v: number) => total > 0 ? (v / total * 100).toFixed(0) : '0'
     ok(tt({ zh: `DSSP 二级结构指认完成：螺旋 ${r.helix}（${pct(r.helix)}%）· 折叠 ${r.strand}（${pct(r.strand)}%）· 环 ${r.loop}（${pct(r.loop)}%）`, en: `DSSP secondary structure assigned: helix ${r.helix} (${pct(r.helix)}%) · sheet ${r.strand} (${pct(r.strand)}%) · loop ${r.loop} (${pct(r.loop)}%)` }))
     ok(tt({ zh: `cartoon 已按新指认重建${entry?.hasSS ? '' : '（原无 HELIX/SHEET 记录）'}；helix / sheet 选择关键字同步更新`, en: `Cartoons rebuilt with the new assignment${entry?.hasSS ? '' : ' (no HELIX/SHEET records originally)'}; helix / sheet selection keywords updated` }))
+    return
+  }
+
+  if ((cmd === 'clash' && !input.includes('|')) || cmd === 'clashes' || cmd === 'clashscore' || cmd === 'validate' || cmd === 'molprobity') {
+    const sub = (parts[1] ?? '').toLowerCase()
+    const store = useClashStore.getState()
+    if (sub === 'off' || sub === 'clear' || sub === '0') {
+      store.clear()
+      engineRef.current?.setClashOverlay(null)
+      return ok(tt({ zh: '全模型空间碰撞 3D 标注已清除', en: 'Full-model steric clash overlay cleared' }))
+    }
+    if (sub === 'hide') {
+      store.setVisible3D(false)
+      engineRef.current?.setClashOverlay(null)
+      return ok(tt({ zh: '空间碰撞 3D 标注已隐藏（结果保留，用 clash show 恢复）', en: 'Steric clash 3D overlay hidden (results kept; clash show to restore)' }))
+    }
+    if (sub === 'show') {
+      if (!store.report) return err(tt({ zh: '尚未执行碰撞扫描，请先运行 clash 或 validate', en: 'No clash report yet — run clash or validate first' }))
+      store.setVisible3D(true)
+      engineRef.current?.setClashOverlay(store.report.clashes)
+      return ok(tt({ zh: `已显示 ${store.report.clashes.length} 对空间碰撞 3D 标注`, en: `Showing 3D overlay for ${store.report.clashes.length} steric clashes` }))
+    }
+    const s = useMolStore.getState()
+    if (!s.activeId) return err(tt({ zh: '没有活动结构', en: 'No active structure' }))
+    const data = dataRegistry.get(s.activeId)
+    if (!data) return err(tt({ zh: '结构数据未就绪', en: 'Structure data not ready' }))
+    if (sub === 'csv' || sub === 'export') {
+      let rep = store.report && store.report.structureName === data.name ? store.report : null
+      if (!rep) {
+        rep = computeClashReport(data, { overlapCutoff: store.cutoff })
+        store.setReport(rep)
+      }
+      const out = exportClashCsv(rep)
+      return ok(tt({ zh: `已导出空间碰撞打分表：${out.filename}（${out.rows} 对碰撞）`, en: `Exported steric clash CSV: ${out.filename} (${out.rows} clashes)` }))
+    }
+    const numArg = sub === 'on' ? parseFloat(parts[2] ?? '') : parseFloat(parts[1] ?? '')
+    const cutoff = !isNaN(numArg) ? clampNum(numArg, 0.2, 1.2, 0.4) : store.cutoff
+    const rep = computeClashReport(data, { overlapCutoff: cutoff })
+    store.setCutoff(cutoff)
+    store.setReport(rep)
+    store.setVisible3D(true)
+    engineRef.current?.setClashOverlay(rep.clashes)
+    const rama = computeRama(data)
+    const ramaN = rama.points.length
+    const favPct = ramaN > 0 ? ((rama.favored / ramaN) * 100).toFixed(1) : '0.0'
+    const outPct = ramaN > 0 ? ((rama.outlier / ramaN) * 100).toFixed(1) : '0.0'
+    ok(tt({
+      zh: `MolProbity 质检完成（重叠 ≥ ${cutoff.toFixed(2)} Å，${rep.ms.toFixed(0)} ms）：Clashscore ${rep.clashscore.toFixed(1)}（${rep.clashes.length} 对，严重 ${rep.severeCount}）· 拉氏图优势区 ${favPct}% / 离群 ${rama.outlier}（${outPct}%）· 断链 ${rep.chainBreaks.length} · cis-nonPro ${rep.cisNonProCount}`,
+      en: `MolProbity validation (overlap ≥ ${cutoff.toFixed(2)} Å, ${rep.ms.toFixed(0)} ms): Clashscore ${rep.clashscore.toFixed(1)} (${rep.clashes.length} clashes, ${rep.severeCount} severe) · Rama favored ${favPct}% / outliers ${rama.outlier} (${outPct}%) · chain breaks ${rep.chainBreaks.length} · cis-nonPro ${rep.cisNonProCount}`,
+    }))
+    if (rep.clashes.length > 0) {
+      const top5 = rep.clashes.slice(0, 5).map(c =>
+        `${c.chainA}:${c.resNameA}${c.resSeqA}.${c.atomNameA}↔${c.chainB}:${c.resNameB}${c.resSeqB}.${c.atomNameB} (-${c.overlap.toFixed(2)}Å)`
+      ).join(' · ')
+      ok(tt({ zh: `Top 严重碰撞：${top5}`, en: `Top clashes: ${top5}` }))
+    }
+    return
+  }
+
+  if (cmd === 'plddt' || cmd === 'bfactor' || cmd === 'flexibility') {
+    const s = useMolStore.getState()
+    if (!s.activeId) return err(tt({ zh: '没有活动结构', en: 'No active structure' }))
+    const entry = s.structures.find(x => x.id === s.activeId)
+    const data = dataRegistry.get(s.activeId)
+    if (!entry || !data) return err(tt({ zh: '结构数据未就绪', en: 'Structure data not ready' }))
+    const sub = (parts[1] ?? '').toLowerCase()
+    const mode = cmd === 'plddt' ? 'plddt' : cmd === 'bfactor' ? 'bfactor' : undefined
+    const numRaw = (sub === 'select' || sub === 'hide' || sub === 'putty') ? parseFloat(parts[2] ?? '') : parseFloat(parts[1] ?? '')
+    const prof = computeBfactorProfile(data, { mode, threshold: !isNaN(numRaw) ? numRaw : undefined })
+    if (sub === 'show' || sub === 'restore' || sub === 'unhide') {
+      let restored = 0
+      for (const r of entry.reps) {
+        if (!r.excludeSelections?.length) continue
+        const nextEx = r.excludeSelections.filter(e => !/\bb\s*[<>]\s*/i.test(e))
+        if (nextEx.length !== r.excludeSelections.length) {
+          s.updateRep(entry.id, r.id, { excludeSelections: nextEx.length ? nextEx : undefined })
+          restored++
+        }
+      }
+      return ok(tt({ zh: restored > 0 ? `已恢复 ${restored} 个表示法中按 B-factor / pLDDT 隐藏的区段` : '当前没有按 B-factor / pLDDT 隐藏的区段', en: restored > 0 ? `Restored B-factor / pLDDT hidden regions on ${restored} rep(s)` : 'No B-factor / pLDDT hidden regions found' }))
+    }
+    if (sub === 'csv' || sub === 'export') {
+      const out = exportBfactorCsv(prof)
+      return ok(tt({ zh: `已导出残基 ${prof.mode === 'plddt' ? 'pLDDT' : 'B-factor'} 表：${out.filename}（${out.rows} 残基）`, en: `Exported ${prof.mode} CSV: ${out.filename} (${out.rows} residues)` }))
+    }
+    if (sub === 'putty') {
+      const hasPutty = entry.reps.some(r => r.type === 'putty' && r.visible)
+      if (!hasPutty) s.addRep(entry.id, { type: 'putty', selection: 'polymer' })
+      s.applyColor(entry.id, 'bfactor')
+      return ok(tt({ zh: '已启用 Putty 柔性管径并按 B-factor / pLDDT 着色', en: 'Enabled Putty tube view colored by B-factor / pLDDT' }))
+    }
+    if (sub === 'hide') {
+      if (prof.flaggedCount === 0) {
+        return ok(tt({ zh: `没有命中 ${prof.flaggedExpr} 的残基`, en: `No residues matched ${prof.flaggedExpr}` }))
+      }
+      const polyTypes = new Set(['cartoon', 'putty', 'ballstick', 'sticks', 'lines', 'surface', 'spacefill'])
+      let touched = 0
+      for (const r of entry.reps) {
+        if (!polyTypes.has(r.type)) continue
+        const nextEx = Array.from(new Set([...(r.excludeSelections ?? []), prof.flaggedExpr]))
+        s.updateRep(entry.id, r.id, { excludeSelections: nextEx })
+        touched++
+      }
+      return ok(tt({
+        zh: `已在 ${touched} 个表示法中隐藏 ${prof.flaggedCount} 个${prof.mode === 'plddt' ? '低置信无序' : '高柔性'}残基（${prof.flaggedExpr}）；运行 ${prof.mode} show 可随时恢复`,
+        en: `Hidden ${prof.flaggedCount} ${prof.mode === 'plddt' ? 'low-pLDDT disordered' : 'high-B flexible'} residues (${prof.flaggedExpr}) on ${touched} rep(s); run "${prof.mode} show" to restore`,
+      }))
+    }
+    if (sub === 'select' || !isNaN(numRaw)) {
+      const flaggedRes = prof.points.filter(p => p.flagged).map(p => p.resIdx)
+      if (flaggedRes.length === 0) {
+        return ok(tt({ zh: `没有命中 ${prof.flaggedExpr} 的残基`, en: `No residues matched ${prof.flaggedExpr}` }))
+      }
+      const atomIdxs = residuesToAtomIndices(data, flaggedRes)
+      s.setSelection(entry.id, atomIdxs)
+      engineRef.current?.fitView([{ structureId: entry.id, indices: atomIdxs }], { buffer: 6 })
+      return ok(tt({
+        zh: `已选中并聚焦 ${flaggedRes.length} 个残基（${prof.flaggedExpr}，占比 ${prof.flaggedPercent}%，共 ${prof.segments.length} 个连续区段）`,
+        en: `Selected & focused ${flaggedRes.length} residues (${prof.flaggedExpr}, ${prof.flaggedPercent}%, ${prof.segments.length} contiguous segments)`,
+      }))
+    }
+    const segSummary = prof.segments.slice(0, 4).map(seg => `${seg.chainId}:${seg.startSeq}-${seg.endSeq}(${seg.count}res, μ=${seg.meanValue.toFixed(1)})`).join(' · ')
+    ok(tt({
+      zh: prof.mode === 'plddt'
+        ? `AlphaFold pLDDT 分布（${prof.points.length} 残基）：均值 ${prof.mean.toFixed(1)} · 中位 ${prof.median.toFixed(1)} · ≥90(${prof.bands.veryHigh}) / 70-90(${prof.bands.confident}) / 50-70(${prof.bands.low}) / <50 IDR(${prof.bands.veryLow}) · 低于 ${prof.threshold.toFixed(0)} 共 ${prof.flaggedCount}（${prof.flaggedPercent}%）`
+        : `B-factor 分布（${prof.points.length} 残基）：均值 ${prof.mean.toFixed(1)} Å² · 中位 ${prof.median.toFixed(1)} · 范围 ${prof.min.toFixed(1)}–${prof.max.toFixed(1)} · 高于 ${prof.threshold.toFixed(1)} 共 ${prof.flaggedCount}（${prof.flaggedPercent}%）`,
+      en: prof.mode === 'plddt'
+        ? `AlphaFold pLDDT (${prof.points.length} res): mean ${prof.mean.toFixed(1)} · median ${prof.median.toFixed(1)} · ≥90(${prof.bands.veryHigh}) / 70-90(${prof.bands.confident}) / 50-70(${prof.bands.low}) / <50 IDR(${prof.bands.veryLow}) · <${prof.threshold.toFixed(0)}: ${prof.flaggedCount} (${prof.flaggedPercent}%)`
+        : `B-factor (${prof.points.length} res): mean ${prof.mean.toFixed(1)} Å² · median ${prof.median.toFixed(1)} · range ${prof.min.toFixed(1)}–${prof.max.toFixed(1)} · >${prof.threshold.toFixed(1)}: ${prof.flaggedCount} (${prof.flaggedPercent}%)`,
+    }))
+    if (segSummary) ok(tt({ zh: `主要连续区段：${segSummary}`, en: `Top contiguous segments: ${segSummary}` }))
     return
   }
 

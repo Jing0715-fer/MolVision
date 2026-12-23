@@ -1,12 +1,14 @@
 'use client'
 // NMR ensemble 多构象动画播放条（仅当活动结构含 ensemble 数据时显示）
 import { useEffect, useRef, useState } from 'react'
-import { Pause, Play, Repeat, RotateCcw, Spline, Layers } from 'lucide-react'
+import { Pause, Play, Repeat, RotateCcw, Spline, Layers, Video } from 'lucide-react'
+import { toast } from 'sonner'
 import { useMolStore, dataRegistry } from '@/lib/molecular/store'
 import { useEnsembleStore } from '@/lib/molecular/ensemble-store'
 import { useMovieStore } from '@/lib/molecular/movie'
+import { useRecordStore } from '@/lib/molecular/record-store'
 import { engineRef } from '@/lib/molecular/store'
-import { useI18n } from '@/i18n'
+import { useI18n, tt } from '@/i18n'
 import { cn } from '@/lib/utils'
 
 const FPS_CHOICES = [2, 4, 8, 15, 30]
@@ -26,11 +28,14 @@ export function EnsembleBar() {
   const setTarget = useEnsembleStore(s => s.setTarget)
   // movie 时间轴打开时上移让位（底部中心重叠）
   const timelineOpen = useMovieStore(s => s.timelineOpen)
+  const recording = useRecordStore(s => s.recording)
 
   // 本地拖动状态（拖动中不受引擎帧号回写干扰）
   const [dragging, setDragging] = useState(false)
   const [dragVal, setDragVal] = useState(0)
   const prevPlaying = useRef(false)
+  const recTimer = useRef<number | null>(null)
+  useEffect(() => () => { if (recTimer.current) window.clearTimeout(recTimer.current) }, [])
 
   // 活动/已加载结构变化时同步目标（活动结构无 ensemble 则找任一有 ensemble 的可见结构）
   useEffect(() => {
@@ -85,6 +90,45 @@ export function EnsembleBar() {
     engineRef.current?.setEnsembleFrame(sid, v)
     // 拖帧前在播 → 落帧后恢复播放（setEnsembleFrame 会清 playing，从落点帧续播）
     if (prevPlaying.current) engineRef.current?.playEnsemble(sid)
+  }
+
+  // 一键录制完整一轮形变/构象动画并自动下载 WebM
+  const recordOneCycle = () => {
+    const eng = engineRef.current
+    if (!eng || recording) return
+    if (!eng.startRecording()) {
+      toast.error(tt({ zh: '当前浏览器不支持 WebM 画布录制', en: 'WebM canvas recording is not supported in this browser' }))
+      return
+    }
+    useRecordStore.getState().setRecording(true)
+    eng.setEnsembleFrame(sid, 0)
+    eng.playEnsemble(sid)
+    const cycleMs = Math.max(1200, Math.round((total / Math.max(1, fps)) * 1000) + 300)
+    toast.info(tt({ zh: `正在录制完整一轮动画（约 ${(cycleMs / 1000).toFixed(1)} 秒）…`, en: `Recording one full cycle (~${(cycleMs / 1000).toFixed(1)} s)…` }))
+    if (recTimer.current) window.clearTimeout(recTimer.current)
+    recTimer.current = window.setTimeout(async () => {
+      recTimer.current = null
+      if (!eng.isRecording) return
+      try {
+        const blob = await eng.stopRecording()
+        useRecordStore.getState().setRecording(false)
+        eng.pauseEnsemble()
+        if (!blob || blob.size === 0) return
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = `${entry?.name ?? 'morph'}-${total}f.webm`
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+        setTimeout(() => URL.revokeObjectURL(url), 5000)
+        toast.success(tt({ zh: '形变动画 WebM 已自动导出', en: 'Morph animation exported as WebM' }), {
+          description: tt({ zh: `${(blob.size / 1024 / 1024).toFixed(1)} MB · ${total} 帧 · ${fps} fps`, en: `${(blob.size / 1024 / 1024).toFixed(1)} MB · ${total} frames · ${fps} fps` }),
+        })
+      } catch {
+        useRecordStore.getState().setRecording(false)
+      }
+    }, cycleMs)
   }
 
   return (
@@ -202,6 +246,23 @@ export function EnsembleBar() {
         className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-foreground"
       >
         <RotateCcw className="h-3.5 w-3.5" />
+      </button>
+
+      {/* 一键录制整轮动画 WebM */}
+      <button
+        onClick={recordOneCycle}
+        disabled={recording}
+        aria-label={t({ zh: '一键录制一轮动画并导出 WebM', en: 'Record one full cycle to WebM' })}
+        title={t({ zh: '从第 1 帧自动录制完整一轮并下载 WebM 视频', en: 'Auto-record one full cycle from frame 1 and download WebM' })}
+        className={cn(
+          'flex h-7 items-center gap-1 rounded-md border px-2 text-[10.5px] font-medium transition',
+          recording
+            ? 'border-red-500/40 bg-red-500/15 text-red-500'
+            : 'border-border bg-background/70 text-foreground/85 hover:border-primary/40 hover:text-primary',
+        )}
+      >
+        <Video className="h-3 w-3" />
+        <span className="hidden sm:inline">{recording ? t({ zh: '录制中', en: 'REC' }) : t({ zh: '录 WebM', en: 'Rec' })}</span>
       </button>
     </div>
   )

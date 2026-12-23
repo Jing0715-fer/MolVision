@@ -72,7 +72,7 @@ export function SceneBar() {
 
   return (
     <div className="absolute inset-x-0 bottom-3 z-10 flex justify-center px-14">
-      <div className="mol-elevate flex max-w-full items-center gap-1.5 rounded-2xl border border-border bg-card/95 p-1.5 backdrop-blur-sm">
+      <div className="mol-elevate-lg flex max-w-full items-center gap-1.5 rounded-2xl border border-border/80 bg-card/85 p-1.5 backdrop-blur-xl">
         {/* 左：保存新场景 */}
         <button
           onClick={save}

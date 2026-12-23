@@ -169,9 +169,8 @@ export const FIGURE_TEMPLATES: FigureTemplate[] = [
     citation: { journal: 'Science', year: 2020, title: 'Cryo-EM structure of the 2019-nCoV spike in the prefusion conformation', doi: '10.1126/science.abb2507' },
     demo: '4HHB',
     // 差异点：纯白底 + 细描边 + PCA 主轴对齐（基线「经典款」，其余模板均偏离它）。
-    // r99 打磨：VLM 审计 6.0「彩虹噪、缺深度」→ + ssao on（接触阴影塑形——白底
-    // 经典款在不换配色的前提下找回体积感）
-    commands: ['preset cartoon', 'spectrum count, rainbow', 'bg white', 'outline on 1.1 1.0', 'orient', 'ssao on'],
+    // r99 打磨：VLM 审计 6.0「彩虹噪、缺深度」→ + ssao on；V5 细描边校准 0.5 0.9 消除粗黑边发闷
+    commands: ['preset cartoon', 'spectrum count, rainbow', 'bg white', 'outline on 0.5 0.9', 'orient', 'ssao on'],
     accent: 'rose',
   },
   {
@@ -297,15 +296,15 @@ export const FIGURE_TEMPLATES: FigureTemplate[] = [
   {
     id: 'publication-ready',
     name: { zh: '出版级静帧', en: 'Publication still' },
-    tagline: { zh: '出版互作预设 + 发丝描边 + Ray 渲染：直接可投稿', en: 'Publication preset + hairline outlines + ray render: submission-ready' },
+    tagline: { zh: '出版互作预设 + 发丝描边 + 柔光遮蔽：一键切入投稿静帧态（需出图再输 ray 1920）', en: 'Publication preset + hairline outlines + ambient occlusion: submission-ready view (run ray 1920 to export)' },
     purpose: { zh: '投稿图 · 高分辨率 · 免修图', en: 'Submission figures · hi-res · no post-processing' },
-    tags: [{ zh: '出稿', en: 'Figure out' }, { zh: 'Ray', en: 'Ray' }],
+    tags: [{ zh: '出稿', en: 'Figure out' }, { zh: '出版', en: 'Publication' }],
     category: 'basic',
     figure: { ref: 'Fig. 1', shows: { zh: '投稿主图：全貌 + 完整标注的出版静帧', en: 'Submission hero figure: fully annotated publication still' } },
     citation: { journal: 'Nature', year: 2026, title: 'Next-generation inhibitors of SARS-CoV-2 Mpro overcome Paxlovid deficiencies' },
     demo: '4HHB',
-    // 差异点：纯白底 + Ray 1920 静帧（超采样 AA）+ 发丝描边 1.1 1.0（r76 再减细——单像素级）
-    commands: ['preset publication', 'bg white', 'outline on 1.1 1.0', 'ray 1920'],
+    // 差异点：纯白底 + 发丝描边 1.1 1.0 + SSAO 接触阴影（移除原 ray 1920，避免点模板预览即阻塞并擅自下载 PNG；需超采样导图可手动执行 ray 1920）
+    commands: ['preset publication', 'bg white', 'outline on 1.1 1.0', 'ssao on'],
     accent: 'lime',
   },
   {
@@ -650,11 +649,11 @@ export const FIGURE_TEMPLATES: FigureTemplate[] = [
     citation: { journal: 'Annu. Rev. Biophys. Bioeng.', year: 1977, title: 'Areas, volumes, packing, and protein structure', doi: '10.1146/annurev.bb.06.060177.001055' },
     demo: '4HHB',
     // 差异点：同一结构的「壳+核」双层表示（与 two-state 的跨结构幽灵壳互补）——
-    // 灰壳给整体形状读数、分链卡通给折叠拓扑读数；像素实证灰壳 14.9% + 彩核 3.5%。
+    // 半透明分链表面外壳 + 内部同色系分链卡通（移除原会被 util cbc 覆盖的无效 color gray）。
     // 【r78 实测教训：无 orient】orient 的 PCA 视向在「表面内容 + 全原子（含结晶水
     // 离群点）取景目标」下会把内容挤出画框左下角（像素实证 33%,65% 裁切）；继承
     // 载入时适配（实测 49%,61% 居中）——与 sasa-surface 同构的无相机命令配方
-    commands: ['preset surface', 'color gray', 'set transparency 0.5', 'show cartoon', 'util cbc', 'bg #eef1f5'],
+    commands: ['preset surface', 'set transparency 0.5', 'show cartoon', 'util cbc', 'bg #eef1f5'],
     accent: 'teal',
   },
   {
@@ -724,7 +723,7 @@ export const FIGURE_TEMPLATES: FigureTemplate[] = [
   {
     id: 'stereo-anaglyph',
     name: { zh: '红蓝立体对', en: 'Stereo anaglyph' },
-    tagline: { zh: '彩虹卡通 + 红蓝立体通道分移：戴红蓝眼镜即得深度感知的印刷图式', en: 'Rainbow cartoon + red-cyan channel offset: print-era stereo depth with 3D glasses' },
+    tagline: { zh: '单灰卡通 + 红蓝立体通道分移：戴红蓝眼镜即得深度感知的印刷图式', en: 'Monochrome cartoon + red-cyan channel offset: print-era stereo depth with 3D glasses' },
     purpose: { zh: '立体深度 · 印刷插图 · 教学演示', en: 'Stereo depth · print figures · teaching demos' },
     tags: [{ zh: '立体图', en: 'Stereo' }, { zh: '印刷图式', en: 'Print figure' }],
     category: 'basic',
@@ -828,20 +827,16 @@ export const FIGURE_TEMPLATES: FigureTemplate[] = [
   {
     id: 'electrostatic-surface',
     name: { zh: '红蓝静电表面', en: 'Electrostatic surface' },
-    tagline: { zh: '酸红碱蓝双色调表面：口袋与结合位点的电荷语境', en: 'Acid-red / base-blue two-tone surface: the charge context of pockets and binding sites' },
+    tagline: { zh: '库仑静电势红白蓝连续表面：口袋与结合位点的电荷语境', en: 'Coulombic ESP red–white–blue surface: continuous electrostatic context of pockets and binding sites' },
     purpose: { zh: '电荷分布 · 等电语境 · 结合预判', en: 'Charge distribution · pI context · binding-site prediction' },
     tags: [{ zh: '静电', en: 'Electrostatics' }, { zh: '表面', en: 'Surface' }],
     category: 'surface',
     figure: { ref: 'Fig. 2', shows: { zh: '静电势表面图：红负蓝正的电荷 patch 与配体取向', en: 'Electrostatic-potential surface: red-negative/blue-positive patches and ligand orientation' } },
     citation: { journal: 'Science', year: 1995, title: 'Classical electrostatics in biology and chemistry', doi: '10.1126/science.268.5214.1144' },
     demo: '4HHB',
-    // 差异点：表面 + 中性灰底 + 酸碱残基双色调（酸红 ASP/GLU、碱蓝 LYS/ARG/HIS）
-    // ——盐桥网络同款配色移到表面载体上：颜色即电荷 patch，配体/互作位点一眼定位
-    // （先 color gray 中性底再上双色调——非酸碱残基不残留链配色，r89 缩略图 VLM
-    // 验证揭发的混色问题当轮修正）。
-    // r99 打磨：VLM 审计 6.0「模糊纹理」→ 哑光 + AO（set specular off——论文静
-    // 电图从不是亮面；ssao on——口袋与沟壑的遮蔽塑形，电荷 patch 的地形可读）
-    commands: ['preset surface', 'color gray', 'color red, resn ASP+GLU', 'color blue, resn LYS+ARG+HIS', 'bg white', 'set specular off', 'ssao on'],
+    // V5-A 升级：由旧版残基硬编码着色升级为真库仑静电势连续映射（color esp，距离衰减屏蔽库仑势，
+    // 红负→白中→蓝正，带自动图例）+ 哑光 + SSAO 地形塑形；hide ballstick 保持分子表面纯净
+    commands: ['preset surface', 'hide ballstick', 'color esp', 'bg white', 'set specular off', 'ssao on'],
     accent: 'rose',
   },
   {
@@ -1352,11 +1347,13 @@ export const COMMAND_GLOSSARY: { re: RegExp; label: DualText }[] = [
   { re: /^hide waters/i, label: { zh: '隐藏结晶水', en: 'Hide crystal waters' } },
   { re: /^zoom byres/i, label: { zh: '界面聚焦取景', en: 'Interface-focused framing' } },
   { re: /^zoom/i, label: { zh: '聚焦取景', en: 'Focused framing' } },
-  { re: /^alter \(polymer\)/i, label: { zh: 'B 因子基线归零', en: 'B-factor baseline reset' } },
+  { re: /^alter \(polymer\)/i, label: { zh: 'B 因子基线统一', en: 'B-factor baseline normalized' } },
   { re: /^alter .*b=100/i, label: { zh: '热点位 B 因子置顶', en: 'Hotspot B-factor maxed' } },
   { re: /^alter/i, label: { zh: 'B 因子通道改写', en: 'B-factor channel edit' } },
   { re: /^select/i, label: { zh: '热点位点选择', en: 'Hotspot site selection' } },
   { re: /^label on/i, label: { zh: '残基标签', en: 'Residue labels' } },
+  { re: /^color esp\b/i, label: { zh: '库仑静电势着色（红负/白中/蓝正）', en: 'Coulombic ESP coloring (red−/white/blue+)' } },
+  { re: /^color mlp\b/i, label: { zh: '亲脂/亲水表面着色（金疏水/青亲水）', en: 'Lipophilicity MLP coloring (gold/cyan)' } },
   // r97 新词条（风格六连 + 实用三连；具体锚定先于泛匹配：
   // set direct/ambient/fill 灯光三连先于泛 set；spectrum …nucleic 先于 spectrum count；
   // color hex chain 组合先于泛 color hex；show sticks resn CRO 先于泛 show sticks）
@@ -1365,7 +1362,7 @@ export const COMMAND_GLOSSARY: { re: RegExp; label: DualText }[] = [
   { re: /^set fill/i, label: { zh: '补光减弱', en: 'Fill light eased' } },
   { re: /^set specular off/i, label: { zh: '镜面高光关闭（哑光）', en: 'Specular off (matte)' } },
   { re: /^spectrum count, rainbow, nucleic/i, label: { zh: 'DNA 双链各自 N→C 彩虹', en: 'Per-strand N→C DNA rainbow' } },
-  { re: /^color #9aa3ad, protein/i, label: { zh: '组蛋白统一石板灰', en: 'Histones uniform slate' } },
+  { re: /^color #(?:9aa3ad|8f98a3), protein/i, label: { zh: '组蛋白统一石板灰', en: 'Histones uniform slate' } },
   { re: /^color #[0-9a-f]{6}, chain/i, label: { zh: '链对主题色分配', en: 'Chain-pair theme colors' } },
   { re: /^color #[0-9a-f]{6}$/i, label: { zh: '全结构主题单色', en: 'Structure-wide theme color' } },
   { re: /^show sticks, \(resn CRO\)/i, label: { zh: '荧光色素 CRO 棍状表示', en: 'CRO chromophore sticks' } },
@@ -1386,7 +1383,7 @@ export const COMMAND_GLOSSARY: { re: RegExp; label: DualText }[] = [
   // show spheres, elem 离子纵列先于泛 show spheres；color hex 定向高亮先于泛 color hex）
   { re: /^hide cartoon, byres/i, label: { zh: '口袋开窗（局部隐藏卡通）', en: 'Pocket cutaway (local cartoon hiding)' } },
   { re: /^show spheres, elem/i, label: { zh: 'K⁺ 离子球状纵列', en: 'K⁺ ion sphere column' } },
-  { re: /^color #d97706, elem/i, label: { zh: '离子琚珀色高亮', en: 'Ion amber highlight' } },
+  { re: /^color #d97706, elem/i, label: { zh: '离子琥珀色高亮', en: 'Ion amber highlight' } },
   { re: /^color #e0761f, resn/i, label: { zh: '视黄醛橙色高亮', en: 'Retinal orange highlight' } },
 ]
 
@@ -1535,19 +1532,32 @@ export function adaptTemplateCommands(tpl: FigureTemplate): AdaptedTemplate {
       if (r && r.resSeq > maxResi) maxResi = r.resSeq
     }
   }
-  // ⑧ 预扫描：模板引用的演示链字母（chain A-D）任一缺失 → 热点体系不适用
-  //   （alter 基线+热点置顶+select+label 整组跳过，保留 spectrum b 展示天然 B 因子柔性热图；
-  //    若放过基线归零而热点置顶被跳过，会得到全蓝空图——预扫描的动机）
+  // ⑧ 预扫描：仅限含 alter 的热点映射模板（mutation-hotspots），避免误伤其它引用 chain A-D 的模板
+  const tplIsHotspot = tpl.commands.some(c => /^alter\b/i.test(c))
   const tplChainRefs = new Set<string>()
-  for (const c of tpl.commands) for (const m of c.matchAll(/chain ([A-D])/gi)) tplChainRefs.add(m[1].toUpperCase())
-  const hotspotMismatch = tplChainRefs.size > 0 && [...tplChainRefs].some(c => !chainIds.has(c))
-  // ⑨ 预探测：金属离子（模板按演示结构 ZN 硬编码——用户结构可能是 MG/FE…或无金属）
+  if (tplIsHotspot) {
+    for (const c of tpl.commands) for (const m of c.matchAll(/chain ([A-D])/gi)) tplChainRefs.add(m[1].toUpperCase())
+  }
+  const hotspotMismatch = tplIsHotspot && tplChainRefs.size > 0 && [...tplChainRefs].some(c => !chainIds.has(c))
+  // ① 预计算：界面模板（含 interface 命令）的实际前两条聚合物链
+  const tplIsInterface = tpl.commands.some(c => /^interface\s/i.test(c))
+  const interfaceChains = data.chains.filter(c => c.type !== 'water').map(c => c.id.trim() || 'A')
+  // ⑨ 预探测：金属离子（模板按演示结构 ZN 或 elem K 硬编码——用户结构可能是 MG/FE…或无金属）
   const METAL_RESNS = ['ZN', 'MG', 'MN', 'FE', 'CU', 'NI', 'CO', 'CA', 'K', 'NA', 'CD', 'HG']
   const metalsPresent = active.ligands.map(l => l.resName.trim().toUpperCase()).filter(r => METAL_RESNS.includes(r))
   const hasZn = metalsPresent.includes('ZN')
   const altMetal = metalsPresent.find(m => m !== 'ZN')
   const tplMetal = /resn ZN\b/i.test(tpl.commands.join('\n'))
-  let metalNoted = false
+  const hasPotassium = metalsPresent.includes('K')
+  const altIonForK = metalsPresent.find(m => m !== 'K')
+  const tplPotassium = /elem K\b/i.test(tpl.commands.join('\n'))
+  // ⑮ 预探测：专用生色团/配体（CRO / RET）与 1F88 单体拆出
+  const ligandResNames = new Set(active.ligands.map(l => l.resName.trim().toUpperCase()))
+  const hasCro = ligandResNames.has('CRO') || data.residues.some(r => r.resName.trim().toUpperCase() === 'CRO')
+  const tplCro = /resn CRO\b/i.test(tpl.commands.join('\n'))
+  const hasRet = ligandResNames.has('RET') || data.residues.some(r => r.resName.trim().toUpperCase() === 'RET')
+  const tplRet = /resn RET\b/i.test(tpl.commands.join('\n'))
+  const is1F88 = (active.meta.pdbId ?? active.name).toUpperCase() === '1F88'
   // ⑩ 预探测：有无半胱氨酸（二硫键模板）
   let hasCys = false
   for (const ch of data.chains) {
@@ -1601,14 +1611,20 @@ export function adaptTemplateCommands(tpl: FigureTemplate): AdaptedTemplate {
   const tplIsCatalytic = tpl.commands.some(c => /^measure dist\b/i.test(c))
   const catalyticSkip = tplIsCatalytic && maxResi < 60
   for (const cmd of tpl.commands) {
-    // ① 界面接触：链重映射 / 单链跳过
+    // ① 界面接触：链重映射 / 单链跳过（同步重映射配套的 color ..., chain A/B）
+    if (tplIsInterface && /^color\s+[^,]+,\s*chain\s+[AB]\b/i.test(cmd)) {
+      if (interfaceChains.length < 2) continue
+      const [a, b] = [interfaceChains[0], interfaceChains[1]]
+      const remapped = cmd.replace(/chain\s+A\b/i, `chain ${a}`).replace(/chain\s+B\b/i, `chain ${b}`)
+      commands.push(remapped)
+      continue
+    }
     if (/^interface\s/i.test(cmd)) {
-      const poly = data.chains.filter(c => c.type !== 'water')
-      if (poly.length < 2) {
+      if (interfaceChains.length < 2) {
         notes.push({ zh: '单链结构——界面接触命令已跳过（需 ≥2 条链）', en: 'Single-chain structure — interface contacts skipped (needs ≥2 chains)' })
         continue
       }
-      const [a, b] = [poly[0].id.trim() || 'A', poly[1].id.trim() || 'B']
+      const [a, b] = [interfaceChains[0], interfaceChains[1]]
       if (cmd !== `interface ${a} ${b}`) {
         notes.push({ zh: `界面命令已重映射为链 ${a}/${b}（模板按演示结构的链命名）`, en: `Interface command remapped to chains ${a}/${b} (template assumes the demo structure's chains)` })
       }
@@ -1660,9 +1676,8 @@ export function adaptTemplateCommands(tpl: FigureTemplate): AdaptedTemplate {
       commands.push(cmd)
       continue
     }
-    // ⑥（r75）核酸四命令（color residue, nucleic / show sticks, nucleic / contacts protein|nucleic /
-    //    zoom …nucleic）：无核酸链逐条跳过（提示一次，避免刷屏）
-    if (/^color residue, nucleic/i.test(cmd) || /^show sticks, nucleic/i.test(cmd) || /^contacts protein \| nucleic/i.test(cmd) || /^zoom .*nucleic/i.test(cmd)) {
+    // ⑥（r75）核酸命令组（含 spectrum ... nucleic）：无核酸链逐条跳过（提示一次，避免刷屏）
+    if (/^color residue, nucleic/i.test(cmd) || /^show sticks, nucleic/i.test(cmd) || /^contacts protein \| nucleic/i.test(cmd) || /^zoom .*nucleic/i.test(cmd) || /^spectrum\b.*\bnucleic\b/i.test(cmd)) {
       if (!hasNucleic) {
         if (notes.every(n => !n.zh.includes('无核酸'))) {
           notes.push({ zh: '当前结构无核酸链——DNA 相关命令已跳过（适用于蛋白-DNA/RNA 复合物）', en: 'No nucleic chains detected — DNA-specific commands skipped (meant for protein–DNA/RNA complexes)' })
@@ -1768,6 +1783,61 @@ export function adaptTemplateCommands(tpl: FigureTemplate): AdaptedTemplate {
       }
       continue
     }
+    // ⑮ K+ 选择性滤器（elem K）：无 K 离子时重映射为结构内实际金属，或整组跳过
+    if (tplPotassium && /elem K\b/i.test(cmd)) {
+      if (!hasPotassium && !altIonForK) {
+        if (notes.every(n => !n.zh.includes('未检出 K⁺ 或金属离子'))) {
+          notes.push({ zh: '未检出 K⁺ 或金属离子——滤器离子命令组已跳过（适用于含离子通道/金属结构）', en: 'No K⁺ or metal ions detected — selectivity-filter ion commands skipped' })
+        }
+        continue
+      }
+      if (!hasPotassium && altIonForK) {
+        commands.push(cmd.replace(/elem K\b/gi, `elem ${altIonForK}`))
+        if (notes.every(n => !n.zh.includes('离子纵列已重映射'))) {
+          notes.push({ zh: `离子纵列已重映射为结构内的 ${altIonForK} 离子（模板演示 K⁺）`, en: `Ion column remapped to ${altIonForK} in this structure (template demos K⁺)` })
+        }
+        continue
+      }
+      commands.push(cmd)
+      continue
+    }
+    // ⑯ GFP 发色团（resn CRO）：非 GFP 结构回退到 ligand 或跳过
+    if (tplCro && /resn CRO\b/i.test(cmd)) {
+      if (!hasCro) {
+        if (hasLigand) {
+          commands.push(cmd.replace(/resn CRO\b/gi, 'ligand'))
+          if (notes.every(n => !n.zh.includes('发色团 CRO 已适配为当前配体'))) {
+            notes.push({ zh: '当前结构无 GFP 发色团 CRO——已自动适配为当前配体（ligand）', en: 'No GFP chromophore (CRO) found — adapted to current ligand' })
+          }
+        } else if (notes.every(n => !n.zh.includes('未检出 CRO 发色团'))) {
+          notes.push({ zh: '未检出 CRO 发色团或配体——特写高亮命令已跳过（保留暗荧光整体配色）', en: 'No CRO chromophore or ligand detected — close-up highlight skipped (dark fluorescent styling kept)' })
+        }
+        continue
+      }
+      commands.push(cmd)
+      continue
+    }
+    // ⑰ GPCR 视黄醛口袋（1F88 拆链 + resn RET）：非 1F88 跳过硬编码拆链/禁用；无 RET 回退到 ligand 或跳过
+    if (tplRet && (/^create rhodo\b/i.test(cmd) || /^disable 1F88\b/i.test(cmd))) {
+      if (!is1F88) continue
+      commands.push(cmd)
+      continue
+    }
+    if (tplRet && /resn RET\b/i.test(cmd)) {
+      if (!hasRet) {
+        if (hasLigand) {
+          commands.push(cmd.replace(/resn RET\b/gi, 'ligand'))
+          if (notes.every(n => !n.zh.includes('视黄醛 RET 已适配为当前配体'))) {
+            notes.push({ zh: '当前结构无视黄醛 RET——口袋开窗与高亮已自动适配为当前配体（ligand）', en: 'No retinal (RET) found — pocket cutaway and highlight adapted to current ligand' })
+          }
+        } else if (notes.every(n => !n.zh.includes('未检出视黄醛 RET'))) {
+          notes.push({ zh: '未检出视黄醛 RET 或配体——口袋开窗命令已跳过（保留膜蛋白卡通与脂双层）', en: 'No retinal (RET) or ligand detected — pocket cutaway skipped (membrane cartoon & bilayer kept)' })
+        }
+        continue
+      }
+      commands.push(cmd)
+      continue
+    }
     commands.push(cmd)
   }
   // ⑬（r78）构象对模板收尾：前置补齐缺失端点 load + 后置隐藏用户既有结构聚焦演示
@@ -1830,6 +1900,12 @@ export async function demoThenApply(tpl: FigureTemplate): Promise<boolean> {
   // 自动 fit 飞行落地（normal 650ms / cinematic 1200ms 都等完；无动画时立即过）
   await waitForCameraIdle(2600)
   await new Promise(r => setTimeout(r, 100)) // 落位后一拍余量
-  runTemplateCommands(tpl.commands)
+  // 去重二级 load（如 conformational-morph 的 load 1ake / two-state-comparison 的 load 5p21）：
+  // 重复点击 Demo 时跳过已在 store 中的配对结构，防止出现双份同名对象
+  const dedupedCommands = tpl.commands.filter(cmd => {
+    const m = cmd.trim().match(LOAD_CMD_RE)
+    return !(m && isStructureInStore(m[2]))
+  })
+  runTemplateCommands(dedupedCommands)
   return true
 }

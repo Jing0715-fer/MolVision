@@ -6,13 +6,14 @@
 // - 鼠标拖拽批量选取（Shift 追加 / Alt 移除）+ 跟随鼠标的浮动范围提示 + Esc 取消
 // - 框选完成浮出「保存选择」条（快照命名保存）；头部选择库 popover 召回/聚焦/删除命名选择
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { Bookmark, BookmarkPlus, ChevronDown, ChevronUp, Dna, FlaskConical, ChevronsUpDown, Eye, EyeOff, Search, Trash2, UnfoldHorizontal, X } from 'lucide-react'
+import { Bookmark, BookmarkPlus, ChevronDown, ChevronUp, Dna, FlaskConical, ChevronsUpDown, Eye, EyeOff, Highlighter, Palette, Search, Sparkles, Trash2, UnfoldHorizontal, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { dataRegistry, engineRef, useMolStore, buildNamedMasks } from '@/lib/molecular/store'
 import { useViewportStore } from '@/lib/molecular/viewport-store'
-import { residueOneLetter } from '@/lib/molecular/chemistry'
-import { readableInk, residueCssColor, ssCssColor } from '@/lib/molecular/colors'
+import { useMapStore } from '@/lib/molecular/map-store'
+import { hydropathy, KD_MAX, KD_MIN, residueOneLetter } from '@/lib/molecular/chemistry'
+import { mapFitCssColor, readableInk, residueCssColor, ssCssColor, type ColorScheme } from '@/lib/molecular/colors'
 import { evaluateSelection, maskToIndices } from '@/lib/molecular/selection'
 import type { NamedSelection } from '@/lib/molecular/types'
 import { useI18n, tt, type DualText } from '@/i18n'
@@ -20,9 +21,9 @@ import { cn } from '@/lib/utils'
 import { FadeEdge } from './FadeEdge'
 
 const SEQ_HEIGHT_CLASS: Record<string, string> = {
-  compact: 'max-h-20',
-  normal: 'max-h-40',
-  tall: 'max-h-72',
+  compact: 'max-h-16',
+  normal: 'max-h-[134px]',
+  tall: 'max-h-64',
 }
 const SEQ_HEIGHT_LABEL: Record<string, DualText> = {
   compact: { zh: '紧凑', en: 'Compact' },
@@ -41,6 +42,48 @@ const SEQ_CELL_LIMIT = 2000
 const SEQ_CELL_HARD = 10000
 
 type DragMode = 'replace' | 'add' | 'remove'
+type SeqColorMode = 'residue' | 'ss' | 'bfactor' | 'plddt' | 'hydrophobicity' | 'mapfit'
+
+const SEQ_COLOR_MODES: { id: SeqColorMode; label: DualText; scheme3D: ColorScheme }[] = [
+  { id: 'residue', label: { zh: '属性', en: 'Type' }, scheme3D: 'residue' },
+  { id: 'ss', label: { zh: 'SS', en: 'SS' }, scheme3D: 'ss' },
+  { id: 'bfactor', label: { zh: 'B因子', en: 'B-fac' }, scheme3D: 'bfactor' },
+  { id: 'plddt', label: { zh: 'pLDDT', en: 'pLDDT' }, scheme3D: 'bfactor' },
+  { id: 'hydrophobicity', label: { zh: '疏水', en: 'Hydro' }, scheme3D: 'hydrophobicity' },
+  { id: 'mapfit', label: { zh: '密度拟合', en: 'Map Fit' }, scheme3D: 'mapfit' },
+]
+
+/** 线性插值 RGB 并返回 hex */
+function lerpRgbHex(a: [number, number, number], b: [number, number, number], t: number): string {
+  const u = Math.max(0, Math.min(1, t))
+  const r = Math.round(a[0] + (b[0] - a[0]) * u)
+  const g = Math.round(a[1] + (b[1] - a[1]) * u)
+  const bl = Math.round(a[2] + (b[2] - a[2]) * u)
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${bl.toString(16).padStart(2, '0')}`
+}
+
+/** B-factor 蓝→浅灰→红 色阶 */
+function bfactorCssColor(b: number, min: number, max: number): string {
+  const t = max > min ? (b - min) / (max - min) : 0.5
+  if (t < 0.5) return lerpRgbHex([59, 130, 246], [226, 232, 240], t * 2)
+  return lerpRgbHex([226, 232, 240], [239, 68, 68], (t - 0.5) * 2)
+}
+
+/** AlphaFold 官方 pLDDT 4 档色阶 */
+function plddtCssColor(b: number): string {
+  if (b >= 90) return '#0053d6'
+  if (b >= 70) return '#65cbf3'
+  if (b >= 50) return '#ffdb13'
+  return '#ff7d45'
+}
+
+/** Kyte-Doolittle 疏水性色阶（亲水青绿 → 中性灰 → 疏水琥珀） */
+function hydroCssColor(resName: string): string {
+  const kd = hydropathy(resName)
+  const t = (kd - KD_MIN) / Math.max(1e-6, KD_MAX - KD_MIN)
+  if (t < 0.5) return lerpRgbHex([13, 148, 136], [203, 213, 225], t * 2)
+  return lerpRgbHex([203, 213, 225], [217, 119, 6], (t - 0.5) * 2)
+}
 
 /** 拖拽进行态（ref：原始交互数据） */
 interface DragState {
@@ -80,9 +123,19 @@ export function SequenceBar() {
   const deleteNamedSelection = useMolStore(s => s.deleteNamedSelection)
   const vpStructureId = useViewportStore(s => s.structureId)
   const vpVisible = useViewportStore(s => s.visible)
+  const fitReport = useMapStore(s => s.fitReport)
 
   const [searchOpen, setSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
+  const [seqColorMode, setSeqColorMode] = useState<SeqColorMode>('residue')
+  const activeFit = fitReport && fitReport.structureId === activeId ? fitReport : null
+
+  // 每次生成当前结构的电子密度拟合报告时，自动切换序列条为密度拟合着色以联动定位弱密度区
+  useEffect(() => {
+    if (fitReport && fitReport.structureId === activeId) {
+      setSeqColorMode('mapfit')
+    }
+  }, [fitReport, activeId])
   const bodyRef = useRef<HTMLDivElement>(null)
 
   // —— 拖拽批量选取（事件委托 + ref 交互态，state 仅驱动预览/提示）——
@@ -113,6 +166,30 @@ export function SequenceBar() {
 
   const st = structures.find(x => x.id === activeId)
   const data = activeId ? dataRegistry.get(activeId) : null
+
+  // 预计算每个残基的平均 B-factor / pLDDT 及其聚合物极值范围
+  const bStats = useMemo(() => {
+    if (!data) return { values: new Float32Array(0), min: 0, max: 100 }
+    const n = data.residues.length
+    const values = new Float32Array(n)
+    const bf = data.atoms.bfactors
+    let min = Infinity
+    let max = -Infinity
+    for (let ri = 0; ri < n; ri++) {
+      const r = data.residues[ri]
+      let sum = 0
+      const cnt = Math.max(1, r.end - r.start)
+      for (let i = r.start; i < r.end; i++) sum += bf[i] ?? 0
+      const avg = sum / cnt
+      values[ri] = avg
+      if (r.polymer) {
+        if (avg < min) min = avg
+        if (avg > max) max = avg
+      }
+    }
+    if (!isFinite(min) || !isFinite(max)) { min = 0; max = 100 }
+    return { values, min, max }
+  }, [data])
 
   const selectedResidues = useMemo(() => {
     const out = new Set<number>()
@@ -462,9 +539,9 @@ export function SequenceBar() {
   }
 
   return (
-    <div className="tape-well shrink-0 border-y border-border bg-background">
+    <div className="tape-well shrink-0 border-t border-border/80 bg-card/75 backdrop-blur-sm dark:bg-background/95">
       {/* 头部：标题 + 结构摘要 + 视野徽章 | 选择库 / 搜索定位 / 聚焦 / 高度 */}
-      <div className="flex h-8 items-center gap-1 pr-2">
+      <div className={cn('flex h-7.5 items-center gap-1 pr-2', ui.sequenceOpen && 'border-b border-border/50')}>
         <button
           onClick={() => setUi({ sequenceOpen: !ui.sequenceOpen })}
           className="flex h-full min-w-0 flex-1 items-center gap-2 px-3 text-left text-muted-foreground transition hover:text-foreground"
@@ -500,6 +577,58 @@ export function SequenceBar() {
 
         {ui.sequenceOpen && (
           <>
+            {/* 序列着色模式切换 + 一键同步到 3D 视口 */}
+            <div className="hidden h-6 shrink-0 items-center gap-0.5 rounded-md border border-border/70 bg-muted/40 p-0.5 md:flex">
+              {SEQ_COLOR_MODES.map(m => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setSeqColorMode(m.id)}
+                  className={cn(
+                    'h-full rounded px-1.5 text-[9.5px] font-medium transition',
+                    seqColorMode === m.id
+                      ? 'bg-background text-primary shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                  title={t({ zh: `序列按「${m.label.zh}」着色`, en: `Color sequence by ${m.label.en}` })}
+                >
+                  {t(m.label)}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  const cur = SEQ_COLOR_MODES.find(m => m.id === seqColorMode)
+                  if (!cur || !activeId || !st) return
+                  const store = useMolStore.getState()
+                  const targets = st.reps.filter(r => r.visible && (r.type === 'cartoon' || r.type === 'putty' || r.type === 'surface'))
+                  if (targets.length > 0) {
+                    for (const rep of targets) store.updateRep(activeId, rep.id, { colorScheme: cur.scheme3D })
+                  } else {
+                    store.applyColor(cur.scheme3D)
+                  }
+                  toast.success(tt({ zh: `已将 3D 视口同步为「${cur.label.zh}」着色`, en: `Synced 3D view to ${cur.label.en} coloring` }))
+                }}
+                className="ml-0.5 flex h-full items-center gap-0.5 rounded px-1.5 text-[9.5px] font-medium text-primary/90 transition hover:bg-primary/12"
+                title={t({ zh: '将当前序列着色方案一键同步到 3D 蛋白表示法', en: 'Sync current sequence coloring to the 3D protein representation' })}
+              >
+                <Palette className="h-2.5 w-2.5" />
+                <span className="hidden xl:inline">{t({ zh: '同步3D', en: 'Sync 3D' })}</span>
+              </button>
+            </div>
+            {seqColorMode === 'bfactor' && (
+              <span className="hidden shrink-0 rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[9px] tabular-nums text-muted-foreground lg:inline">
+                B {bStats.min.toFixed(0)}–{bStats.max.toFixed(0)}
+              </span>
+            )}
+            {seqColorMode === 'mapfit' && activeFit && (
+              <span className="hidden shrink-0 rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[9px] tabular-nums text-muted-foreground lg:inline">
+                {activeFit.colorMetric === 'rscc'
+                  ? `RSCC ${Number.isFinite(activeFit.overallMeanRscc) ? activeFit.overallMeanRscc.toFixed(2) : '—'}`
+                  : (Number.isFinite(activeFit.overallMeanSigma) ? `${activeFit.overallMeanSigma.toFixed(2)}σ` : '—')}
+                {' · '}{t({ zh: `弱 ${activeFit.weakCount}`, en: `weak ${activeFit.weakCount}` })}
+              </span>
+            )}
             <Popover open={libOpen} onOpenChange={setLibOpen}>
               <PopoverTrigger asChild>
                 <button
@@ -690,6 +819,38 @@ export function SequenceBar() {
                 {t({ zh: '保存选择', en: 'Save selection' })}
               </button>
               <button
+                type="button"
+                onClick={() => {
+                  if (!activeId) return
+                  const selExpr = `chain ${saveBar.chainId} and resi ${saveBar.from}-${saveBar.to} and (sidechain or name CA)`
+                  useMolStore.getState().addRep(activeId, { type: 'sticks', selection: selExpr, colorScheme: 'element', visible: true })
+                  useMolStore.getState().setSelection(activeId, saveBar.indices)
+                  engineRef.current?.fitView([{ structureId: activeId, indices: saveBar.indices }])
+                  toast.success(tt({ zh: `已显示 ${saveBar.chainId} ${saveBar.from}–${saveBar.to} 残基侧链`, en: `Displayed sidechains for ${saveBar.chainId} ${saveBar.from}–${saveBar.to}` }))
+                }}
+                className="flex h-6.5 shrink-0 items-center gap-1 rounded-md border border-primary/35 bg-primary/10 px-2 text-[10px] font-medium text-primary transition hover:bg-primary/18"
+                title={t({ zh: '在 3D 视口中以元素色棍状显示该区段侧链并聚焦', en: 'Show element-colored sidechain sticks for this range in 3D and zoom' })}
+              >
+                <Sparkles className="h-3 w-3" />
+                {t({ zh: '显侧链', en: 'Sticks' })}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!activeId) return
+                  useMolStore.getState().setActive(activeId)
+                  useMolStore.getState().setSelection(activeId, saveBar.indices)
+                  useMolStore.getState().applyColor('#f59e0b')
+                  toast.success(tt({ zh: `已在 3D 中高亮染色 ${saveBar.chainId} ${saveBar.from}–${saveBar.to}`, en: `Highlighted ${saveBar.chainId} ${saveBar.from}–${saveBar.to} in 3D` }))
+                }}
+                className="flex h-6.5 shrink-0 items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/12 px-2 text-[10px] font-medium text-amber-600 transition hover:bg-amber-500/20 dark:text-amber-400"
+                title={t({ zh: '在 3D 视口中为该框选区段施加琥珀高亮染色', en: 'Highlight this boxed range in 3D with warm amber' })}
+              >
+                <Highlighter className="h-3 w-3" />
+                {t({ zh: '高亮', en: 'Highlight' })}
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   if (!activeId) return
                   useMolStore.getState().setSelection(activeId, saveBar.indices)
@@ -814,13 +975,42 @@ export function SequenceBar() {
                         <RulerCell key={ri} position={k + 1} resSeq={data.residues[ri].resSeq} />
                       ))}
                     </div>
+                    {/* 独立二级结构卡通轨道（α-螺旋胶囊 / β-折叠箭头 / 环区连线；点击全选该结构元件，双击聚焦） */}
+                    <SSTrack
+                      shown={shown}
+                      residues={data.residues}
+                      activeId={activeId!}
+                    />
                     {/* 序列行：字母永远显示、居中 */}
                     <div className="flex">
                       {shown.map((ri, k) => {
                         const r = data.residues[ri]
                         const isSel = selectedResidues.has(ri)
                         const cellInView = inView(ri)
-                        const cellColor = residueCssColor(r.resName)
+                        const bVal = bStats.values[ri] ?? 0
+                        const fitSigma = activeFit ? activeFit.residueSigma[ri] : Number.NaN
+                        const fitRscc = activeFit ? activeFit.residueRscc[ri] : Number.NaN
+                        const fitMetric = activeFit?.colorMetric ?? 'sigma'
+                        const cellColor = seqColorMode === 'ss'
+                          ? ssCssColor(r.ss)
+                          : seqColorMode === 'bfactor'
+                            ? bfactorCssColor(bVal, bStats.min, bStats.max)
+                            : seqColorMode === 'plddt'
+                              ? plddtCssColor(bVal)
+                              : seqColorMode === 'hydrophobicity'
+                                ? hydroCssColor(r.resName)
+                                : seqColorMode === 'mapfit'
+                                  ? mapFitCssColor(fitMetric === 'rscc' ? fitRscc : fitSigma, fitMetric)
+                                  : residueCssColor(r.resName)
+                        const metricSuffix = seqColorMode === 'mapfit'
+                          ? (activeFit
+                              ? (Number.isFinite(fitSigma)
+                                  ? ` · ${fitSigma.toFixed(2)}σ${Number.isFinite(fitRscc) ? ` · RSCC ${fitRscc.toFixed(2)}` : ''}`
+                                  : t({ zh: ' · 图外', en: ' · out of map' }))
+                              : t({ zh: ' · 未评分', en: ' · unscored' }))
+                          : seqColorMode === 'plddt'
+                            ? ` · pLDDT ${bVal.toFixed(1)}`
+                            : ` · B=${bVal.toFixed(1)}`
                         return (
                           <ResidueCell
                             key={ri}
@@ -832,8 +1022,8 @@ export function SequenceBar() {
                             ink={readableInk(cellColor)}
                             ss={r.ss}
                             title={t({
-                              zh: `${r.resName} ${r.resSeq}${r.iCode || ''}（链 ${r.chainId.trim() || '?'} · 序号 ${k + 1}）${r.ss === 'H' ? ' · 螺旋' : r.ss === 'E' ? ' · 折叠' : ''}${visArr ? (cellInView ? ' · 在视野内' : ' · 视野外') : ''}`,
-                              en: `${r.resName} ${r.resSeq}${r.iCode || ''} (chain ${r.chainId.trim() || '?'} · #${k + 1})${r.ss === 'H' ? ' · helix' : r.ss === 'E' ? ' · strand' : ''}${visArr ? (cellInView ? ' · in view' : ' · out of view') : ''}`,
+                              zh: `${r.resName} ${r.resSeq}${r.iCode || ''}（链 ${r.chainId.trim() || '?'} · 序号 ${k + 1}）${r.ss === 'H' ? ' · α-螺旋' : r.ss === 'E' ? ' · β-折叠' : ''}${metricSuffix}${visArr ? (cellInView ? ' · 在视野内' : ' · 视野外') : ''}`,
+                              en: `${r.resName} ${r.resSeq}${r.iCode || ''} (chain ${r.chainId.trim() || '?'} · #${k + 1})${r.ss === 'H' ? ' · α-helix' : r.ss === 'E' ? ' · β-strand' : ''}${metricSuffix}${visArr ? (cellInView ? ' · in view' : ' · out of view') : ''}`,
                             })}
                             selected={isSel}
                             preview={!!dragView && dragView.chainIdx === ci && k >= dragView.lo && k <= dragView.hi}
@@ -897,6 +1087,106 @@ const RulerCell = memo(function RulerCell({ position, resSeq }: { position: numb
       ) : minor ? (
         <span className="absolute left-1/2 top-[6px] h-[4px] w-px -translate-x-1/2 bg-border" />
       ) : null}
+    </div>
+  )
+})
+
+/** 独立二级结构卡通轨道：将连续 H（α-螺旋胶囊）、E（β-折叠箭头）与 L（细连线）分段渲染，支持单击全选、双击 3D 聚焦 */
+const SSTrack = memo(function SSTrack({
+  shown, residues, activeId,
+}: {
+  shown: number[]
+  residues: { chainId: string; resSeq: number; start: number; end: number; ss: string }[]
+  activeId: string
+}) {
+  const { t } = useI18n()
+  const runs = useMemo(() => {
+    const out: { ss: string; resIndices: number[]; startSeq: number; endSeq: number; chainId: string }[] = []
+    for (const ri of shown) {
+      const r = residues[ri]
+      if (!r) continue
+      const last = out[out.length - 1]
+      if (last && last.ss === r.ss) {
+        last.resIndices.push(ri)
+        last.endSeq = r.resSeq
+      } else {
+        out.push({ ss: r.ss, resIndices: [ri], startSeq: r.resSeq, endSeq: r.resSeq, chainId: (r.chainId || ' ').trim() || '?' })
+      }
+    }
+    return out
+  }, [shown, residues])
+
+  const selectRun = (resIndices: number[], zoom: boolean) => {
+    const indices: number[] = []
+    for (const ri of resIndices) {
+      const r = residues[ri]
+      if (!r) continue
+      for (let i = r.start; i < r.end; i++) indices.push(i)
+    }
+    if (!indices.length) return
+    useMolStore.getState().setActive(activeId)
+    useMolStore.getState().setSelection(activeId, indices)
+    if (zoom) engineRef.current?.fitView([{ structureId: activeId, indices }])}
+
+  return (
+    <div className="mb-[2px] flex h-[10px] items-center" onPointerDown={e => e.stopPropagation()}>
+      {runs.map((run, idx) => {
+        const w = run.resIndices.length * CELL_W
+        if (run.ss === 'H') {
+          const label = t({
+            zh: `α-螺旋 · 链 ${run.chainId} ${run.startSeq}–${run.endSeq}（${run.resIndices.length} 残基）· 点击全选 · 双击聚焦`,
+            en: `α-helix · chain ${run.chainId} ${run.startSeq}–${run.endSeq} (${run.resIndices.length} res) · click to select · double-click to zoom`,
+          })
+          return (
+            <button
+              key={idx}
+              type="button"
+              onClick={e => { e.stopPropagation(); selectRun(run.resIndices, false) }}
+              onDoubleClick={e => { e.stopPropagation(); selectRun(run.resIndices, true) }}
+              title={label}
+              aria-label={label}
+              className="group flex h-full shrink-0 items-center px-[1px]"
+              style={{ width: w }}
+            >
+              <span
+                className="h-[7px] w-full rounded-full opacity-90 shadow-[inset_0_1px_0_rgba(255,255,255,0.35)] transition group-hover:opacity-100 group-hover:brightness-110"
+                style={{ background: ssCssColor('H') }}
+              />
+            </button>
+          )
+        }
+        if (run.ss === 'E') {
+          const label = t({
+            zh: `β-折叠 · 链 ${run.chainId} ${run.startSeq}–${run.endSeq}（${run.resIndices.length} 残基）· 点击全选 · 双击聚焦`,
+            en: `β-strand · chain ${run.chainId} ${run.startSeq}–${run.endSeq} (${run.resIndices.length} res) · click to select · double-click to zoom`,
+          })
+          return (
+            <button
+              key={idx}
+              type="button"
+              onClick={e => { e.stopPropagation(); selectRun(run.resIndices, false) }}
+              onDoubleClick={e => { e.stopPropagation(); selectRun(run.resIndices, true) }}
+              title={label}
+              aria-label={label}
+              className="group flex h-full shrink-0 items-center px-[1px]"
+              style={{ width: w }}
+            >
+              <span
+                className="h-[8px] w-full opacity-90 transition group-hover:opacity-100 group-hover:brightness-110"
+                style={{
+                  background: ssCssColor('E'),
+                  clipPath: 'polygon(0 20%, calc(100% - 6px) 20%, calc(100% - 6px) 0, 100% 50%, calc(100% - 6px) 100%, calc(100% - 6px) 80%, 0 80%)',
+                }}
+              />
+            </button>
+          )
+        }
+        return (
+          <div key={idx} className="flex h-full shrink-0 items-center" style={{ width: w }}>
+            <span className="h-[1.5px] w-full bg-border/80" />
+          </div>
+        )
+      })}
     </div>
   )
 })

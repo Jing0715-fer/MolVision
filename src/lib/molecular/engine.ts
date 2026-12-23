@@ -25,6 +25,7 @@ import { contactColor } from './contacts'
 import { useContactStore } from './contacts-store'
 import { usePoreStore } from './pore-store'
 import { poreZoneColor, poreAxis, membraneWaist, membraneBeltCenter } from './pore'
+import { computeOrthoScaleBar, drawScaleBarOnCanvas } from './scale-bar'
 import { superposeStructures, applyRigidTransform, recomputeBbox, type SuperposeResult } from './superpose'
 import {
   computeSasa, computeBuriedSasa, computeBuriedSasaArrays, sasaStats, compileRadii,
@@ -141,10 +142,27 @@ interface MapLayerState {
   negColor: string
   opacity: number
   visible: boolean
+  /** Cryo-EM 双层嵌套等值面：高阈值实心核心（iso）+ 低阈值半透明外包络（outerIso） */
+  dualContour: boolean
+  outerIso: number
+  outerColor: string
+  outerOpacity: number
   meshes: THREE.Mesh[]
   wires: THREE.LineSegments[]
   triangles: number
   truncated: boolean
+  /** 选区局部裁剪（Zone Carve：仅在目标原子周围 radius Å 内生成等值面/网格） */
+  zone: { centers: Float32Array; radius: number; label: string; atomCount: number } | null
+  /** ChimeraX 风格按模型/链逐顶点着色（Color Zone） */
+  colorZone: {
+    centers: Float32Array
+    colors: Float32Array
+    radius: number
+    baseColor: string
+    label: string
+    atomCount: number
+    mode: 'chain' | 'model' | 'custom'
+  } | null
 }
 
 const AMBER = 0xfbbf24
@@ -325,6 +343,18 @@ export class MolEngine {
   private poreGroup = new THREE.Group()
   // V4-B：原位点突变 3D 侧链叠加层与空间碰撞虚线（mutate 命令）
   private mutantGroup = new THREE.Group()
+  // 全模型空间碰撞（Clashscore）3D 标示层：碰撞虚线 + MolProbity 风格重叠环
+  private clashGroup = new THREE.Group()
+  private currentMutantOverlays: Array<{
+    mutationLabel: string
+    chain: string
+    resSeq: number
+    mutResName: string
+    caPos: [number, number, number]
+    atoms: Array<{ name: string; el: string; pos: [number, number, number] }>
+    bonds: Array<[[number, number, number], [number, number, number]]>
+    clashes: Array<{ a: [number, number, number]; b: [number, number, number]; severe: boolean; distance: number }>
+  }> = []
   // 脂双层板（membrane 命令：橙头基双板 + 灰疏水核心；沿活动结构主轴定向，sync 键控重建）
   private membraneGroup = new THREE.Group()
   /** r95：膜板世界 AABB（供全景取景并入 fitView/orient——膜在屏时默认机位置于膜盒域外，
@@ -506,6 +536,7 @@ export class MolEngine {
     this.scene.add(this.contactGroup)
     this.scene.add(this.poreGroup)
     this.scene.add(this.mutantGroup)
+    this.scene.add(this.clashGroup)
     this.scene.add(this.membraneGroup)
     this.scene.add(this.mapGroup)
 
@@ -541,6 +572,13 @@ export class MolEngine {
     this.controls.zoomSpeed = 1.1
     this.controls.minDistance = 2
     this.controls.maxDistance = 4000
+    this.controls.screenSpacePanning = true
+    // 对标 PyMOL / ChimeraX：中键与右键拖动均可沿屏幕平面平移结构
+    this.controls.mouseButtons = {
+      LEFT: THREE.MOUSE.ROTATE,
+      MIDDLE: THREE.MOUSE.PAN,
+      RIGHT: THREE.MOUSE.PAN,
+    }
 
     // r96 刚体过极：过极翻转现在连 up 一起按同一最小旋转 R_min 滚转（见 wrapPoleGuard）——
     // 视图过极不再滚转 180°、屏幕拖拽方向恒自洽，r93 的输入奇偶补丁
@@ -553,6 +591,7 @@ export class MolEngine {
     if (typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__molEngine = this
 
     // 事件
+    this.canvas.addEventListener('mousedown', this.onMouseDown)
     this.canvas.addEventListener('pointermove', this.onPointerMove)
     this.canvas.addEventListener('pointerdown', this.onPointerDown)
     this.canvas.addEventListener('pointerup', this.onPointerUp)
@@ -925,10 +964,13 @@ export class MolEngine {
     useMolStore.getState().appendLog('out', reason)
   }
 
-  /** 像素比统一入口：quality 上限 × 自动降级因子（applySettings 与 watchdog 共用） */
+  /** 像素比统一入口：quality 上限 × 自动降级因子（高画质在 1× 普屏下启用 1.5× 内部超采样保高清轮廓） */
   private applyPixelRatio() {
     const cap = this.settings?.quality === 'high' ? 2 : this.settings?.quality === 'medium' ? 1.5 : 1
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, cap) * this.perfPrFactor)
+    const base = this.settings?.quality === 'high'
+      ? Math.max(window.devicePixelRatio, 1.5)
+      : window.devicePixelRatio
+    this.renderer.setPixelRatio(Math.min(base, cap) * this.perfPrFactor)
   }
 
   /** 命令行 perf status / 恢复入口 */
@@ -1558,8 +1600,87 @@ export class MolEngine {
     this.pointerDragging = true
     // rock 摇摆中用户拖动：以拖动后视角为新基准
     if (this.rockBase) this.rockBase = null
-    // r93：极点带宽内开始旋转拖拽 → 微推解除奇点死区（普通左键旋转拖拽路径）
-    if (e.button === 0) this.nudgeOffPoleOnRotateStart()
+    // 默认旋转中心在视角中心：开始左键旋转前，沿画面中心射线将旋转中心贴合到当前视野中心处的结构深度（零画面跳动）
+    if (e.button === 0) {
+      this.recenterPivotToViewCenter()
+      // r93：极点带宽内开始旋转拖拽 → 微推解除奇点死区（普通左键旋转拖拽路径）
+      this.nudgeOffPoleOnRotateStart()
+    }
+  }
+
+  /** ChimeraX cofr centerOfView 语义：沿当前视角中心射线探测可见结构深度，
+   *  将 controls.target 精确落在该射线上（画面 0 像素跳动，旋转/缩放始终以画面中心为枢轴）。 */
+  private recenterPivotToViewCenter() {
+    if (this.settings?.centerOfView === false) return
+    const cam = this.activeCamera
+    const origin = cam.position
+    const dir = new THREE.Vector3().subVectors(this.controls.target, origin)
+    const oldDist = dir.length()
+    if (oldDist < 1e-4) return
+    dir.divideScalar(oldDist)
+
+    const list = this.collectPickables()
+    let newDist: number | null = null
+
+    if (list.length > 0) {
+      const objs = list.map(l => l.obj)
+      this.raycaster.params.Line = { threshold: 0.35 }
+      const probes: [number, number][] = [
+        [0, 0],
+        [0.05, 0], [-0.05, 0], [0, 0.05], [0, -0.05],
+      ]
+      const probeNdc = new THREE.Vector2()
+      let dNear = Infinity
+      let dFar = -Infinity
+      for (let pi = 0; pi < probes.length; pi++) {
+        probeNdc.set(probes[pi][0], probes[pi][1])
+        this.raycaster.setFromCamera(probeNdc, cam)
+        const hits = this.raycaster.intersectObjects(objs, false)
+        for (const h of hits) {
+          if (h.distance > 0.5) {
+            if (h.distance < dNear) dNear = h.distance
+            if (h.distance > dFar) dFar = h.distance
+          }
+        }
+        // 精确中心命中即止；未命中（如血红蛋白中心孔洞）才回退到周边 5% 十字采样
+        if (pi === 0 && dNear < Infinity) break
+      }
+      if (dNear < Infinity) {
+        const windowDepth = Math.min(35, oldDist * 0.6)
+        const cappedFar = Math.min(dFar, dNear + windowDepth)
+        newDist = 0.5 * (dNear + cappedFar)
+      }
+    }
+
+    // 画面中心未命中任何几何体（平移到空处）→ 将可见结构包围盒中心投影到视角中心射线上
+    if (newDist === null) {
+      const box = new THREE.Box3()
+      for (const view of this.views.values()) {
+        if (view.group.visible) box.expandByObject(view.group)
+      }
+      if (!box.isEmpty()) {
+        const center = box.getCenter(new THREE.Vector3())
+        const proj = center.sub(origin).dot(dir)
+        if (proj >= this.controls.minDistance) newDist = proj
+      }
+    }
+
+    if (newDist === null) return
+    newDist = Math.min(this.controls.maxDistance, Math.max(this.controls.minDistance, newDist))
+    if (Math.abs(newDist - oldDist) < 1e-3) return
+
+    this.controls.target.copy(origin).addScaledVector(dir, newDist)
+    if (cam === this.orthoCamera) {
+      // 正交模式保持视口缩放比例不变
+      this.orthoCamera.zoom = Math.max(0.05, this.orthoCamera.zoom * (newDist / oldDist))
+      this.updateOrthoFrustum()
+    }
+    this.syncCameraPeer()
+  }
+
+  /** 阻止浏览器中键按下触发默认自动滚屏，保证中键拖拽平滑平移结构 */
+  private onMouseDown = (e: MouseEvent) => {
+    if (e.button === 1) e.preventDefault()
   }
 
   /** 滚轮缩放同样取消书签过渡/巡航（passive：不阻断 OrbitControls） */
@@ -1577,6 +1698,8 @@ export class MolEngine {
   private onPointerUp = (e: PointerEvent) => {
     // r95：拖拽交互窗口结束（hover 拾取恢复）
     this.pointerDragging = false
+    // 中键/右键平移松手后，立即将旋转中心同步到新的视角中心（滚轮缩放/自动旋转即刻生效）
+    if (e.button === 1 || e.button === 2) this.recenterPivotToViewCenter()
     // 橡皮带框选收尾：松手提交选择并清除覆盖层
     if (this.boxSelecting?.active) {
       const bs = this.boxSelecting
@@ -2304,43 +2427,109 @@ export class MolEngine {
     const ps = usePoreStore.getState()
     if (!ps.result || !ps.visible) return
     const { origin, dir, samples, maxR, constriction, tMin, tMax } = ps.result
+    const style = ps.style ?? 'both'
     // 正交标架：u ⟂ v ⟂ dir（环所在平面）
     const d = new THREE.Vector3(dir[0], dir[1], dir[2])
     const up = Math.abs(d.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0)
     const u = new THREE.Vector3().crossVectors(d, up).normalize()
     const v = new THREE.Vector3().crossVectors(d, u).normalize()
     const SEG = 48
-    const verts: number[] = []
-    const cols: number[] = []
     const tmp = new THREE.Color()
-    for (const s of samples) {
-      const rr = Math.max(0.05, Math.min(s.r, maxR))
-      tmp.set(poreZoneColor(s.r))
-      const cx = origin[0] + dir[0] * s.t
-      const cy = origin[1] + dir[1] * s.t
-      const cz = origin[2] + dir[2] * s.t
-      for (let k = 0; k < SEG; k++) {
-        const a0 = (k / SEG) * Math.PI * 2
-        const a1 = ((k + 1) / SEG) * Math.PI * 2
-        verts.push(
-          cx + (u.x * Math.cos(a0) + v.x * Math.sin(a0)) * rr,
-          cy + (u.y * Math.cos(a0) + v.y * Math.sin(a0)) * rr,
-          cz + (u.z * Math.cos(a0) + v.z * Math.sin(a0)) * rr,
-          cx + (u.x * Math.cos(a1) + v.x * Math.sin(a1)) * rr,
-          cy + (u.y * Math.cos(a1) + v.y * Math.sin(a1)) * rr,
-          cz + (u.z * Math.cos(a1) + v.z * Math.sin(a1)) * rr,
-        )
-        cols.push(tmp.r, tmp.g, tmp.b, tmp.r, tmp.g, tmp.b)
+
+    // 1. 3D 半透明三维孔道管面（Lofted Mesh，红/绿/蓝平滑顶点着色，对标 HOLE / ChimeraX）
+    if ((style === 'surface' || style === 'both') && samples.length >= 2) {
+      const nS = samples.length
+      const stride = SEG + 1
+      const positions = new Float32Array(nS * stride * 3)
+      const colors = new Float32Array(nS * stride * 3)
+      const indices: number[] = []
+      for (let i = 0; i < nS; i++) {
+        const s = samples[i]
+        const rr = Math.max(0.08, Math.min(s.r, maxR))
+        tmp.set(poreZoneColor(s.r))
+        const cx = origin[0] + dir[0] * s.t
+        const cy = origin[1] + dir[1] * s.t
+        const cz = origin[2] + dir[2] * s.t
+        for (let k = 0; k <= SEG; k++) {
+          const ang = (k / SEG) * Math.PI * 2
+          const ca = Math.cos(ang), sa = Math.sin(ang)
+          const idx = (i * stride + k) * 3
+          positions[idx] = cx + (u.x * ca + v.x * sa) * rr
+          positions[idx + 1] = cy + (u.y * ca + v.y * sa) * rr
+          positions[idx + 2] = cz + (u.z * ca + v.z * sa) * rr
+          colors[idx] = tmp.r
+          colors[idx + 1] = tmp.g
+          colors[idx + 2] = tmp.b
+        }
       }
+      for (let i = 0; i < nS - 1; i++) {
+        for (let k = 0; k < SEG; k++) {
+          const a = i * stride + k
+          const b = a + 1
+          const c = (i + 1) * stride + k
+          const e = c + 1
+          indices.push(a, c, b, b, c, e)
+        }
+      }
+      const tubeGeo = new THREE.BufferGeometry()
+      tubeGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+      tubeGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+      tubeGeo.setIndex(indices)
+      tubeGeo.computeVertexNormals()
+      const tubeMat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: style === 'both' ? 0.42 : 0.62,
+        roughness: 0.32,
+        metalness: 0.05,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+      const tube = new THREE.Mesh(tubeGeo, tubeMat)
+      tube.renderOrder = 7
+      this.poreGroup.add(tube)
     }
-    const ringGeo = new THREE.BufferGeometry()
-    ringGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(verts), 3))
-    ringGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(cols), 3))
-    const ringMat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.92, depthWrite: false, depthTest: false })
-    const rings = new THREE.LineSegments(ringGeo, ringMat)
-    rings.renderOrder = 8
-    this.poreGroup.add(rings)
-    // 通道主轴虚线（两端外延 6Å）
+
+    // 2. 经典 HOLE 剖面环带（Wireframe Rings）
+    if (style === 'rings' || style === 'both') {
+      const verts: number[] = []
+      const cols: number[] = []
+      for (const s of samples) {
+        const rr = Math.max(0.05, Math.min(s.r, maxR))
+        tmp.set(poreZoneColor(s.r))
+        const cx = origin[0] + dir[0] * s.t
+        const cy = origin[1] + dir[1] * s.t
+        const cz = origin[2] + dir[2] * s.t
+        for (let k = 0; k < SEG; k++) {
+          const a0 = (k / SEG) * Math.PI * 2
+          const a1 = ((k + 1) / SEG) * Math.PI * 2
+          verts.push(
+            cx + (u.x * Math.cos(a0) + v.x * Math.sin(a0)) * rr,
+            cy + (u.y * Math.cos(a0) + v.y * Math.sin(a0)) * rr,
+            cz + (u.z * Math.cos(a0) + v.z * Math.sin(a0)) * rr,
+            cx + (u.x * Math.cos(a1) + v.x * Math.sin(a1)) * rr,
+            cy + (u.y * Math.cos(a1) + v.y * Math.sin(a1)) * rr,
+            cz + (u.z * Math.cos(a1) + v.z * Math.sin(a1)) * rr,
+          )
+          cols.push(tmp.r, tmp.g, tmp.b, tmp.r, tmp.g, tmp.b)
+        }
+      }
+      const ringGeo = new THREE.BufferGeometry()
+      ringGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(verts), 3))
+      ringGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(cols), 3))
+      const ringMat = new THREE.LineBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: style === 'both' ? 0.65 : 0.92,
+        depthWrite: false,
+        depthTest: style === 'both',
+      })
+      const rings = new THREE.LineSegments(ringGeo, ringMat)
+      rings.renderOrder = 8
+      this.poreGroup.add(rings)
+    }
+
+    // 3. 通道主轴虚线（两端外延 6Å）
     const axGeo = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(origin[0] + dir[0] * (tMin - 6), origin[1] + dir[1] * (tMin - 6), origin[2] + dir[2] * (tMin - 6)),
       new THREE.Vector3(origin[0] + dir[0] * (tMax + 6), origin[1] + dir[1] * (tMax + 6), origin[2] + dir[2] * (tMax + 6)),
@@ -2350,31 +2539,55 @@ export class MolEngine {
     axis.computeLineDistances()
     axis.renderOrder = 8
     this.poreGroup.add(axis)
-    // 收缩点细环面（Torus：半径过小时抬到 0.4 保可见；红色强调）
+
+    // 4. 收缩点细环面（Torus：半径过小时抬到 0.4 保可见；红色强调）
     const rc = Math.max(constriction.r, 0.4)
-    const torGeo = new THREE.TorusGeometry(rc, 0.16, 10, 64)
+    const torGeo = new THREE.TorusGeometry(rc, 0.16, 12, 64)
     const torMat = new THREE.MeshBasicMaterial({ color: 0xdc2626, side: THREE.DoubleSide, transparent: true, opacity: 0.95, depthTest: false })
     const torus = new THREE.Mesh(torGeo, torMat)
     torus.position.set(origin[0] + dir[0] * constriction.t, origin[1] + dir[1] * constriction.t, origin[2] + dir[2] * constriction.t)
     torus.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), d)
-    torus.renderOrder = 8
+    torus.renderOrder = 9
     this.poreGroup.add(torus)
   }
 
+  /** V5-B：获取当前已渲染的 3D 突变叠加层列表（供 mutate save 导出突变体 PDB） */
+  getMutantOverlays() {
+    return this.currentMutantOverlays
+  }
+
   /**
-   * V4-B：原位点突变 3D 侧链叠加预览（mutate 命令）。
+   * V4-B / V5-B：原位单点或多点组合突变 3D 侧链叠加预览（mutate 命令）。
    * 将突变体最优 χ1 旋转异构体侧链重原子与共价键以半透明品红/元素色球棍叠加在原生位点，
    * 并用红色/琥珀色虚线标出空间碰撞原子对（depthTest=false，包埋口袋内亦清晰可见）。
    */
-  setMutantOverlay(overlay: {
+  setMutantOverlay(overlayInput: {
     mutationLabel: string
+    chain: string
+    resSeq: number
+    mutResName: string
     caPos: [number, number, number]
     atoms: Array<{ name: string; el: string; pos: [number, number, number] }>
     bonds: Array<[[number, number, number], [number, number, number]]>
     clashes: Array<{ a: [number, number, number]; b: [number, number, number]; severe: boolean; distance: number }>
-  } | null) {
+  } | Array<{
+    mutationLabel: string
+    chain: string
+    resSeq: number
+    mutResName: string
+    caPos: [number, number, number]
+    atoms: Array<{ name: string; el: string; pos: [number, number, number] }>
+    bonds: Array<[[number, number, number], [number, number, number]]>
+    clashes: Array<{ a: [number, number, number]; b: [number, number, number]; severe: boolean; distance: number }>
+  }> | null) {
     this.clearGroupChildren(this.mutantGroup)
-    if (!overlay) return
+    if (!overlayInput) {
+      this.currentMutantOverlays = []
+      return
+    }
+    const overlays = Array.isArray(overlayInput) ? overlayInput : [overlayInput]
+    this.currentMutantOverlays = overlays
+    if (!overlays.length) return
 
     const elColor = (el: string): number => {
       const u = el.toUpperCase()
@@ -2384,62 +2597,123 @@ export class MolEngine {
       return 0xec4899 // 碳原子用亮品红以区别野生型侧链
     }
 
-    // 1. 突变侧链原子球体
     const upVec = new THREE.Vector3(0, 1, 0)
-    for (const a of overlay.atoms) {
-      const geo = new THREE.SphereGeometry(0.24, 16, 12)
-      const mat = new THREE.MeshStandardMaterial({
-        color: elColor(a.el),
-        roughness: 0.35,
-        metalness: 0.08,
-        transparent: true,
-        opacity: 0.92,
-      })
-      const mesh = new THREE.Mesh(geo, mat)
-      mesh.position.set(a.pos[0], a.pos[1], a.pos[2])
-      this.mutantGroup.add(mesh)
-    }
+    for (const overlay of overlays) {
+      // 1. 突变侧链原子球体
+      for (const a of overlay.atoms) {
+        const geo = new THREE.SphereGeometry(0.24, 16, 12)
+        const mat = new THREE.MeshStandardMaterial({
+          color: elColor(a.el),
+          roughness: 0.35,
+          metalness: 0.08,
+          transparent: true,
+          opacity: 0.92,
+        })
+        const mesh = new THREE.Mesh(geo, mat)
+        mesh.position.set(a.pos[0], a.pos[1], a.pos[2])
+        this.mutantGroup.add(mesh)
+      }
 
-    // 2. 突变侧链共价键圆柱（含 CA–CB）
-    for (const [p0, p1] of overlay.bonds) {
-      const v0 = new THREE.Vector3(p0[0], p0[1], p0[2])
-      const v1 = new THREE.Vector3(p1[0], p1[1], p1[2])
-      const diff = new THREE.Vector3().subVectors(v1, v0)
-      const len = diff.length()
-      if (len < 1e-4) continue
-      const geo = new THREE.CylinderGeometry(0.13, 0.13, len, 12)
-      const mat = new THREE.MeshStandardMaterial({
-        color: 0xec4899,
-        roughness: 0.35,
-        metalness: 0.05,
-        transparent: true,
-        opacity: 0.88,
-      })
-      const cyl = new THREE.Mesh(geo, mat)
-      cyl.position.addVectors(v0, v1).multiplyScalar(0.5)
-      cyl.quaternion.setFromUnitVectors(upVec, diff.normalize())
-      this.mutantGroup.add(cyl)
-    }
+      // 2. 突变侧链共价键圆柱（含 CA–CB）
+      for (const [p0, p1] of overlay.bonds) {
+        const v0 = new THREE.Vector3(p0[0], p0[1], p0[2])
+        const v1 = new THREE.Vector3(p1[0], p1[1], p1[2])
+        const diff = new THREE.Vector3().subVectors(v1, v0)
+        const len = diff.length()
+        if (len < 1e-4) continue
+        const geo = new THREE.CylinderGeometry(0.13, 0.13, len, 12)
+        const mat = new THREE.MeshStandardMaterial({
+          color: 0xec4899,
+          roughness: 0.35,
+          metalness: 0.05,
+          transparent: true,
+          opacity: 0.88,
+        })
+        const cyl = new THREE.Mesh(geo, mat)
+        cyl.position.addVectors(v0, v1).multiplyScalar(0.5)
+        cyl.quaternion.setFromUnitVectors(upVec, diff.normalize())
+        this.mutantGroup.add(cyl)
+      }
 
-    // 3. 空间碰撞虚线（严重碰撞红线、轻度碰撞琥珀线）
-    for (const cl of overlay.clashes) {
-      const geo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(cl.a[0], cl.a[1], cl.a[2]),
-        new THREE.Vector3(cl.b[0], cl.b[1], cl.b[2]),
-      ])
-      const mat = new THREE.LineDashedMaterial({
-        color: cl.severe ? 0xdc2626 : 0xf59e0b,
+      // 3. 空间碰撞虚线（严重碰撞红线、轻度碰撞琥珀线）
+      for (const cl of overlay.clashes) {
+        const geo = new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(cl.a[0], cl.a[1], cl.a[2]),
+          new THREE.Vector3(cl.b[0], cl.b[1], cl.b[2]),
+        ])
+        const mat = new THREE.LineDashedMaterial({
+          color: cl.severe ? 0xdc2626 : 0xf59e0b,
+          transparent: true,
+          opacity: cl.severe ? 0.96 : 0.8,
+          dashSize: 0.22,
+          gapSize: 0.14,
+          depthTest: false,
+        })
+        const line = new THREE.Line(geo, mat)
+        line.computeLineDistances()
+        line.renderOrder = 9
+        this.mutantGroup.add(line)
+      }
+    }
+  }
+
+  /**
+   * 渲染全模型空间碰撞 3D 标示（MolProbity 风格：虚线连接碰撞原子对 + 中点垂直于连线的红/橙重叠环）。
+   * 传入 null 或空数组即清除；上限取前 150 对最严重碰撞确保交互流畅。
+   */
+  setClashOverlay(clashes: Array<{ a: [number, number, number]; b: [number, number, number]; severe: boolean; overlap?: number }> | null): void {
+    this.clearGroupChildren(this.clashGroup)
+    if (!clashes || clashes.length === 0) {
+      this.renderOnce()
+      return
+    }
+    const cap = Math.min(clashes.length, 150)
+    const zAxis = new THREE.Vector3(0, 0, 1)
+    for (let i = 0; i < cap; i++) {
+      const cl = clashes[i]
+      const va = new THREE.Vector3(cl.a[0], cl.a[1], cl.a[2])
+      const vb = new THREE.Vector3(cl.b[0], cl.b[1], cl.b[2])
+      const color = cl.severe ? 0xef4444 : 0xf97316
+
+      // 1. 碰撞虚线
+      const lineGeo = new THREE.BufferGeometry().setFromPoints([va, vb])
+      const lineMat = new THREE.LineDashedMaterial({
+        color,
         transparent: true,
-        opacity: cl.severe ? 0.96 : 0.8,
-        dashSize: 0.22,
-        gapSize: 0.14,
+        opacity: cl.severe ? 0.95 : 0.78,
+        dashSize: 0.2,
+        gapSize: 0.12,
         depthTest: false,
       })
-      const line = new THREE.Line(geo, mat)
+      const line = new THREE.Line(lineGeo, lineMat)
       line.computeLineDistances()
       line.renderOrder = 9
-      this.mutantGroup.add(line)
+      this.clashGroup.add(line)
+
+      // 2. 重叠中点 MolProbity 风格碰撞环（垂直于 a→b 向量，半径随 overlap 缩放）
+      const dir = new THREE.Vector3().subVectors(vb, va)
+      const len = dir.length()
+      if (len > 1e-4) {
+        const ov = cl.overlap ?? (cl.severe ? 0.65 : 0.45)
+        const ringR = Math.max(0.28, Math.min(0.75, 0.25 + ov * 0.55))
+        const torusGeo = new THREE.TorusGeometry(ringR, cl.severe ? 0.065 : 0.048, 8, 18)
+        const torusMat = new THREE.MeshStandardMaterial({
+          color,
+          emissive: color,
+          emissiveIntensity: cl.severe ? 0.45 : 0.25,
+          roughness: 0.35,
+          metalness: 0.05,
+          transparent: true,
+          opacity: cl.severe ? 0.88 : 0.72,
+        })
+        const ring = new THREE.Mesh(torusGeo, torusMat)
+        ring.position.addVectors(va, vb).multiplyScalar(0.5)
+        ring.quaternion.setFromUnitVectors(zAxis, dir.normalize())
+        ring.renderOrder = 9
+        this.clashGroup.add(ring)
+      }
     }
+    this.renderOnce()
   }
 
   /**
@@ -3593,9 +3867,14 @@ export class MolEngine {
     negColor?: string
     opacity?: number
     visible?: boolean
+    dualContour?: boolean
+    outerIso?: number
+    outerColor?: string
+    outerOpacity?: number
   }) {
     this.disposeMapGeometry()
     const iso = def.iso ?? (def.difference ? 3 : 2)
+    const defaultOuterIso = Math.max(0.4, Math.round(Math.min(iso * 0.5, Math.max(0.4, iso - 0.8)) * 20) / 20)
     this.mapLayer = {
       name: def.name, grid: def.grid, dims: def.dims,
       fracOrigin: def.fracOrigin, fracStep: def.fracStep, cell: def.cell,
@@ -3607,38 +3886,139 @@ export class MolEngine {
       color: def.color ?? (def.difference ? '#2e9e44' : '#3d7ab8'),
       negColor: def.negColor ?? '#d64545',
       opacity: def.opacity ?? 0.38, visible: def.visible ?? true,
+      dualContour: def.dualContour ?? false,
+      outerIso: def.outerIso ?? defaultOuterIso,
+      outerColor: def.outerColor ?? '#7dd3fc',
+      outerOpacity: def.outerOpacity ?? 0.18,
       meshes: [], wires: [], triangles: 0, truncated: false,
+      zone: null,
+      colorZone: null,
     }
     this.rebuildMapMesh()
   }
 
-  /** 调整密度图外观（σ 级别 / 模式 / 颜色 / 不透明度 / 可见性；差图正负峰 σ 可独立设置） */
-  setMapAppearance(patch: { iso?: number; isoNeg?: number; mode?: 'surface' | 'mesh' | 'both'; color?: string; negColor?: string; opacity?: number; visible?: boolean }) {
+  /** 设置或清除密度图选区局部裁剪（Zone Carve：仅显示目标原子周围 radius Å 的密度网格与透明表面） */
+  setMapZone(zone: { centers: Float32Array; radius: number; label: string } | null) {
+    const l = this.mapLayer
+    if (!l) return
+    if (!zone || zone.centers.length < 3) {
+      if (!l.zone) return
+      l.zone = null
+    } else {
+      l.zone = {
+        centers: zone.centers,
+        radius: Math.max(1.0, Math.min(25.0, zone.radius)),
+        label: zone.label,
+        atomCount: Math.floor(zone.centers.length / 3),
+      }
+    }
+    this.rebuildMapMesh()
+  }
+
+  /** 设置或清除 ChimeraX 风格按模型/链逐顶点着色（Color Zone）——直接刷新顶点色，无需重建等值面 */
+  setMapColorZone(cz: {
+    centers: Float32Array
+    colors: Float32Array
+    radius: number
+    baseColor: string
+    label: string
+    mode: 'chain' | 'model' | 'custom'
+  } | null) {
+    const l = this.mapLayer
+    if (!l || l.difference) return
+    if (!cz || cz.centers.length < 3) {
+      if (!l.colorZone) return
+      l.colorZone = null
+    } else {
+      l.colorZone = {
+        centers: cz.centers,
+        colors: cz.colors,
+        radius: Math.max(1.5, Math.min(15.0, cz.radius)),
+        baseColor: cz.baseColor,
+        label: cz.label,
+        atomCount: Math.floor(cz.centers.length / 3),
+        mode: cz.mode,
+      }
+    }
+    this.applyMapColorZoneToAll()
+  }
+
+  /** 调整密度图外观（σ 级别 / 模式 / 颜色 / 不透明度 / 可见性 / 局部裁剪半径 / 双层嵌套包络 / Color Zone） */
+  setMapAppearance(patch: {
+    iso?: number; isoNeg?: number; mode?: 'surface' | 'mesh' | 'both'
+    color?: string; negColor?: string; opacity?: number; visible?: boolean; zoneRadius?: number
+    dualContour?: boolean; outerIso?: number; outerColor?: string; outerOpacity?: number
+    colorZoneRadius?: number; colorZoneBaseColor?: string
+  }) {
     const l = this.mapLayer
     if (!l) return
     let needRebuild = false
+    let needRepaintCz = false
     if (patch.iso !== undefined && patch.iso !== l.iso) { l.iso = patch.iso; needRebuild = true }
     if (patch.isoNeg !== undefined && patch.isoNeg !== l.isoNeg) { l.isoNeg = patch.isoNeg; needRebuild = true }
     if (patch.mode !== undefined && patch.mode !== l.mode) { l.mode = patch.mode; needRebuild = true }
+    if (patch.dualContour !== undefined && patch.dualContour !== l.dualContour && !l.difference) {
+      l.dualContour = patch.dualContour
+      needRebuild = true
+    }
+    if (patch.outerIso !== undefined && Math.abs(patch.outerIso - l.outerIso) > 1e-4) {
+      l.outerIso = patch.outerIso
+      if (l.dualContour && !l.difference) needRebuild = true
+    }
+    if (patch.zoneRadius !== undefined && l.zone) {
+      const nr = Math.max(1.0, Math.min(25.0, patch.zoneRadius))
+      if (Math.abs(nr - l.zone.radius) > 1e-4) { l.zone.radius = nr; needRebuild = true }
+    }
+    if (patch.colorZoneRadius !== undefined && l.colorZone) {
+      const nr = Math.max(1.5, Math.min(15.0, patch.colorZoneRadius))
+      if (Math.abs(nr - l.colorZone.radius) > 1e-4) { l.colorZone.radius = nr; needRepaintCz = true }
+    }
+    if (patch.colorZoneBaseColor !== undefined && l.colorZone && patch.colorZoneBaseColor !== l.colorZone.baseColor) {
+      l.colorZone.baseColor = patch.colorZoneBaseColor
+      needRepaintCz = true
+    }
     if (patch.color !== undefined) l.color = patch.color
     if (patch.negColor !== undefined) l.negColor = patch.negColor
     if (patch.opacity !== undefined) l.opacity = patch.opacity
+    if (patch.outerColor !== undefined) {
+      l.outerColor = patch.outerColor
+      if (l.colorZone && l.dualContour) needRepaintCz = true
+    }
+    if (patch.outerOpacity !== undefined) l.outerOpacity = patch.outerOpacity
     if (patch.visible !== undefined) l.visible = patch.visible
     if (needRebuild) {
       this.rebuildMapMesh()
     } else {
+      const hasCz = Boolean(l.colorZone && !l.difference)
       for (let i = 0; i < l.meshes.length; i++) {
         const mesh = l.meshes[i]
+        const role = (mesh.userData.mapRole as string | undefined) ?? (i === 0 ? 'pos' : 'neg')
         mesh.visible = l.visible && l.mode !== 'mesh'
         const m = mesh.material as THREE.MeshStandardMaterial
-        m.color.set(i === 0 ? l.color : l.negColor)
-        m.opacity = l.opacity
+        if (role === 'outer') {
+          if (!hasCz) m.color.set(l.outerColor)
+          m.opacity = l.outerOpacity
+          m.transparent = true
+          m.depthWrite = false
+        } else if (role === 'core') {
+          if (!hasCz) m.color.set(l.color)
+          m.opacity = l.opacity
+          const solid = l.opacity >= 0.92
+          m.transparent = l.opacity < 0.99
+          m.depthWrite = solid
+          m.needsUpdate = true
+        } else {
+          if (!hasCz) m.color.set(role === 'neg' ? l.negColor : l.color)
+          m.opacity = l.opacity
+        }
       }
       for (let i = 0; i < l.wires.length; i++) {
         const wire = l.wires[i]
+        const role = (wire.userData.mapRole as string | undefined) ?? (i === 0 ? 'pos' : 'neg')
         wire.visible = l.visible && l.mode !== 'surface'
-        ;(wire.material as THREE.LineBasicMaterial).color.set(i === 0 ? l.color : l.negColor)
+        if (!hasCz) ;(wire.material as THREE.LineBasicMaterial).color.set(role === 'neg' ? l.negColor : l.color)
       }
+      if (needRepaintCz) this.applyMapColorZoneToAll()
     }
   }
 
@@ -3658,10 +4038,212 @@ export class MolEngine {
       name: l.name, dims: l.dims, iso: l.iso, isoNeg: l.isoNeg, mode: l.mode, difference: l.difference,
       color: l.color, negColor: l.negColor,
       opacity: l.opacity, visible: l.visible, triangles: l.triangles, truncated: l.truncated,
+      dualContour: l.dualContour, outerIso: l.outerIso, outerColor: l.outerColor, outerOpacity: l.outerOpacity,
       mean: l.mean, rms: l.rms, min: l.min, max: l.max, cell: l.cell,
+      zone: l.zone ? { radius: l.zone.radius, label: l.zone.label, atomCount: l.zone.atomCount } : null,
+      colorZone: l.colorZone
+        ? { radius: l.colorZone.radius, label: l.colorZone.label, atomCount: l.colorZone.atomCount, mode: l.colorZone.mode, baseColor: l.colorZone.baseColor }
+        : null,
       // 体素尺寸 = 晶轴长 × 分数步长（裁剪后步长不变，不能用 cell/dims）
       voxel: [l.cell.a * l.fracStep[0], l.cell.b * l.fracStep[1], l.cell.c * l.fracStep[2]] as [number, number, number],
     }
+  }
+
+  /**
+   * 在当前电子密度图上对一组世界坐标点（Å，交错 [x0,y0,z0, ...]）做三线性插值，
+   * 返回每个点对应的归一化 σ 值（(val - mean) / rms）；落在网格包围盒外返回 NaN。
+   */
+  sampleMapSigmaAtPoints(coords: Float32Array): Float32Array | null {
+    const l = this.mapLayer
+    if (!l || l.grid.length === 0) return null
+    const nPts = Math.floor(coords.length / 3)
+    const out = new Float32Array(nPts)
+    const [nx, ny, nz] = l.dims
+    const [fx0, fy0, fz0] = l.fracOrigin
+    const [sx, sy, sz] = l.fracStep
+    const { oi } = orthoMatrix(l.cell)
+    const grid = l.grid
+    const mean = l.mean
+    const invRms = l.rms > 1e-12 ? 1 / l.rms : 1
+    const maxX = nx - 1
+    const maxY = ny - 1
+    const maxZ = nz - 1
+
+    for (let i = 0; i < nPts; i++) {
+      const px = coords[i * 3]
+      const py = coords[i * 3 + 1]
+      const pz = coords[i * 3 + 2]
+      const gx = ((oi[0] * px + oi[1] * py + oi[2] * pz) - fx0) / sx
+      const gy = ((oi[3] * px + oi[4] * py + oi[5] * pz) - fy0) / sy
+      const gz = ((oi[6] * px + oi[7] * py + oi[8] * pz) - fz0) / sz
+      if (gx < 0 || gx > maxX || gy < 0 || gy > maxY || gz < 0 || gz > maxZ || !Number.isFinite(gx) || !Number.isFinite(gy) || !Number.isFinite(gz)) {
+        out[i] = Number.NaN
+        continue
+      }
+      const x0 = Math.min(maxX - 1, Math.floor(gx))
+      const y0 = Math.min(maxY - 1, Math.floor(gy))
+      const z0 = Math.min(maxZ - 1, Math.floor(gz))
+      const x1 = Math.min(maxX, x0 + 1)
+      const y1 = Math.min(maxY, y0 + 1)
+      const z1 = Math.min(maxZ, z0 + 1)
+      const tx = gx - x0
+      const ty = gy - y0
+      const tz = gz - z0
+      const row00 = (z0 * ny + y0) * nx
+      const row10 = (z0 * ny + y1) * nx
+      const row01 = (z1 * ny + y0) * nx
+      const row11 = (z1 * ny + y1) * nx
+      const c000 = grid[row00 + x0], c100 = grid[row00 + x1]
+      const c010 = grid[row10 + x0], c110 = grid[row10 + x1]
+      const c001 = grid[row01 + x0], c101 = grid[row01 + x1]
+      const c011 = grid[row11 + x0], c111 = grid[row11 + x1]
+      const c00 = c000 + (c100 - c000) * tx
+      const c10 = c010 + (c110 - c010) * tx
+      const c01 = c001 + (c101 - c001) * tx
+      const c11 = c011 + (c111 - c011) * tx
+      const c0 = c00 + (c10 - c00) * ty
+      const c1 = c01 + (c11 - c01) * ty
+      const val = c0 + (c1 - c0) * tz
+      out[i] = (val - mean) * invRms
+    }
+    return out
+  }
+
+  /**
+   * 计算每个残基的局部实空间相关系数（RSCC, Real-Space Correlation Coefficient）：
+   * 对每个非水残基的重原子在当前密度图网格中构建局部掩码（距任一重原子 ≤ maskR Å），
+   * 用高斯散射模型 ρ_calc(r) = Σ Z_a·exp(-d²/(2σ_g²)) 与实验密度 ρ_obs(r) 计算 Pearson 相关系数。
+   */
+  computeResidueRscc(
+    residues: { start: number; end: number; water: boolean }[],
+    positions: Float32Array,
+    elements: string[],
+    resolution?: number,
+  ): Float32Array | null {
+    const l = this.mapLayer
+    if (!l || l.grid.length === 0) return null
+    const [nx, ny, nz] = l.dims
+    const [fx0, fy0, fz0] = l.fracOrigin
+    const [sx, sy, sz] = l.fracStep
+    const { o, oi } = orthoMatrix(l.cell)
+    const grid = l.grid
+    const mean = l.mean
+
+    const maxVox = Math.max(l.cell.a * sx, l.cell.b * sy, l.cell.c * sz)
+    const sigmaG = resolution && resolution > 0
+      ? Math.max(0.65, Math.min(1.8, Math.max(resolution * 0.28, maxVox * 0.7)))
+      : Math.max(0.75, Math.min(1.8, maxVox * 0.85))
+    const inv2s2 = 1 / (2 * sigmaG * sigmaG)
+    const maskR = Math.max(2.2, Math.min(3.4, sigmaG * 2.5))
+    const maskR2 = maskR * maskR
+
+    const m00 = o[0] * sx, m01 = o[1] * sy, m02 = o[2] * sz, t0 = o[0] * fx0 + o[1] * fy0 + o[2] * fz0
+    const m10 = o[3] * sx, m11 = o[4] * sy, m12 = o[5] * sz, t1 = o[3] * fx0 + o[4] * fy0 + o[5] * fz0
+    const m20 = o[6] * sx, m21 = o[7] * sy, m22 = o[8] * sz, t2 = o[6] * fx0 + o[7] * fy0 + o[8] * fz0
+
+    const ATOM_Z: Record<string, number> = {
+      C: 6, N: 7, O: 8, F: 9, NA: 11, MG: 12, P: 15, S: 16, CL: 17,
+      K: 19, CA: 20, MN: 25, FE: 26, CO: 27, NI: 28, CU: 29, ZN: 30, SE: 34, BR: 35, I: 53,
+    }
+
+    const out = new Float32Array(residues.length)
+    out.fill(Number.NaN)
+
+    const ax: number[] = []
+    const ay: number[] = []
+    const az: number[] = []
+    const aw: number[] = []
+
+    for (let ri = 0; ri < residues.length; ri++) {
+      const r = residues[ri]
+      if (r.water) continue
+      ax.length = 0; ay.length = 0; az.length = 0; aw.length = 0
+      let minX = Infinity, minY = Infinity, minZ = Infinity
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity
+
+      for (let ai = r.start; ai < r.end; ai++) {
+        const el = elements[ai]
+        if (el === 'H') continue
+        const x = positions[ai * 3]
+        const y = positions[ai * 3 + 1]
+        const z = positions[ai * 3 + 2]
+        ax.push(x); ay.push(y); az.push(z)
+        aw.push(ATOM_Z[el.toUpperCase()] ?? 7)
+        if (x < minX) minX = x; if (x > maxX) maxX = x
+        if (y < minY) minY = y; if (y > maxY) maxY = y
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+      }
+      const nA = ax.length
+      if (nA === 0) continue
+
+      const pad = maskR + maxVox * 0.5
+      let ix0 = nx - 1, iy0 = ny - 1, iz0 = nz - 1
+      let ix1 = 0, iy1 = 0, iz1 = 0
+      for (let c = 0; c < 8; c++) {
+        const px = c & 1 ? maxX + pad : minX - pad
+        const py = c & 2 ? maxY + pad : minY - pad
+        const pz = c & 4 ? maxZ + pad : minZ - pad
+        const gx = ((oi[0] * px + oi[1] * py + oi[2] * pz) - fx0) / sx
+        const gy = ((oi[3] * px + oi[4] * py + oi[5] * pz) - fy0) / sy
+        const gz = ((oi[6] * px + oi[7] * py + oi[8] * pz) - fz0) / sz
+        if (gx < ix0) ix0 = gx; if (gx > ix1) ix1 = gx
+        if (gy < iy0) iy0 = gy; if (gy > iy1) iy1 = gy
+        if (gz < iz0) iz0 = gz; if (gz > iz1) iz1 = gz
+      }
+      const loX = Math.max(0, Math.floor(ix0))
+      const loY = Math.max(0, Math.floor(iy0))
+      const loZ = Math.max(0, Math.floor(iz0))
+      const hiX = Math.min(nx - 1, Math.ceil(ix1))
+      const hiY = Math.min(ny - 1, Math.ceil(iy1))
+      const hiZ = Math.min(nz - 1, Math.ceil(iz1))
+      if (loX > hiX || loY > hiY || loZ > hiZ) continue
+
+      let cnt = 0
+      let sumX = 0, sumY = 0, sumXX = 0, sumYY = 0, sumXY = 0
+
+      for (let k = loZ; k <= hiZ; k++) {
+        const zOffX = m02 * k + t0, zOffY = m12 * k + t1, zOffZ = m22 * k + t2
+        const kOff = k * ny
+        for (let j = loY; j <= hiY; j++) {
+          const yzX = zOffX + m01 * j, yzY = zOffY + m11 * j, yzZ = zOffZ + m21 * j
+          const rowBase = (kOff + j) * nx
+          for (let i = loX; i <= hiX; i++) {
+            const wx = yzX + m00 * i
+            const wy = yzY + m10 * i
+            const wz = yzZ + m20 * i
+            let calc = 0
+            let inside = false
+            for (let a = 0; a < nA; a++) {
+              const dx = wx - ax[a]
+              const dy = wy - ay[a]
+              const dz = wz - az[a]
+              const d2 = dx * dx + dy * dy + dz * dz
+              if (d2 <= maskR2) {
+                inside = true
+                calc += aw[a] * Math.exp(-d2 * inv2s2)
+              }
+            }
+            if (!inside) continue
+            const obs = grid[rowBase + i] - mean
+            cnt++
+            sumX += obs
+            sumY += calc
+            sumXX += obs * obs
+            sumYY += calc * calc
+            sumXY += obs * calc
+          }
+        }
+      }
+
+      if (cnt < 4) continue
+      const cov = cnt * sumXY - sumX * sumY
+      const varX = cnt * sumXX - sumX * sumX
+      const varY = cnt * sumYY - sumY * sumY
+      if (varX > 1e-12 && varY > 1e-12) {
+        out[ri] = Math.max(-1, Math.min(1, cov / Math.sqrt(varX * varY)))
+      }
+    }
+    return out
   }
 
   private disposeMapGeometry() {
@@ -3681,20 +4263,162 @@ export class MolEngine {
     l.wires = []
   }
 
-  /** marching cubes 等值面/网格重建：常规 mean+iso·rms；差图 ±iso·rms 正负双面；网格模式三角上限调低控内存 */
+  /**
+   * 选区局部裁剪（Zone Carve）：从全密度网格裁出目标原子周围 radius Å 的球面掩码子网格。
+   * 使用空间哈希（桶边长 = radius）加速，O(1) 判断体素是否在任意原子 radius Å 内；
+   * 掩码外体素置为 l.mean（同时低于正峰且高于负峰），天然兼容常规 Cryo-EM/2Fo−Fc 与 ±σ Fo−Fc 差图。
+   */
+  private buildCarvedSubgrid(l: MapLayerState): {
+    grid: Float32Array
+    dims: [number, number, number]
+    fracOrigin: [number, number, number]
+  } | null {
+    const zone = l.zone
+    if (!zone || zone.centers.length < 3) return null
+    const centers = zone.centers
+    const nAtoms = Math.floor(centers.length / 3)
+    const radius = zone.radius
+    const r2 = radius * radius
+    const [nx, ny, nz] = l.dims
+    const [fx0, fy0, fz0] = l.fracOrigin
+    const [sx, sy, sz] = l.fracStep
+    const { o, oi } = orthoMatrix(l.cell)
+
+    // 1. 计算目标原子世界包围盒（Å），外扩 radius + 最大体素尺寸
+    let minX = Infinity, minY = Infinity, minZ = Infinity
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity
+    for (let a = 0; a < nAtoms; a++) {
+      const x = centers[a * 3], y = centers[a * 3 + 1], z = centers[a * 3 + 2]
+      if (x < minX) minX = x; if (x > maxX) maxX = x
+      if (y < minY) minY = y; if (y > maxY) maxY = y
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+    }
+    const maxVox = Math.max(l.cell.a * sx, l.cell.b * sy, l.cell.c * sz)
+    const pad = radius + maxVox * 1.5
+
+    // 2. 将扩展包围盒 8 角点投影到体素索引空间
+    let ix0 = nx - 1, iy0 = ny - 1, iz0 = nz - 1
+    let ix1 = 0, iy1 = 0, iz1 = 0
+    for (let c = 0; c < 8; c++) {
+      const px = c & 1 ? maxX + pad : minX - pad
+      const py = c & 2 ? maxY + pad : minY - pad
+      const pz = c & 4 ? maxZ + pad : minZ - pad
+      const gx = ((oi[0] * px + oi[1] * py + oi[2] * pz) - fx0) / sx
+      const gy = ((oi[3] * px + oi[4] * py + oi[5] * pz) - fy0) / sy
+      const gz = ((oi[6] * px + oi[7] * py + oi[8] * pz) - fz0) / sz
+      if (gx < ix0) ix0 = gx; if (gx > ix1) ix1 = gx
+      if (gy < iy0) iy0 = gy; if (gy > iy1) iy1 = gy
+      if (gz < iz0) iz0 = gz; if (gz > iz1) iz1 = gz
+    }
+    const loX = Math.max(0, Math.floor(ix0) - 1)
+    const loY = Math.max(0, Math.floor(iy0) - 1)
+    const loZ = Math.max(0, Math.floor(iz0) - 1)
+    const hiX = Math.min(nx - 1, Math.ceil(ix1) + 1)
+    const hiY = Math.min(ny - 1, Math.ceil(iy1) + 1)
+    const hiZ = Math.min(nz - 1, Math.ceil(iz1) + 1)
+    const snx = hiX - loX + 1
+    const sny = hiY - loY + 1
+    const snz = hiZ - loZ + 1
+    if (snx < 2 || sny < 2 || snz < 2) {
+      return { grid: new Float32Array(8).fill(l.mean), dims: [2, 2, 2], fracOrigin: l.fracOrigin }
+    }
+
+    // 3. 构建目标原子空间哈希桶（桶大小 = max(1.5, radius) Å）
+    const cellSz = Math.max(1.5, radius)
+    const invCell = 1 / cellSz
+    const buckets = new Map<string, number[]>()
+    for (let a = 0; a < nAtoms; a++) {
+      const bx = Math.floor(centers[a * 3] * invCell)
+      const by = Math.floor(centers[a * 3 + 1] * invCell)
+      const bz = Math.floor(centers[a * 3 + 2] * invCell)
+      const key = `${bx},${by},${bz}`
+      let list = buckets.get(key)
+      if (!list) { list = []; buckets.set(key, list) }
+      list.push(a)
+    }
+
+    // 4. 逐体素球面裁剪：外层 1 体素保持 l.mean 使裁剪边缘干净闭合
+    const subGrid = new Float32Array(snx * sny * snz)
+    subGrid.fill(l.mean)
+    const m00 = o[0] * sx, m01 = o[1] * sy, m02 = o[2] * sz, t0 = o[0] * fx0 + o[1] * fy0 + o[2] * fz0
+    const m10 = o[3] * sx, m11 = o[4] * sy, m12 = o[5] * sz, t1 = o[3] * fx0 + o[4] * fy0 + o[5] * fz0
+    const m20 = o[6] * sx, m21 = o[7] * sy, m22 = o[8] * sz, t2 = o[6] * fx0 + o[7] * fy0 + o[8] * fz0
+
+    for (let k = 1; k < snz - 1; k++) {
+      const gk = loZ + k
+      const zOffX = m02 * gk + t0, zOffY = m12 * gk + t1, zOffZ = m22 * gk + t2
+      const srcK = gk * ny
+      const dstK = k * sny
+      for (let j = 1; j < sny - 1; j++) {
+        const gj = loY + j
+        const yzX = zOffX + m01 * gj, yzY = zOffY + m11 * gj, yzZ = zOffZ + m21 * gj
+        const srcBase = (srcK + gj) * nx
+        const dstBase = (dstK + j) * snx
+        for (let i = 1; i < snx - 1; i++) {
+          const gi = loX + i
+          const wx = yzX + m00 * gi
+          const wy = yzY + m10 * gi
+          const wz = yzZ + m20 * gi
+          const bx = Math.floor(wx * invCell)
+          const by = Math.floor(wy * invCell)
+          const bz = Math.floor(wz * invCell)
+          let inside = false
+          outer: for (let dz = -1; dz <= 1; dz++) {
+            for (let dy = -1; dy <= 1; dy++) {
+              for (let dx = -1; dx <= 1; dx++) {
+                const list = buckets.get(`${bx + dx},${by + dy},${bz + dz}`)
+                if (!list) continue
+                for (let p = 0; p < list.length; p++) {
+                  const a3 = list[p] * 3
+                  const ex = wx - centers[a3]
+                  const ey = wy - centers[a3 + 1]
+                  const ez = wz - centers[a3 + 2]
+                  if (ex * ex + ey * ey + ez * ez <= r2) {
+                    inside = true
+                    break outer
+                  }
+                }
+              }
+            }
+          }
+          if (inside) subGrid[dstBase + i] = l.grid[srcBase + gi]
+        }
+      }
+    }
+
+    return {
+      grid: subGrid,
+      dims: [snx, sny, snz],
+      fracOrigin: [fx0 + loX * sx, fy0 + loY * sy, fz0 + loZ * sz],
+    }
+  }
+
+  /** marching cubes 等值面/网格重建：常规 mean+iso·rms；双层嵌套核心+外包络；差图 ±iso·rms 正负双面；支持选区局部裁剪 */
   private rebuildMapMesh() {
     const l = this.mapLayer
     if (!l) return
     this.disposeMapGeometry()
-    const isoDefs: { level: number; color: string }[] = l.difference
+    const isoDefs: { level: number; color: string; role: 'pos' | 'neg' | 'core' | 'outer'; opacity: number; solid: boolean; allowWire: boolean; renderOrder: number }[] = l.difference
       ? [
-          { level: l.mean + l.iso * l.rms, color: l.color },     // 正峰（模型缺失处；σ=iso）
-          { level: l.mean - l.isoNeg * l.rms, color: l.negColor }, // 负峰（模型多余/错位处；σ=isoNeg 独立）
+          { level: l.mean + l.iso * l.rms, color: l.color, role: 'pos', opacity: l.opacity, solid: false, allowWire: true, renderOrder: 4 },
+          { level: l.mean - l.isoNeg * l.rms, color: l.negColor, role: 'neg', opacity: l.opacity, solid: false, allowWire: true, renderOrder: 4 },
         ]
-      : [{ level: l.mean + l.iso * l.rms, color: l.color }]
+      : l.dualContour
+        ? [
+            // 高阈值实心核心（先渲染并写入深度，呈现清晰高分辨二级结构/侧链骨架）
+            { level: l.mean + l.iso * l.rms, color: l.color, role: 'core', opacity: l.opacity, solid: l.opacity >= 0.92, allowWire: true, renderOrder: 3 },
+            // 低阈值半透明外包络（后渲染不写深度，展现柔性区域/胶束/整体轮廓）
+            { level: l.mean + l.outerIso * l.rms, color: l.outerColor, role: 'outer', opacity: l.outerOpacity, solid: false, allowWire: false, renderOrder: 5 },
+          ]
+        : [{ level: l.mean + l.iso * l.rms, color: l.color, role: 'pos', opacity: l.opacity, solid: false, allowWire: true, renderOrder: 4 }]
+
+    const carved = this.buildCarvedSubgrid(l)
+    const activeGrid = carved ? carved.grid : l.grid
+    const [nx, ny, nz] = carved ? carved.dims : l.dims
+    const [fx, fy, fz] = carved ? carved.fracOrigin : l.fracOrigin
+
     // grid 索引 → 世界笛卡尔（PDB 正交化）：cart = O·(fracOrigin + step·grid)
     const o = orthoMatrix(l.cell).o
-    const [fx, fy, fz] = l.fracOrigin
     const [sx, sy, sz] = l.fracStep
     const m = new THREE.Matrix4().set(
       o[0] * sx, o[1] * sy, o[2] * sz, o[0] * fx + o[1] * fy + o[2] * fz,
@@ -3702,23 +4426,22 @@ export class MolEngine {
       o[6] * sx, o[7] * sy, o[8] * sz, o[6] * fx + o[7] * fy + o[8] * fz,
       0, 0, 0, 1,
     )
-    const [nx, ny, nz] = l.dims
     let tris = 0
     let truncated = false
     let skipWire = false
-    // 面模式上限 60 万；网格模式上限 15 万（纯线渲染轻）；差图双面上限减半防内存峰值
+    // 面模式上限 60 万；网格模式上限 15 万（纯线渲染轻）；双面上限减半防内存峰值
     const cap = (l.mode === 'mesh' ? 150_000 : 600_000) / isoDefs.length
     for (const def of isoDefs) {
-      let res = marchingCubes(l.grid, nx, ny, nz, def.level, cap)
-      // 自适应上限：差图低 σ（尤其负面）等值面可远超默认上限（如 3EKJ 负面 2σ≈35 万、1.5σ>60 万三角形），
+      let res = marchingCubes(activeGrid, nx, ny, nz, def.level, cap)
+      // 自适应上限：差图低 σ 或双层外包络等值面可远超默认上限，
       // 截断会造成大面积缺角——mesh 模式重试 8×（线缓冲较轻），surface/both 重试 2×（实体面本已高上限）
       if (res.truncated) {
-        res = marchingCubes(l.grid, nx, ny, nz, def.level, cap * (l.mode === 'mesh' ? 8 : 2))
+        res = marchingCubes(activeGrid, nx, ny, nz, def.level, cap * (l.mode === 'mesh' ? 8 : 2))
       }
       tris += Math.floor(res.count / 3)
       truncated = truncated || res.truncated
       if (!res.count) continue
-      // 叠加模式在高三角数时省略网格线（线段过重视觉噪声也大；差图已双面再减半阈值）
+      // 叠加模式在高三角数时省略网格线（线段过重视觉噪声也大；双面再减半阈值）
       if (l.mode === 'both' && res.count / 3 > 250_000 / isoDefs.length) skipWire = true
       if (l.mode !== 'mesh') {
         const geo = new THREE.BufferGeometry()
@@ -3726,17 +4449,23 @@ export class MolEngine {
         geo.setAttribute('normal', new THREE.BufferAttribute(res.normals, 3))
         geo.applyMatrix4(m)
         const mat = new THREE.MeshStandardMaterial({
-          color: def.color, transparent: true, opacity: l.opacity, depthWrite: false,
-          side: THREE.DoubleSide, roughness: 0.85, metalness: 0,
+          color: def.color,
+          transparent: def.opacity < 0.99,
+          opacity: def.opacity,
+          depthWrite: def.solid,
+          side: THREE.DoubleSide,
+          roughness: def.role === 'core' ? 0.55 : 0.85,
+          metalness: 0,
         })
         mat.clippingPlanes = this.clippingPlanes
         const mesh = new THREE.Mesh(geo, mat)
-        mesh.renderOrder = 4
+        mesh.userData.mapRole = def.role
+        mesh.renderOrder = def.renderOrder
         mesh.visible = l.visible
         this.mapGroup.add(mesh)
         l.meshes.push(mesh)
       }
-      if (l.mode !== 'surface' && !skipWire) {
+      if (l.mode !== 'surface' && !skipWire && def.allowWire) {
         // 三角边 → LineSegments（每三角 3 边 6 顶点；与 isomesh 等价）
         const trisN = Math.floor(res.count / 3)
         const linePos = new Float32Array(trisN * 18)
@@ -3762,6 +4491,7 @@ export class MolEngine {
         })
         mat.clippingPlanes = this.clippingPlanes
         const wire = new THREE.LineSegments(geo, mat)
+        wire.userData.mapRole = def.role
         wire.renderOrder = 5
         wire.visible = l.visible
         this.mapGroup.add(wire)
@@ -3770,6 +4500,129 @@ export class MolEngine {
     }
     l.triangles = tris
     l.truncated = truncated
+    if (l.colorZone && !l.difference) {
+      this.applyMapColorZoneToAll()
+    }
+  }
+
+  /**
+   * ChimeraX 风格 Color Zone 逐顶点着色：
+   * 利用空间哈希桶（桶边长 = max(2.0, radius) Å）为每个等值面/线框顶点在 O(1) 内找到半径内最近原子，
+   * 写入其线性 RGB 颜色；超出半径的未建模区域（如胶束/柔性区域）保持 baseColor。
+   * 仅更新几何体 color 属性，无需重跑 Marching Cubes。
+   */
+  private applyMapColorZoneToAll() {
+    const l = this.mapLayer
+    if (!l) return
+    const cz = l.difference ? null : l.colorZone
+
+    if (!cz || cz.centers.length < 3) {
+      for (let i = 0; i < l.meshes.length; i++) {
+        const mesh = l.meshes[i]
+        const role = (mesh.userData.mapRole as string | undefined) ?? (i === 0 ? 'pos' : 'neg')
+        if (mesh.geometry.getAttribute('color')) mesh.geometry.deleteAttribute('color')
+        const m = mesh.material as THREE.MeshStandardMaterial
+        m.vertexColors = false
+        m.color.set(role === 'outer' ? l.outerColor : role === 'neg' ? l.negColor : l.color)
+        m.needsUpdate = true
+      }
+      for (let i = 0; i < l.wires.length; i++) {
+        const wire = l.wires[i]
+        const role = (wire.userData.mapRole as string | undefined) ?? (i === 0 ? 'pos' : 'neg')
+        if (wire.geometry.getAttribute('color')) wire.geometry.deleteAttribute('color')
+        const m = wire.material as THREE.LineBasicMaterial
+        m.vertexColors = false
+        m.color.set(role === 'neg' ? l.negColor : l.color)
+        m.needsUpdate = true
+      }
+      return
+    }
+
+    const centers = cz.centers
+    const colors = cz.colors
+    const nAtoms = Math.floor(centers.length / 3)
+    const radius = cz.radius
+    const r2 = radius * radius
+    const cellSz = Math.max(2.0, radius)
+    const invCell = 1 / cellSz
+
+    const buckets = new Map<string, number[]>()
+    for (let a = 0; a < nAtoms; a++) {
+      const bx = Math.floor(centers[a * 3] * invCell)
+      const by = Math.floor(centers[a * 3 + 1] * invCell)
+      const bz = Math.floor(centers[a * 3 + 2] * invCell)
+      const key = `${bx},${by},${bz}`
+      let list = buckets.get(key)
+      if (!list) { list = []; buckets.set(key, list) }
+      list.push(a)
+    }
+
+    const paintGeometry = (geo: THREE.BufferGeometry, fallbackHex: string) => {
+      const posAttr = geo.getAttribute('position') as THREE.BufferAttribute | undefined
+      if (!posAttr) return
+      const vCount = posAttr.count
+      const outColors = new Float32Array(vCount * 3)
+      const fb = new THREE.Color(fallbackHex)
+      const fbR = fb.r, fbG = fb.g, fbB = fb.b
+
+      for (let v = 0; v < vCount; v++) {
+        const vx = posAttr.getX(v)
+        const vy = posAttr.getY(v)
+        const vz = posAttr.getZ(v)
+        const bx = Math.floor(vx * invCell)
+        const by = Math.floor(vy * invCell)
+        const bz = Math.floor(vz * invCell)
+        let bestAtom = -1
+        let bestD2 = r2
+        for (let dx = -1; dx <= 1; dx++) {
+          for (let dy = -1; dy <= 1; dy++) {
+            for (let dz = -1; dz <= 1; dz++) {
+              const list = buckets.get(`${bx + dx},${by + dy},${bz + dz}`)
+              if (!list) continue
+              for (let idx = 0; idx < list.length; idx++) {
+                const a = list[idx]
+                const ddx = vx - centers[a * 3]
+                const ddy = vy - centers[a * 3 + 1]
+                const ddz = vz - centers[a * 3 + 2]
+                const d2 = ddx * ddx + ddy * ddy + ddz * ddz
+                if (d2 <= bestD2) {
+                  bestD2 = d2
+                  bestAtom = a
+                }
+              }
+            }
+          }
+        }
+        if (bestAtom >= 0) {
+          outColors[v * 3] = colors[bestAtom * 3]
+          outColors[v * 3 + 1] = colors[bestAtom * 3 + 1]
+          outColors[v * 3 + 2] = colors[bestAtom * 3 + 2]
+        } else {
+          outColors[v * 3] = fbR
+          outColors[v * 3 + 1] = fbG
+          outColors[v * 3 + 2] = fbB
+        }
+      }
+      geo.setAttribute('color', new THREE.BufferAttribute(outColors, 3))
+    }
+
+    for (let i = 0; i < l.meshes.length; i++) {
+      const mesh = l.meshes[i]
+      const role = (mesh.userData.mapRole as string | undefined) ?? 'pos'
+      paintGeometry(mesh.geometry, role === 'outer' ? l.outerColor : cz.baseColor)
+      const m = mesh.material as THREE.MeshStandardMaterial
+      m.vertexColors = true
+      m.color.set('#ffffff')
+      m.needsUpdate = true
+    }
+    for (let i = 0; i < l.wires.length; i++) {
+      const wire = l.wires[i]
+      paintGeometry(wire.geometry, cz.baseColor)
+      const m = wire.material as THREE.LineBasicMaterial
+      m.vertexColors = true
+      m.color.set('#ffffff')
+      m.needsUpdate = true
+    }
   }
 
   // ---------- 动画录制（WebM） ----------
@@ -3782,14 +4635,14 @@ export class MolEngine {
     return this.isRecording ? (performance.now() - this.recordStartT) / 1000 : 0
   }
 
-  /** 开始录制画布（30fps WebM）；返回是否成功 */
-  startRecording(): boolean {
+  /** 开始录制画布（默认 30fps / 16Mbps 高清 WebM）；返回是否成功 */
+  startRecording(fps = 30, bitrate = 16_000_000): boolean {
     if (this.isRecording) return true
     try {
-      const stream = this.canvas.captureStream(30)
-      const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(m => MediaRecorder.isTypeSupported(m))
+      const stream = this.canvas.captureStream(fps)
+      const mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'].find(m => MediaRecorder.isTypeSupported(m))
       if (!mime) { stream.getTracks().forEach(t => t.stop()); return false } // r98-f1：不录制也要停轨道（captureStream 即占用）
-      const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 12_000_000 })
+      const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: bitrate })
       this.recordChunks = []
       rec.ondataavailable = e => {
         if (e.data.size > 0) this.recordChunks.push(e.data)
@@ -4136,33 +4989,91 @@ export class MolEngine {
   }
 
   private updateLabels(labels: AtomLabel[]) {
-    // 清空各结构 labelGroup
+    // 清空各结构 labelGroup（同时释放 Sprite 与引导线 Line）
     for (const view of this.views.values()) {
       for (const child of [...view.labelGroup.children]) {
         view.labelGroup.remove(child)
-        disposeSprite(child as THREE.Sprite)
+        if ((child as THREE.Sprite).isSprite) {
+          disposeSprite(child as THREE.Sprite)
+        } else {
+          const l = child as THREE.Line
+          l.geometry?.dispose()
+          ;(l.material as THREE.Material)?.dispose()
+        }
       }
     }
+    // 收集可见标签并按结构做 3D 力导向防重叠排布 + 细引导线
+    type PlacedLabel = {
+      label: AtomLabel
+      view: StructureView
+      h: number
+      anchor: THREE.Vector3
+      pos: THREE.Vector3
+    }
+    const placed: PlacedLabel[] = []
+    const structures = useMolStore.getState().structures
     for (const label of labels) {
       const data = dataRegistry.get(label.structureId)
       const view = this.views.get(label.structureId)
       if (!data || !view) continue
-      // r98：隐藏结构/隐藏链只跳过「本帧绘制」而非丢弃——旧版 labelsKey 不含可见性，
-      // 隐藏结构 A 期间在结构 B 上增删标签会触发重建（A 的标签被清空且被跳过），
-      // 重新显示 A 时键无变化、标签永久丢失。现 labelsKey 并入可见性+隐藏链签名
-      //（sync 内），恢复显示时本函数重跑重建。
       if (!view.group.visible) continue
-      // 链隔离：隐藏链组上的标签同步隐藏（否则悬浮文字指向空白处）
-      const entry = useMolStore.getState().structures.find(x => x.id === label.structureId)
+      const entry = structures.find(x => x.id === label.structureId)
       if (entry?.hiddenChains?.length && entry.hiddenChains.includes(atomChainGroups(data)[label.atomIdx])) continue
       const h = Math.max(1.4, Math.min(5, data.bbox.radius * 0.055))
-      const sprite = makeTextSprite(label.text, h, { color: '#f5f7fa', outline: 'rgba(10,12,16,0.85)' })
-      sprite.position.set(
-        data.atoms.positions[label.atomIdx * 3],
-        data.atoms.positions[label.atomIdx * 3 + 1] + h * 0.6,
-        data.atoms.positions[label.atomIdx * 3 + 2],
-      )
-      view.labelGroup.add(sprite)
+      const ax = data.atoms.positions[label.atomIdx * 3]
+      const ay = data.atoms.positions[label.atomIdx * 3 + 1]
+      const az = data.atoms.positions[label.atomIdx * 3 + 2]
+      const anchor = new THREE.Vector3(ax, ay, az)
+      // 初始微向外侧+上方偏移，让口袋残基标签自然散开
+      const out = new THREE.Vector3(ax - data.bbox.center[0], ay - data.bbox.center[1], az - data.bbox.center[2])
+      if (out.lengthSq() > 1e-4) out.normalize().multiplyScalar(h * 0.45)
+      else out.set(0, 0, 0)
+      const pos = anchor.clone().add(out)
+      pos.y += h * 0.65
+      placed.push({ label, view, h, anchor, pos })
+    }
+
+    // 迭代 3D 排斥 + 锚点弹性牵引（避免邻近残基标签互相遮挡）
+    const delta = new THREE.Vector3()
+    for (let iter = 0; iter < 14 && placed.length > 1; iter++) {
+      for (let i = 0; i < placed.length; i++) {
+        const a = placed[i]
+        for (let j = i + 1; j < placed.length; j++) {
+          const b = placed[j]
+          delta.subVectors(b.pos, a.pos)
+          const dist = delta.length()
+          const minDist = (a.h + b.h) * 1.05
+          if (dist < minDist) {
+            if (dist < 1e-4) delta.set(1, 0.4, 0.2).normalize()
+            else delta.divideScalar(dist)
+            const push = (minDist - dist) * 0.52
+            a.pos.addScaledVector(delta, -push)
+            b.pos.addScaledVector(delta, push)
+          }
+        }
+        // 温和拉回锚点，限制最大漂移半径
+        delta.subVectors(a.anchor, a.pos)
+        const dAnchor = delta.length()
+        const maxR = a.h * 4.2
+        if (dAnchor > maxR) {
+          a.pos.addScaledVector(delta, (dAnchor - maxR) / dAnchor)
+        } else if (dAnchor > a.h * 0.7) {
+          a.pos.addScaledVector(delta, 0.05)
+        }
+      }
+    }
+
+    for (const item of placed) {
+      const sprite = makeTextSprite(item.label.text, item.h, { color: '#f5f7fa', outline: 'rgba(10,12,16,0.85)' })
+      sprite.position.copy(item.pos)
+      item.view.labelGroup.add(sprite)
+      // 当标签因防重叠明显偏离原子锚点时，绘制一条细腻的 3D 引导线
+      if (item.pos.distanceTo(item.anchor) > item.h * 0.95) {
+        const geo = new THREE.BufferGeometry().setFromPoints([item.anchor, item.pos])
+        const mat = new THREE.LineBasicMaterial({ color: 0xcbd5e1, transparent: true, opacity: 0.72 })
+        const line = new THREE.Line(geo, mat)
+        item.view.labelGroup.add(line)
+      }
     }
   }
 
@@ -5169,7 +6080,8 @@ export class MolEngine {
     this.keyLight.target.position.copy(center)
     this.scene.add(this.keyLight.target)
     this.keyLight.position.copy(center).addScaledVector(keyDir, radius * 3.2)
-    this.keyLight.shadow.mapSize.set(2048, 2048)
+    const shadowRes = targetW >= 2560 && this.renderer.capabilities.maxTextureSize >= 4096 ? 4096 : 2048
+    this.keyLight.shadow.mapSize.set(shadowRes, shadowRes)
     this.keyLight.shadow.bias = -0.0004
     this.keyLight.shadow.normalBias = Math.max(0.03, radius * 0.002)
     const scam = this.keyLight.shadow.camera as THREE.OrthographicCamera
@@ -5294,9 +6206,13 @@ export class MolEngine {
       // 新路径：离屏目标尺寸 2D 画布直接 drawImage WebGL 主画布——浏览器内部对 backbuffer 快照
       // 后缩放，无巨型中间字符串、无解码往返，仅对目标尺寸小画布做一次 PNG 编码；
       // 质量语义不变：imageSmoothingQuality='high' 与旧路径一致，WYSIWYG 不变。
-      if (ss > 1.001) {
-        // drawImage 直降采样必须在 restore() 之前——setSize 恢复视口尺寸会清空主画布
-        //（与 toDataURL 同约束：像素快照完成后离屏画布即与主画布解耦，此后 restore/encode 均安全）
+      // 正交投影下计算与导出分辨率等比对齐的 Å 物理比例尺
+      const orthoBar = computeOrthoScaleBar(this.activeCamera, targetH)
+      const bgCol = new THREE.Color(this.settings?.background || '#ffffff')
+      const darkBg = (0.2126 * bgCol.r + 0.7152 * bgCol.g + 0.0722 * bgCol.b) <= 0.45
+
+      if (ss > 1.001 || orthoBar) {
+        // drawImage 直降采样（或叠加正交比例尺）必须在 restore() 之前——setSize 恢复视口尺寸会清空主画布
         const off = document.createElement('canvas')
         off.width = targetW
         off.height = targetH
@@ -5305,17 +6221,13 @@ export class MolEngine {
           octx.imageSmoothingEnabled = true
           octx.imageSmoothingQuality = 'high'
           octx.drawImage(this.renderer.domElement, 0, 0, targetW, targetH)
-          // 拷贝完成后立即恢复现场，再做重活（小画布 PNG 编码）——沿 r99-f1 B
-          // 「先恢复现场再异步/重处理」语义，live tick 尽早回到视口尺寸常规渲染
+          if (orthoBar) {
+            drawScaleBarOnCanvas(octx, targetW, targetH, orthoBar, { darkBg, transparent: !!opts.transparent })
+          }
           restore()
           url = off.toDataURL('image/png')
         } else {
-          // 兜底（极端环境 getContext('2d') 不可用）：完整旧路径保留不删——
-          // 主画布 toDataURL → Image 解码（'ssaa-decode'）→ drawImage → toDataURL
-          // toDataURL 必须在恢复尺寸前读取（setSize 会清空画布）
           const hiUrl = this.renderer.domElement.toDataURL('image/png')
-          // 先恢复现场再解码：await Image 解码（50-300ms）期间 live tick 已回到
-          // 视口尺寸 + 常规阴影状态渲染（hiUrl 已捕获为 dataURL 字符串，与画布解耦）
           restore()
           const src = new Image()
           await new Promise<void>((res, rej) => {
@@ -5331,14 +6243,15 @@ export class MolEngine {
             octx2.imageSmoothingEnabled = true
             octx2.imageSmoothingQuality = 'high'
             octx2.drawImage(src, 0, 0, targetW, targetH)
+            if (orthoBar) {
+              drawScaleBarOnCanvas(octx2, targetW, targetH, orthoBar, { darkBg, transparent: !!opts.transparent })
+            }
             url = off2.toDataURL('image/png')
           } else {
             url = hiUrl
           }
         }
       } else {
-        // ss ≤ 1.001：主画布本身就是目标尺寸，直接 toDataURL（保持现状）
-        // toDataURL 必须在恢复尺寸前读取（setSize 会清空画布）
         const hiUrl = this.renderer.domElement.toDataURL('image/png')
         restore()
         url = hiUrl
@@ -5358,6 +6271,7 @@ export class MolEngine {
     this.disposed = true
     cancelAnimationFrame(this.raf)
     this.ro.disconnect()
+    this.canvas.removeEventListener('mousedown', this.onMouseDown)
     this.canvas.removeEventListener('pointermove', this.onPointerMove)
     this.canvas.removeEventListener('pointerdown', this.onPointerDown)
     this.canvas.removeEventListener('pointerup', this.onPointerUp)
@@ -5385,6 +6299,7 @@ export class MolEngine {
     this.symmetryGroups.clear()
     this.clearGroupChildren(this.poreGroup)
     this.clearGroupChildren(this.mutantGroup)
+    this.clearGroupChildren(this.clashGroup)
     this.clearGroupChildren(this.membraneGroup)
     this.membraneBox = null
     // r98：measureGroup 含 Sprite（值标签）——Sprite 几何是 three 模块级共享资源，

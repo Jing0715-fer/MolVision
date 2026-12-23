@@ -46,11 +46,11 @@ const COMMAND_REF = `## 命令速查（全部小写；[sel] 为可选选择表�
 着色：color <方案|颜色> <sel>（逗号/空格分隔均可；方案: element/pocket/chain/spectrum/residue/ss/bfactor/sasa/uniform，pocket=口袋专业配色：配体碳鲜绿+残基碳按到配体距离紫→粉渐变+杂原子元素色；或 red/#ff8800） · spectrum count|b, rainbow[, sel]（PyMOL 连续渐变：count=链序 / b=B 因子） · util cbc|cnc|ss|cbss|cbao|cbaw（cbss=SS卡通+配体基色 · cbao=元素+AO立体） · reset_colors · bg <颜色>
 选择/统计：select [名=]<表达式> · deselect（清除选中——状态栏/面板/序列条高亮归零，不影响 hbonds in 烘焙范围） · count_atoms [表达式] · iterate (选择), 字段…（打印原子属性：name resn resi chain ss b q elem） · alter (选择), b=表达式 / q=值 / name="…"（修改属性，如 alter (resi 100-110), b=b+10）
 视角：zoom <sel>（聚焦选择；zoom ligand, 5 带缓冲Å；zoom in / zoom out 推拉；无参=全量适配） · orient [sel]（PCA 主轴对齐） · view from <sel>（从选择方向观察——口袋开口正对相机、配体在前景，结合位点标准视角；如 view from ligand / view from (resn HEM and chain A)） · turn <x|y|z> <±角度°>（旋转视角：x=俯仰 y=水平方位 z=滚转） · move <x|y|z> <±Å>（平移：x=右 y=上 z=推拉） · view front|back|top|bottom|left|right|x|y|z（正交视角预设） · view save <名> / view go <名> / view list（视角书签）
-视觉：set <项> <值>（项: ambient direct fill specular fog fog_strength fov spin_speed transition quick|normal|cinematic quality low|medium|high axes fps seq_focus cap_color cap_shading auto_perf outline outline_strength outline_thickness transparency sphere_scale stick_radius cartoon_width） · spin on|off · rock on|off · slab <nÅ>|off|move <±Å>|center|cap on|off · stereo on|off · ssao on|off [半径Å] [强度]（独立命令，非 set 键） · outline on|off [强度 粗细px] · axes on|off · fps on|off · label on|off（标记当前选择） · show cell / hide cell（晶胞盒线框：a红 b绿 c蓝） · cell on|off（同 show cell） · hbonds on [nÅ]（默认仅选择集范围；无选择时不显示） · hbonds on [nÅ] in <表达式>（烘焙独立范围：不随 deselect 清除、不依赖选择——口袋工作流标准写法 hbonds on 3.4 in byres(within 4.5 of (ligand)) and not water，范围必须含配体本身才能画出配体-残基氢键） · hbonds off · symmetry <Å>|off · map fofc <id>（差值电子密度）
-分析：contacts <A> | <B> [nÅ] · interface <链A> <链B> · xcontacts <A>:<expr> | <B>:<expr>（跨结构） · sasa · bsa · xbsa · dssp（重算二级结构） · superpose <名> onto <名> [chain X to Y] · untransform [名] · membrane [厚度Å]|off（脂双层示意板：橙头基双板+灰疏水核心，沿主轴定向贴合蛋白；膜蛋白作图语境标配，膜心自动对准跨膜腰窗） · pore [封顶Å] [采样数]|off（离子通道孔道剖面：HOLE 式球拟合红/绿/蓝环带 + 收缩点半径；通道结构配 membrane 出图）
+视觉：set <项> <值>（项: ambient direct fill specular fog fog_strength fov spin_speed transition quick|normal|cinematic quality low|medium|high axes fps seq_focus cap_color cap_shading auto_perf outline outline_strength outline_thickness transparency sphere_scale stick_radius cartoon_width） · spin on|off · rock on|off · slab <nÅ>|off|move <±Å>|center|cap on|off · stereo on|off · ssao on|off [半径Å] [强度]（独立命令，非 set 键） · outline on|off [强度 粗细px] · axes on|off · fps on|off · label on|off（标记当前选择） · show cell / hide cell（晶胞盒线框：a红 b绿 c蓝） · cell on|off（同 show cell） · hbonds on [nÅ]（默认仅选择集范围；无选择时不显示） · hbonds on [nÅ] in <表达式>（烘焙独立范围：不随 deselect 清除、不依赖选择——口袋工作流标准写法 hbonds on 3.4 in byres(within 4.5 of (ligand)) and not water，范围必须含配体本身才能画出配体-残基氢键） · hbonds off · symmetry <Å>|off · load EMD-xxxxx [步长|full] [withmodel] / map emdb <EMD-xxxxx> [步长|full] [withmodel]（在线拉取 EMDB Cryo-EM 密度图，支持体素下采样及 withmodel 一键同步叠加拟合 PDB 原子模型） · map dual [on|off|<低σ> <高σ> [外不透明度]]（Cryo-EM 双层嵌套等值面） · map colorzone [chain|model|<选区> [颜色]] [半径Å]|off / volume color zone ...（ChimeraX 风格 Cryo-EM 密度按链/模型逐顶点着色） · map fit [rscc|sigma|weak [σ阈值]|lowrscc [阈值] [zone [半径Å]]|clear] / volume rscc（残基级 Map-to-Model 平均 σ 与局部实空间相关系数 RSCC 打分、按链分布统计、低 RSCC 筛选裁剪与 3D/序列条着色） · map fofc <id>（差值电子密度） · map zone [<选区>] [半径Å]|off / volume zone [<选区>] [range 半径Å]|off（密度图选区局部裁剪）
+分析：contacts <A> | <B> [nÅ] · interface <链A> <链B> · xcontacts <A>:<expr> | <B>:<expr>（跨结构） · sasa · bsa · xbsa · dssp（重算二级结构） · clash [off|hide|show|csv|<阈值Å>] / validate [<阈值Å>] / molprobity（全模型空间碰撞 Clashscore 3D 环标注、断链、cis-nonPro 与拉氏图 MolProbity 综合质检及 CSV 导出） · plddt / bfactor [select|hide|show|putty|csv|<阈值>]（残基级 AlphaFold pLDDT / B-factor 分布、阈值筛选、一键隐藏/恢复无序区、Putty 柔性管径与 CSV 导出） · pae [domains|color|list|interface [链A 链B]|fetch <ID>|select <N>|zoom <N>|reset] [阈值Å] [最小残基数]（AlphaFold PAE 自动划域、域分色与多链界面 ipAE 评分聚焦） · superpose <名> onto <名> [chain X to Y] · untransform [名] · membrane [厚度Å]|off（脂双层示意板：橙头基双板+灰疏水核心，沿主轴定向贴合蛋白；膜蛋白作图语境标配，膜心自动对准跨膜腰窗） · pore [封顶Å] [采样数]|off（离子通道孔道剖面：HOLE 式球拟合红/绿/蓝环带 + 收缩点半径；通道结构配 membrane 出图）
 测量：measure dist (exprA) (exprB) · measure angle (A) (B) (C) · measure dihedral (A) (B) (C) (D) · measure clear（多原子选择距离取最近原子对，角度/二面角取质心最近原子；例：measure dist (resn HEM) (within 5 of resn HEM and protein)）
 构象/媒体：morph <名> = <结构A> <结构B> [帧数] · morph multi <名> = <A> <B> <C>… [帧数]（构象插值轨迹） · ensemble play|stop|frame <n> · movie play|stop [smooth|hold] [秒 轮]（smooth=平滑巡航：关键帧间 Catmull-Rom 连续路径速度不归零，录 WebM 必用；hold=逐帧驻留经典模式） · movie smooth|hold（设默认模式） · movie edit（时间轴编排） · record start|stop（录制 WebM）
-导出/会话：save <名.pdb> [sel] · png [倍率] · ray [宽px]（Ray 级静帧） · svg [宽px] · session save|export|info
+导出/会话：save <名.pdb> [sel] · png [倍率] [transparent] · ray [宽px] [超采样] [transparent]（Ray 级静帧） · svg [宽px] [transparent] · session save|export|info
 其他：help · history · perf on|off|status · tour stop
 
 ## 选择表达式语法
@@ -73,7 +73,7 @@ ${COMMAND_REF}
 6. 破坏性操作（关闭结构、清空场景）不要主动执行；如确需，在 reply 中说明并单独给出一条命令
 7. 优先用内联选择表达式（resn HEM、within 5 of (resn HEM)），不要发明场景中不存在的命名选择名；如需命名选择，必须在同一批命令中先用 select <名> = <表达式> 创建
 8. 增量调整（「再粗一点 / 再亮一点 / 转慢一点」）：基于场景信息中的「数值参数」当前值计算新值，命令给绝对值（如 outline_thickness 当前 1 → set outline_thickness 2）；幅度适度：单次变化 ≤50%，且灯光类（ambient/direct/fill）不超过 1.5、outline_strength 不超过 3、outline_thickness 不超过 4——过曝比偏暗更糟
-9. 测量距离/角度/二面角 → measure 命令；测量结果会在 reply 之后由系统展示，无需再解释数值
+9. 测量距离/角度/二面角 → measure 命令；若涉及配体与蛋白残基的距离或互作分析，必须同时用 show sticks, (<参与互作残基>) and (sidechain or name CA) 与 color element 显示对应蛋白侧链并聚焦，避免距离虚线悬空在光秃秃的卡通飘带上
 10. 构象动画（morph/ensemble/movie/record）与叠合（superpose）等多结构工作流照常支持：先用 load 加载所需构象再执行
 11. 灯光语义：ambient/direct/fill 正常值均为 1（环境光含环境贴图贡献）；视觉变化是渐变的——1→1.2 变化轻微，要「明显变亮/变暗」至少 ±0.4；用户反馈「没有变化」时给更大步长（如 1→1.5）而非重复小幅调整
 12. 着色与背景搭配：spectrum/bfactor 等渐变着色在纯白背景下对比度低——用户要求「彩虹上色」且背景为白时，可建议同时换深背景（bg black）提升观感；颜色变更 (color) 只影响几何体颜色，背景用 bg
@@ -117,7 +117,7 @@ const REVIEW_PROMPT = `你是 MolVision（Web 端 PyMOL 风格分子可视化工
   · 层次感不足、扁平 → 需要环境光遮蔽 → ssao on（独立命令，非 set 键）
   · 配体/主体太小或未聚焦、画面主体不突出 → view from ligand（自适应特写距离且口袋正对相机，多配体自动挑最近实例）或 zoom within 5 of (ligand)（相机状态见场景信息的「相机」行，全景时必须聚焦）；聚焦特定配体：zoom (resn HEM and chain A), 6
   · 特写/口袋/结合位点类目标的构图判据：配体及其口袋残基球棍集群应占画面 ≥1/3 且口袋开口朝向镜头；配体本体很小、或画面里散布多个球棍口袋集群（四聚体全貌）都算未聚焦——view from ligand（自适应特写距离且口袋正对相机，多配体自动挑最近实例）或 zoom (resn XXX and chain A), 4
-  · 配体孤零零没有周围残基环境（出版互作图必须有口袋上下文） → 口袋残基缺失 → show ballstick, byres(within 4.5 of (ligand)) and polymer
+  · 配体孤零零没有周围残基环境，或距离/接触虚线悬空在光秃秃卡通飘带上（互作图必须显示参与互作的蛋白侧链） → 口袋侧链缺失 → show sticks, byres(within 4.5 of (ligand)) and polymer and (sidechain or name CA) · color element, byres(within 4.5 of (ligand)) and polymer and (sidechain or name CA)
   · 口袋残基侧链残缺（原子零散、主链断片、侧链只有几个原子而非完整氨基酸） → 缺 byres 展开 → show ballstick, byres(within 4.5 of (ligand)) and polymer（并 hide ballstick, within 4.5 of (ligand) 移除旧的残缺表示）
   · 需要氢键虚线而图上没有（互作图专业细节） → hbonds on 3.4 in byres(within 4.5 of (ligand)) and not water（烘焙独立范围，不随 deselect 清除；范围含配体本身才能画出配体-残基氢键——写 and polymer 会漏掉）
   · 选中高亮残留（序列条/面板残留选中态，UI 噪声） → deselect（不影响 hbonds in 烘焙范围的氢键）
@@ -275,18 +275,18 @@ const KNOWN_CMD_HEADS = new Set([
   'set', 'spin', 'rock', 'slab', 'stereo', 'axes', 'axis', 'gizmo', 'fps',
   'outline', 'edge', 'ssao', 'ao', 'gtao', 'label',
   'hbonds', 'hbond', 'hbon', 'count_atoms', 'count', 'symmetry', 'symmates',
-  'contacts', 'contact', 'clash', 'interface', 'iface',
+  'contacts', 'contact', 'clash', 'clashes', 'clashscore', 'validate', 'molprobity', 'plddt', 'bfactor', 'flexibility', 'interface', 'iface',
   'xcontacts', 'xcontact', 'xiface', 'sasa', 'area', 'bsa', 'buried',
   'xbsa', 'xburied', 'dssp', 'secstr',
   'superpose', 'match', 'align', 'mm', 'untransform', 'unpose',
   'measure', 'dist', 'morph', 'movie', 'ensemble', 'ens', 'record', 'rec',
-  'map', 'save', 'png', 'ray', 'svg',
+  'map', 'volume', 'vol', 'save', 'png', 'ray', 'svg',
   'help', 'history', 'perf', 'session', 'tour', 'demo',
   'close', 'clear', 'reset', 'delete',
   'iterate', 'alter', 'cell', 'spectrum', 'enable', 'disable', 'set_name',
   'isolate', 'chains', 'deselect', 'desel',
   // r105：膜与孔道（与 runner.ts AUTO_PREFIXES 同步——技能流程命令可被打捞）
-  'membrane', 'lipid', 'bilayer', 'pore',
+  'membrane', 'lipid', 'bilayer', 'pore', 'pae',
 ])
 
 /** commands 字段兼容：数组或字符串（"set a 1; set b 2" 形式——实测 LLM 偶发用字符串） */

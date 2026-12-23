@@ -1,13 +1,11 @@
-// 出版级轮廓线（描边）后处理：三信号边缘检测 + 色调映射上屏
-// ① 剪影（几何↔背景边界，mask Sobel，满强度）——论文图描边的主要来源
-// ② 内部遮挡（几何↔几何的显著深度落差，高阈值弱化）——保留前后层叠暗示
-// ③ 亮度边界（配色区域分界，最弱）——链着色等区域轮廓补充
+// 出版级轮廓线（描边）与亚像素 FXAA 抗锯齿后处理：Scharr 各向同性三信号边缘检测 + FXAA + 色调映射上屏
+// ① 几何抗锯齿（FXAA 边缘定向滤波）：补齐 EffectComposer 无硬件 MSAA 导致的斜边锯齿
+// ② 剪影（几何↔背景边界，Scharr 3-10-3 各向同性梯度 + 软羽化）——论文图发丝级细描边
+// ③ 内部遮挡（几何↔几何的显著深度落差，平滑衰减）——保留前后层叠空间感
+// ④ 亮度边界（高阈值轻权重）——避免彩虹渐变在螺旋内部产生碎噪点
 // 本 pass 为 composer 末位（唯一直接上屏）：输入为线性场景色（RenderPass→rt1 / GTAO→rt2），
 // 在 shader 内完成 ACES 色调映射 + sRGB 编码（吸收原 OutputPass 职责）——由此 RenderPass 之后
-// 任何 pass 都不再写回 rt1，rt1.depthTexture 的场景深度全程保持完好（旧架构中 fsQuad 写入
-// 挂载 depth-stencil 纹理的 rt1 会触发 GL 反馈环/INVALID_OPERATION，静默破坏颜色与深度）。
-// 背景像素此时还原为用户设定色（ACES 只应作用于几何体，与直接渲染路径的 glClear 行为对齐）；
-// 线色/背景色以原始 sRGB 分量传入。
+// 任何 pass 都不再写回 rt1，rt1.depthTexture 的场景深度全程保持完好。
 import * as THREE from 'three'
 
 /** hex（#rrggbb）→ 原始 sRGB 分量（不做 working-space 转换；着色器直接输出上屏） */
@@ -22,16 +20,16 @@ export const EdgeShader = {
     tDiffuse: { value: null as THREE.Texture | null },
     tDepth: { value: null as THREE.Texture | null },
     uResolution: { value: new THREE.Vector2(1, 1) },
-    /** 采样步长（像素）：1=细线 3=粗线 */
-    uThickness: { value: 1.5 },
+    /** 采样步长（像素）：0.8=发丝细线 1.5=标准 3=粗线 */
+    uThickness: { value: 1.2 },
     /** 内部遮挡相对深度梯度阈值（越小内部线越多） */
-    uInteriorThresh: { value: 0.08 },
-    /** 亮度梯度阈值（伽马空间） */
-    uColorThresh: { value: 0.4 },
-    /** 轮廓线开关（关闭时仅做色调映射+背景还原的直通） */
+    uInteriorThresh: { value: 0.085 },
+    /** 亮度梯度阈值（伽马空间，抬高以防彩虹渐变噪线） */
+    uColorThresh: { value: 0.52 },
+    /** 轮廓线开关（关闭时仍执行 FXAA + 色调映射 + 背景还原） */
     uOutlineOn: { value: 1 },
     /** 线条不透明度倍率 */
-    uStrength: { value: 1 },
+    uStrength: { value: 0.9 },
     /** 线色（原始 sRGB 分量） */
     uEdgeColor: { value: srgbComponents('#1f2933') },
     /** 用户背景色（原始 sRGB 分量；背景像素还原用） */
@@ -95,34 +93,72 @@ export const EdgeShader = {
       return step(0.9995, texture2D(tDepth, uv).x);
     }
 
-    /** 感知亮度（伽马近似：线性 luma 提到显示域，与阈值标定一致） */
-    float getLuma(vec2 uv) {
-      vec3 c = texture2D(tDiffuse, uv).rgb;
-      return pow(max(dot(c, vec3(0.299, 0.587, 0.114)), 0.0), 1.0 / 2.2);
+    /** 采样并转换单点显示色（保留背景精确还原语义，不破坏透明叠加层） */
+    vec3 sampleDisplay(vec2 uv, vec3 bgLin) {
+      vec3 raw = texture2D(tDiffuse, uv).rgb;
+      float bgC = isBg(uv);
+      float colorIsBg = all(lessThanEqual(abs(raw - bgLin), vec3(0.012))) ? 1.0 : 0.0;
+      return mix(displayTransform(raw), uBgColor, bgC * colorIsBg);
+    }
+
+    float lumaSrgb(vec3 c) {
+      return dot(c, vec3(0.299, 0.587, 0.114));
+    }
+
+    /** 高质量单 pass FXAA（补齐 EffectComposer 无 MSAA 的锯齿，沿边缘切向亚像素平滑） */
+    vec3 fxaaDisplay(vec2 uv, vec2 px, vec3 bgLin, out vec3 cM) {
+      cM = sampleDisplay(uv, bgLin);
+      vec3 cNW = sampleDisplay(uv + vec2(-px.x, -px.y), bgLin);
+      vec3 cNE = sampleDisplay(uv + vec2( px.x, -px.y), bgLin);
+      vec3 cSW = sampleDisplay(uv + vec2(-px.x,  px.y), bgLin);
+      vec3 cSE = sampleDisplay(uv + vec2( px.x,  px.y), bgLin);
+
+      float lM  = lumaSrgb(cM);
+      float lNW = lumaSrgb(cNW);
+      float lNE = lumaSrgb(cNE);
+      float lSW = lumaSrgb(cSW);
+      float lSE = lumaSrgb(cSE);
+
+      float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+      float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+      float range = lMax - lMin;
+      if (range < max(0.0312, lMax * 0.125)) return cM;
+
+      vec2 dir;
+      dir.x = -((lNW + lNE) - (lSW + lSE));
+      dir.y =  ((lNW + lSW) - (lNE + lSE));
+      float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
+      float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+      dir = clamp(dir * rcpDirMin, vec2(-6.0), vec2(6.0)) * px;
+
+      vec3 rgbA = 0.5 * (
+        sampleDisplay(uv + dir * (1.0 / 3.0 - 0.5), bgLin) +
+        sampleDisplay(uv + dir * (2.0 / 3.0 - 0.5), bgLin)
+      );
+      vec3 rgbB = rgbA * 0.5 + 0.25 * (
+        sampleDisplay(uv + dir * -0.5, bgLin) +
+        sampleDisplay(uv + dir *  0.5, bgLin)
+      );
+      float lB = lumaSrgb(rgbB);
+      return (lB < lMin || lB > lMax) ? rgbA : rgbB;
     }
 
     void main() {
-      // 背景/几何体分离：几何体走完整显示变换（ACES+sRGB），背景像素还原为用户设定色
-      // （直接渲染路径的 glClear 不经色调映射，两条路径背景行为保持一致）。
-      // 【双重判定】仅当「深度=背景 且 颜色≈背景色」才还原：透明叠加层（密度图等值面/选择高亮/
-      // 氢键与接触标记）不写深度但贡献颜色——旧版纯深度判定把它们整体还原成背景色（视觉上凭空消失），
-      // 而亮度边缘检测又在它们的色彩边界上留下描边 → 导出图出现「空心鬼环」（用户反馈的小圆球伪影）。
-      // 颜色比对在 linear 域进行（rt1 存线性色；uBgColor 为 sRGB 分量，pow 2.2 近似解码），
-      // 阔值 0.012（≈白底 3 个 sRGB 色阶）——足够紧以保留叠加层，足够松以覆盖清屏色的精确等值。
       vec4 base = texture2D(tDiffuse, vUv);
-      float bgC = isBg(vUv);
       vec3 bgLin = pow(uBgColor, vec3(2.2));
-      float colorIsBg = all(lessThanEqual(abs(base.rgb - bgLin), vec3(0.012))) ? 1.0 : 0.0;
-      float restore = bgC * colorIsBg;
-      vec3 col = mix(displayTransform(base.rgb), uBgColor, restore);
+      vec2 px = vec2(1.0) / uResolution;
+
+      // 先执行边缘定向 FXAA，消除 EffectComposer 无 MSAA 的斜边阶梯锯齿
+      vec3 rawCenter;
+      vec3 col = fxaaDisplay(vUv, px, bgLin, rawCenter);
 
       if (uOutlineOn < 0.5) {
         gl_FragColor = vec4(col, base.a);
         return;
       }
 
-      vec2 texel = vec2(uThickness) / uResolution;
-      // 3×3 邻域采样点
+      // 亚像素校准步长（0.72× 压缩发丝线宽，避免 3×3 核把 1px 描边拉成 2-3px 粗黑块）
+      vec2 texel = vec2(max(0.55, uThickness * 0.72)) / uResolution;
       vec2 p00 = vUv + vec2(-texel.x, -texel.y);
       vec2 p10 = vUv + vec2(0.0, -texel.y);
       vec2 p20 = vUv + vec2(texel.x, -texel.y);
@@ -132,28 +168,46 @@ export const EdgeShader = {
       vec2 p12 = vUv + vec2(0.0, texel.y);
       vec2 p22 = vUv + vec2(texel.x, texel.y);
 
-      // ① 剪影：几何↔背景边界的 mask Sobel（sobel 值域 0..4 → 归一化 0..1）
-      float bgx = (isBg(p20) + 2.0 * isBg(p21) + isBg(p22)) - (isBg(p00) + 2.0 * isBg(p01) + isBg(p02));
-      float bgy = (isBg(p02) + 2.0 * isBg(p12) + isBg(p22)) - (isBg(p00) + 2.0 * isBg(p10) + isBg(p20));
-      float silhouette = clamp(length(vec2(bgx, bgy)) / 4.0, 0.0, 1.0);
+      // ① 剪影：Scharr (3-10-3) 各向同性梯度，消除斜向螺旋上的串珠感与阶梯感
+      float b00 = isBg(p00), b10 = isBg(p10), b20 = isBg(p20);
+      float b01 = isBg(p01),                  b21 = isBg(p21);
+      float b02 = isBg(p02), b12 = isBg(p12), b22 = isBg(p22);
+      float bgx = (3.0 * b20 + 10.0 * b21 + 3.0 * b22) - (3.0 * b00 + 10.0 * b01 + 3.0 * b02);
+      float bgy = (3.0 * b02 + 10.0 * b12 + 3.0 * b22) - (3.0 * b00 + 10.0 * b10 + 3.0 * b20);
+      float silhouetteRaw = clamp(length(vec2(bgx, bgy)) / 16.0, 0.0, 1.0);
+      // 柔和羽化曲线：保留高清发丝感同时抑制硬锯齿跳变
+      float silhouette = smoothstep(0.14, 0.86, silhouetteRaw);
 
-      // ② 内部遮挡：几何间深度落差（相对中心距离，透视补偿）
+      // ② 内部遮挡：Scharr 深度落差（相对中心距离透视补偿，仅在几何体内生效）
       float dC = getDepth(vUv);
-      float dx = (getDepth(p20) + 2.0 * getDepth(p21) + getDepth(p22)) - (getDepth(p00) + 2.0 * getDepth(p01) + getDepth(p02));
-      float dy = (getDepth(p02) + 2.0 * getDepth(p12) + getDepth(p22)) - (getDepth(p00) + 2.0 * getDepth(p10) + getDepth(p20));
-      float dg = length(vec2(dx, dy)) / max(dC, 1e-4);
-      float interior = smoothstep(uInteriorThresh, uInteriorThresh * 2.0, dg);
+      float d00 = getDepth(p00), d10 = getDepth(p10), d20 = getDepth(p20);
+      float d01 = getDepth(p01),                      d21 = getDepth(p21);
+      float d02 = getDepth(p02), d12 = getDepth(p12), d22 = getDepth(p22);
+      float dx = (3.0 * d20 + 10.0 * d21 + 3.0 * d22) - (3.0 * d00 + 10.0 * d01 + 3.0 * d02);
+      float dy = (3.0 * d02 + 10.0 * d12 + 3.0 * d22) - (3.0 * d00 + 10.0 * d10 + 3.0 * d20);
+      float dg = (length(vec2(dx, dy)) / 4.0) / max(dC, 1e-4);
+      float interior = smoothstep(uInteriorThresh, uInteriorThresh * 2.4, dg) * (1.0 - isBg(vUv));
 
-      // ③ 亮度边界（配色区域分界，伽马域）
-      float lx = (getLuma(p20) + 2.0 * getLuma(p21) + getLuma(p22)) - (getLuma(p00) + 2.0 * getLuma(p01) + getLuma(p02));
-      float ly = (getLuma(p02) + 2.0 * getLuma(p12) + getLuma(p22)) - (getLuma(p00) + 2.0 * getLuma(p10) + getLuma(p20));
-      float lg = length(vec2(lx, ly));
-      float colorEdge = smoothstep(uColorThresh, uColorThresh * 2.0, lg);
+      // ③ 亮度边界（高阈值轻权重：保留清晰分链界线，抑制彩虹渐变在螺旋表面的杂点）
+      float l00 = lumaSrgb(sampleDisplay(p00, bgLin)), l10 = lumaSrgb(sampleDisplay(p10, bgLin)), l20 = lumaSrgb(sampleDisplay(p20, bgLin));
+      float l01 = lumaSrgb(sampleDisplay(p01, bgLin)),                                             l21 = lumaSrgb(sampleDisplay(p21, bgLin));
+      float l02 = lumaSrgb(sampleDisplay(p02, bgLin)), l12 = lumaSrgb(sampleDisplay(p12, bgLin)), l22 = lumaSrgb(sampleDisplay(p22, bgLin));
+      float lx = (3.0 * l20 + 10.0 * l21 + 3.0 * l22) - (3.0 * l00 + 10.0 * l01 + 3.0 * l02);
+      float ly = (3.0 * l02 + 10.0 * l12 + 3.0 * l22) - (3.0 * l00 + 10.0 * l10 + 3.0 * l20);
+      float lg = length(vec2(lx, ly)) / 4.0;
+      float colorEdge = smoothstep(uColorThresh, uColorThresh * 2.2, lg) * (1.0 - isBg(vUv));
 
-      // 合成：剪影满强度 · 内部遮挡 70% · 颜色边界 50%
-      float a = clamp(max(max(silhouette, interior * 0.7), colorEdge * 0.5) * uStrength, 0.0, 1.0);
+      // 合成：剪影 92% · 内部遮挡 58% · 颜色边界 26%（更精致的期刊线条层次）
+      float edgeWeight = max(max(silhouette * 0.92, interior * 0.58), colorEdge * 0.26);
+      float a = clamp(edgeWeight * uStrength, 0.0, 0.94);
 
-      gl_FragColor = vec4(mix(col, uEdgeColor, a), base.a);
+      // ChimeraX 风格微着色线色：浅底时混入 24% 局部深色调，消除生硬黑边感
+      float bgLum = lumaSrgb(uBgColor);
+      vec3 tintedEdge = bgLum > 0.5
+        ? mix(uEdgeColor, col * 0.26, 0.24 * (1.0 - isBg(vUv)))
+        : uEdgeColor;
+
+      gl_FragColor = vec4(mix(col, tintedEdge, a), base.a);
     }
   `,
 }

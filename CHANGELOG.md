@@ -2,6 +2,46 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [5.0.0] — 2026-12-23
+
+Major visualization and structural-validation milestone adding a **complete Cryo-EM density & Map-to-Model RSCC workflow**, **AlphaFold PAE domain & multichain ipAE suite**, **MolProbity-grade 3D steric clash (Clashscore) & Ramachandran validation**, **interactive B-factor / pLDDT flexibility profiling & 1-click IDR hiding**, **unified Ray HD PNG + Vector SVG publication export**, and **workbench UX polish** — still with zero extra npm dependencies.
+
+### Cryo-EM Density & Map-to-Model RSCC Suite
+- **Online EMDB Fetch & Fitted PDB Overlay (`/api/emdb/[id]`, `ccp4.ts`, `map-load.ts`, `MapsPanel.tsx`)**: fetches `emd_<id>.map.gz` with server-side streaming `gunzipSync`, MRC2014 `ORIGIN` preservation, and memory-safe strided downsampling (`自动≤128³` / `1×` / `2×` / `4×`); CLI `load EMD-xxxxx [步长|full] [withmodel]` and `map emdb` auto-overlay associated fitted PDB models.
+- **Zone Carving, Dual Nested Contours & Per-Chain Vertex Coloring (`engine.ts`, `map-store.ts`, `MapsPanel.tsx`, `commands.ts`)**: ChimeraX-compatible `map zone` / `volume zone` spherical sub-grid carving, simultaneous high-σ solid core + low-σ translucent outer envelope (`map dual`), and per-chain / per-model / selection vertex coloring (`map colorzone` / `volume color zone`).
+- **Residue-Level Map-to-Model Fit & RSCC (`colors.ts`, `ColorLegend.tsx`, `SequenceBar.tsx`, `MapsPanel.tsx`, `commands.ts`)**: computes trilinear residue mean σ and local Gaussian-scattering Pearson RSCC; adds `'mapfit'` 3D & SequenceBar coloring, 4-cell KPI, 5-bin RSCC histogram, clickable per-chain distribution bar chart, RSCC threshold slider (`0.20–0.85`) with 1-click **Select** & **Zone Carve** for low-RSCC residues, and UTF-8 BOM CSV export (`map fit [rscc|sigma|weak|lowrscc|csv|clear]`).
+
+### MolProbity Validation & B-factor / pLDDT Flexibility Suite
+- **Full-Model Steric Clash (Clashscore) & Geometry Diagnostics (`clash.ts`, `clash-store.ts`, `engine.ts`, `ClashValidationSection.tsx`)**: BFS depth-3 covalent exclusion, 4.0 Å spatial hash, 0.40 Å polar H-bond allowance, metal/disulfide exclusion, chain-break and `cis-nonPro` detection, MolProbity-style 3D dashed vectors + oriented `TorusGeometry` overlap rings, Cryo-EM RSCC dual-issue alerts, CSV export, and `validate` / `molprobity` / `clash` CLI commands.
+- **Upgraded Ramachandran QC (`RamaSection.tsx`)**: adds `Pre-Pro` filter and inline cross-validation badges flagging outliers that coincide with steric clashes or low Cryo-EM RSCC (`r < 0.6`).
+- **Interactive B-factor / AlphaFold pLDDT Profile (`bfactor-profile.ts`, `BfactorProfileSection.tsx`, `commands.ts`)**: auto-detects AlphaFold pLDDT vs experimental B-factor, renders a HiDPI interactive 1D curve with hover/click/drag range selection synced to 3D & `SequenceBar`, extracts contiguous disordered/flexible segments, provides non-destructive 1-click **Hide / Restore disordered regions** (`RepConfig.excludeSelections`) and Putty tube mapping, CSV export, and `plddt` / `bfactor [select|hide|show|putty|csv|<阈值>]` commands.
+
+### AlphaFold PAE Suite & Upgraded 4-Panel Publication Figures
+- **AlphaFold PAE Proxy, Domain Splitting & Multichain ipAE (`/api/pae/[id]`, `pae.ts`, `PaeMatrixSection.tsx`, `mol-tools.ts`, `commands.ts`)**: auto-fetches AFDB v6/v4 PAE matrices (plus AF3 / ColabFold local JSON), renders an interactive `228×228` Canvas heatmap with drag box-selection synced to 3D & `SequenceBar`, multichain boundary lines, inter-chain `ipAE` scoring, auto-domain 3D coloring, `pae` CLI suite, and read-only `analyze_pae_domains` Agent tool.
+- **Publication 4-Panel Composite SVG (`figure-composer.ts`, `inspect.ts`, `mol-tools.ts`, `MapsPanel.tsx`, `ClashValidationSection.tsx`, `PaeMatrixSection.tsx`)**: Panel B now supports **Cryo-EM per-chain RSCC bar chart + 5-bin histogram** (`includeMapFit=true`), **AlphaFold PAE heatmap** (`includePae=true`), 2D LigPlot, or Apo pockets; Panel C & D automatically embed **MolProbity Clashscore, chain breaks & `cis-nonPro`** validation metrics alongside Ramachandran stats.
+
+### Publication Export, SequenceBar, Pore 3D & Workbench UX
+- **Unified Ray HD PNG + Vector SVG Export (`RayExportDialog.tsx`, `svg-export.ts`, `scale-bar.ts`, `engine.ts`)**: dynamic `4096×4096` shadow maps for `≥2560px` Ray renders, orthographic Å physical scale bar, anti-overlap spring-repulsion 3D/SVG residue labels, and `svg [宽px] [transparent]` command.
+- **2D LigPlot+, Pore 3D, SequenceBar & Camera Polish (`Ligand2DSection.tsx`, `PoreProfile.tsx`, `SequenceBar.tsx`, `MovieTimeline.tsx`, `StructuresPanel.tsx`, `commands.ts`)**: upgraded `680×460` LigPlot+ styling with 2× PNG export, lofted 3D volumetric pore mesh, dedicated `SSTrack` + 6-mode color switcher (`属性/SS/B因子/pLDDT/疏水/Map Fit`) in `SequenceBar`, Smooth/Hold MovieTimeline with single-segment previews & 16 Mbps WebM recording, 1-click Morph & RMSD dual-color comparison, and enhanced `zoom in|out <factor|x|%>` parsing.
+
+## [4.0.0] — 2026-12-22
+
+Adds **batch alanine-scanning hotspot discovery (V4-A)**, **live 3D mutant side-chain & steric-clash overlay (V4-B)**, **per-representation local hide/show & offline-safe fonts (V4-C)**, **HD FXAA + Scharr outline rendering**, and **full-chain outbound network resilience with hot-caching and browser CORS/CSP fallback** — bringing the autonomous ReAct Agent to **21 tools** with zero new npm dependencies.
+
+### Scientific Engines & 3D Visualization (V4-A / V4-B / V4-C)
+- **Batch Alanine Scanning (`scan_alanine_hotspots`, `src/lib/molecular/alanine-scan.ts`)**: scans up to 60 non-Ala/Gly residues (`X→ALA`) across any selection (interface, ligand pocket, or custom region), ranks energetic/structural hotspots via a 0–10 heuristic impact score (lost H-bonds/salt bridges/metal coordination, burial, ΔVolume, ΔHydropathy), emits a ready-to-run `hotspotSelectExpr`, and renders a dedicated horizontal bar-chart SVG (`MolVision Alanine Scan`) with one-click `molvision-alanine-scan.svg` download.
+- **3D Mutant Side-Chain & Clash Overlay (`mutate <A:H58W>` / `mutate off`)**: extends `mutation.ts` and `engine.ts` (`mutantGroup` + `setMutantOverlay`) to render the best-rotamer mutant side chain in-situ over the native structure as magenta/element sticks alongside `depthTest: false` dashed red/amber steric-clash vectors; whitelisted for autonomous Agent execution in `runner.ts`.
+- **Per-Representation Local `hide`/`show` & Offline Build Stability**: adds `excludeSelections?: string[]` to `RepConfig` with bitmask subtraction in `engine.ts` so `hide <rep> <sel>` and `show <rep> <sel>` toggle local regions symmetrically without wiping the whole representation; removes `next/font/google` in favor of local system/academic font stacks (`layout.tsx`, `globals.css`) for zero external build-time network calls; extends `zoom in|out` to accept optional numeric factors (`zoom out 0.75`, `zoom in 1.5`).
+
+### HD Rendering & Outbound Network Resilience
+- **Crisper Outlines & High-Quality Geometry (`edge-shader.ts`, `representations.ts`, `engine.ts`, `figure-templates.ts`)**: upgrades `EdgeShader` with single-pass edge-directed FXAA, an isotropic Scharr `3-10-3` outline kernel, `0.72×` sub-pixel step, tinted hairlines, and suppressed rainbow color-edge noise; scales cartoon ribbon tessellation by quality (`high`: 8 seg/res, 14-gon profile, tuned roughness/envMap) with a `1.5×` supersampling floor on 1× displays.
+- **Multi-Mirror Proxy, Hot Cache & Browser CORS Fallback**: upgrades `/api/pdb/[id]` (RCSB + PDBe multi-mirror + 24-entry LRU cache), `/api/sf/[id]` (retry + 8-entry cache + clean 404 when no SF deposited), and `/api/agent/bio` (12s per-attempt timeout + 429/5xx retry + 48-entry 10m cache); adds client-side CORS fallback on 502 in `loader.ts`, `map-load.ts`, and `share-link.ts` (including `AF-` share links), with `next.config.ts` CSP `connect-src` allowing `https://files.rcsb.org`, `https://www.ebi.ac.uk`, and `https://alphafold.ebi.ac.uk`.
+
+### Verification
+- `node node_modules/typescript/bin/tsc --noEmit`: exit 0
+- `npm run build` (Next.js 16.1.3 standalone + `patch-standalone`, zero Google Fonts warnings): exit 0
+- `node scripts/eval-agent.mjs --live --url=http://localhost:3210`: **85/85** checks green (79 offline + 6 live; +1 offline check added for `zoom in|out <factor>` → 80 offline)
+
 ## [3.0.0] — 2026-12-21
 
 Adds **in-silico point mutation impact simulation (V3-A)** and a **publication-grade 4-panel composite SVG figure composer (V3-B)** to the autonomous ReAct Agent (now **20 tools**), plus PyMOL command safety/compatibility hardening and SVG persistence upgrades — still with zero new npm dependencies.

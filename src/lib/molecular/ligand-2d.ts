@@ -407,15 +407,15 @@ function renderLigand2DSvg(
   counts: Record<InteractionKind, number>,
   ligandLabel: string,
 ): string {
-  const W = 560
-  const H = 400
+  const W = 680
+  const H = 460
   const CX = W / 2
-  const CY = 196
+  const CY = 224
   const pos = data.atoms.positions
   const els = data.atoms.elements
   const names = data.atoms.names
 
-  // 配体 2D PCA 投影并缩放到中心区域（±82 × ±66 px）
+  // 配体 2D PCA 投影并缩放到中心区域（±102 × ±80 px）
   const ligPts: Array<[number, number, number]> = ligHeavy.map(i => [pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]])
   const pca = project2DPCA(ligPts)
   let maxX = 1e-4, maxY = 1e-4
@@ -423,7 +423,7 @@ function renderLigand2DSvg(
     maxX = Math.max(maxX, Math.abs(x))
     maxY = Math.max(maxY, Math.abs(y))
   }
-  const scale = Math.min(82 / maxX, 66 / maxY, 24)
+  const scale = Math.min(102 / maxX, 80 / maxY, 28)
   const ligXY = new Map<number, [number, number]>()
   ligHeavy.forEach((atomIdx, k) => {
     const [px, py] = pca.coords[k]
@@ -431,8 +431,8 @@ function renderLigand2DSvg(
   })
 
   // 计算外围残基在椭圆上的初始方位角并做迭代去重叠
-  const RX = 206
-  const RY = 132
+  const RX = 248
+  const RY = 152
   const placed = residues.map(r => {
     const res = data.residues[r.resIdx]
     let rx = 0, ry = 0, rz = 0, cnt = 0
@@ -449,8 +449,8 @@ function renderLigand2DSvg(
 
   // 按方位角排序并施加最小角间距（防止标签相互遮挡）
   placed.sort((a, b) => a.angle - b.angle)
-  const minGap = placed.length > 0 ? Math.min(0.46, (Math.PI * 2) / Math.max(placed.length, 1) * 0.85) : 0.4
-  for (let pass = 0; pass < 10; pass++) {
+  const minGap = placed.length > 0 ? Math.min(0.42, (Math.PI * 2) / Math.max(placed.length, 1) * 0.88) : 0.4
+  for (let pass = 0; pass < 14; pass++) {
     for (let i = 0; i < placed.length; i++) {
       const next = (i + 1) % placed.length
       let diff = placed[next].angle - placed[i].angle
@@ -468,7 +468,7 @@ function renderLigand2DSvg(
     resXY.set(p.res.resIdx, [CX + Math.cos(p.angle) * RX, CY + Math.sin(p.angle) * RY])
   }
 
-  // 配体内部共价键
+  // 配体内部共价键（含基于 3D 键长推断的双键/芳香键双线绘制）
   const ligSet = new Set(ligHeavy)
   const bondLines: string[] = []
   for (let b = 0; b < data.bonds.count; b++) {
@@ -478,36 +478,91 @@ function renderLigand2DSvg(
     const p1 = ligXY.get(a)
     const p2 = ligXY.get(c)
     if (!p1 || !p2) continue
-    bondLines.push(`<line x1="${p1[0].toFixed(1)}" y1="${p1[1].toFixed(1)}" x2="${p2[0].toFixed(1)}" y2="${p2[1].toFixed(1)}" stroke="#334155" stroke-width="2" stroke-linecap="round"/>`)
-  }
-
-  // 互作连线（从配体真实投影原子连向残基徽章）
-  const interactingLigAtoms = new Set<number>()
-  const edgeEls: string[] = []
-  const shownResIdx = new Set(residues.map(r => r.resIdx))
-  for (const r of residues) {
-    const pLig = ligXY.get(r.closestLigandAtomIdx)
-    const pRes = resXY.get(r.resIdx)
-    if (!pLig || !pRes) continue
-    interactingLigAtoms.add(r.closestLigandAtomIdx)
-    const st = KIND_STYLE[r.primaryKind]
-    edgeEls.push(
-      `<line x1="${pLig[0].toFixed(1)}" y1="${pLig[1].toFixed(1)}" x2="${pRes[0].toFixed(1)}" y2="${pRes[1].toFixed(1)}" stroke="${st.color}" stroke-width="${r.primaryKind === 'hydrophobic' ? '1.2' : '1.6'}" stroke-dasharray="${st.dash}" opacity="0.88"/>`,
+    const d3 = Math.hypot(
+      pos[a * 3] - pos[c * 3],
+      pos[a * 3 + 1] - pos[c * 3 + 1],
+      pos[a * 3 + 2] - pos[c * 3 + 2],
     )
-    // 距离数字标注（靠近残基侧 58% 处）
-    const mx = pLig[0] * 0.42 + pRes[0] * 0.58
-    const my = pLig[1] * 0.42 + pRes[1] * 0.58
-    if (r.primaryKind !== 'hydrophobic') {
-      edgeEls.push(
-        `<rect x="${(mx - 15).toFixed(1)}" y="${(my - 7).toFixed(1)}" width="30" height="13" rx="3" fill="#ffffff" opacity="0.92"/>`,
-        `<text x="${mx.toFixed(1)}" y="${(my + 3).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="600" fill="${st.color}">${r.minDistance.toFixed(1)}Å</text>`,
+    const ea = els[a].toUpperCase(), ec = els[c].toUpperCase()
+    const pair = ea < ec ? `${ea}-${ec}` : `${ec}-${ea}`
+    const isDouble =
+      (pair === 'C-O' && d3 < 1.31) ||
+      (pair === 'N-O' && d3 < 1.31) ||
+      (pair === 'C-N' && d3 < 1.35) ||
+      (pair === 'C-C' && d3 < 1.39) ||
+      (pair === 'O-P' && d3 < 1.52) ||
+      (pair === 'O-S' && d3 < 1.48)
+    const dx = p2[0] - p1[0], dy = p2[1] - p1[1]
+    const len = Math.hypot(dx, dy)
+    if (isDouble && len > 6) {
+      const nx = (-dy / len) * 1.75
+      const ny = (dx / len) * 1.75
+      bondLines.push(
+        `<line x1="${(p1[0] + nx).toFixed(1)}" y1="${(p1[1] + ny).toFixed(1)}" x2="${(p2[0] + nx).toFixed(1)}" y2="${(p2[1] + ny).toFixed(1)}" stroke="#334155" stroke-width="1.45" stroke-linecap="round"/>`,
+        `<line x1="${(p1[0] - nx).toFixed(1)}" y1="${(p1[1] - ny).toFixed(1)}" x2="${(p2[0] - nx).toFixed(1)}" y2="${(p2[1] - ny).toFixed(1)}" stroke="#334155" stroke-width="1.45" stroke-linecap="round"/>`,
       )
+    } else {
+      bondLines.push(`<line x1="${p1[0].toFixed(1)}" y1="${p1[1].toFixed(1)}" x2="${p2[0].toFixed(1)}" y2="${p2[1].toFixed(1)}" stroke="#334155" stroke-width="2.1" stroke-linecap="round"/>`)
     }
   }
-  void shownResIdx
-  void deduped
 
-  // 配体原子点（杂原子/金属/参与互作的原子带标签）
+  // 按残基收集全部展示边：非疏水互作全部绘制（多类型时用微弯 Bezier 错开，避免重叠），纯疏水残基画一条淡虚线
+  const edgesByRes = new Map<number, InteractionItem[]>()
+  for (const it of deduped) {
+    let arr = edgesByRes.get(it.resIdx)
+    if (!arr) { arr = []; edgesByRes.set(it.resIdx, arr) }
+    arr.push(it)
+  }
+
+  const interactingLigAtoms = new Set<number>()
+  const edgeEls: string[] = []
+  for (const r of residues) {
+    const pRes = resXY.get(r.resIdx)
+    if (!pRes) continue
+    const allForRes = edgesByRes.get(r.resIdx) ?? []
+    const nonHydro = allForRes.filter(it => it.kind !== 'hydrophobic')
+    const toDraw = nonHydro.length > 0 ? nonHydro.slice(0, 3) : allForRes.slice(0, 1)
+
+    toDraw.forEach((it, idx) => {
+      const pLig = ligXY.get(it.ligandAtomIdx)
+      if (!pLig) return
+      interactingLigAtoms.add(it.ligandAtomIdx)
+      const st = KIND_STYLE[it.kind]
+      const dx = pRes[0] - pLig[0]
+      const dy = pRes[1] - pLig[1]
+      const len = Math.hypot(dx, dy) || 1
+      // 多条互作线时加轻微法向弯曲，彻底避免标签与连线重叠
+      const bend = toDraw.length > 1 ? (idx - (toDraw.length - 1) / 2) * 20 : 0
+      const nx = -dy / len
+      const ny = dx / len
+      const cpx = (pLig[0] + pRes[0]) * 0.5 + nx * bend
+      const cpy = (pLig[1] + pRes[1]) * 0.5 + ny * bend
+
+      if (Math.abs(bend) > 0.5) {
+        edgeEls.push(
+          `<path d="M${pLig[0].toFixed(1)} ${pLig[1].toFixed(1)} Q${cpx.toFixed(1)} ${cpy.toFixed(1)} ${pRes[0].toFixed(1)} ${pRes[1].toFixed(1)}" fill="none" stroke="${st.color}" stroke-width="${it.kind === 'hydrophobic' ? '1.15' : '1.75'}" stroke-dasharray="${st.dash}" opacity="0.9"/>`,
+        )
+      } else {
+        edgeEls.push(
+          `<line x1="${pLig[0].toFixed(1)}" y1="${pLig[1].toFixed(1)}" x2="${pRes[0].toFixed(1)}" y2="${pRes[1].toFixed(1)}" stroke="${st.color}" stroke-width="${it.kind === 'hydrophobic' ? '1.15' : '1.75'}" stroke-dasharray="${st.dash}" opacity="0.9"/>`,
+        )
+      }
+
+      // 距离数字标注（靠近残基侧 t=0.56 处的二次贝塞尔点）
+      if (it.kind !== 'hydrophobic') {
+        const t = 0.56
+        const mt = 1 - t
+        const mx = mt * mt * pLig[0] + 2 * mt * t * cpx + t * t * pRes[0]
+        const my = mt * mt * pLig[1] + 2 * mt * t * cpy + t * t * pRes[1]
+        edgeEls.push(
+          `<rect x="${(mx - 16).toFixed(1)}" y="${(my - 7.5).toFixed(1)}" width="32" height="14" rx="4" fill="#ffffff" stroke="${st.border}" stroke-width="0.7" opacity="0.96"/>`,
+          `<text x="${mx.toFixed(1)}" y="${(my + 3).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" fill="${st.color}">${it.distance.toFixed(1)}Å</text>`,
+        )
+      }
+    })
+  }
+
+  // 配体原子点（杂原子/金属/参与互作的原子带白描边光晕标签，避免与键冲突）
   const atomEls: string[] = []
   for (const i of ligHeavy) {
     const p = ligXY.get(i)
@@ -516,16 +571,18 @@ function renderLigand2DSvg(
     const info = elementInfo(el)
     const isC = el === 'C'
     const isHit = interactingLigAtoms.has(i)
-    const r = info.metal ? 6.5 : isC ? (isHit ? 3.5 : 2.3) : 4.6
+    const r = info.metal ? 7.2 : isC ? (isHit ? 3.8 : 2.5) : 5.0
     const fill = isC ? '#475569' : info.color
-    atomEls.push(`<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${r}" fill="${fill}" stroke="#ffffff" stroke-width="1"/>`)
+    atomEls.push(`<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${r}" fill="${fill}" stroke="#ffffff" stroke-width="1.2"/>`)
     if (!isC || isHit) {
       const lbl = info.metal ? el : names[i].trim().slice(0, 4)
-      atomEls.push(`<text x="${(p[0] + r + 2).toFixed(1)}" y="${(p[1] + 3).toFixed(1)}" font-size="8" font-weight="${info.metal ? '700' : '600'}" fill="#0f172a">${escapeXml(lbl)}</text>`)
+      atomEls.push(
+        `<text x="${(p[0] + r + 2.5).toFixed(1)}" y="${(p[1] + 3).toFixed(1)}" font-size="8.5" font-weight="${info.metal ? '700' : '600'}" fill="#0f172a" paint-order="stroke" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round">${escapeXml(lbl)}</text>`,
+      )
     }
   }
 
-  // 外围残基徽章
+  // 外围残基徽章（疏水残基附经典 LigPlot+ 面向配体的睫毛放射弧；多互作类型附右上角微点）
   const badgeEls: string[] = []
   for (const p of placed) {
     const xy = resXY.get(p.res.resIdx)
@@ -535,43 +592,82 @@ function renderLigand2DSvg(
     const sub = p.res.primaryKind === 'hydrophobic'
       ? `${p.res.minDistance.toFixed(1)}Å`
       : `${p.res.closestProteinAtom}`
-    const bw = Math.max(66, label.length * 6.4 + 14)
-    const bh = 26
+    const bw = Math.max(72, label.length * 6.5 + 16)
+    const bh = 28
+
+    // LigPlot 经典疏水睫毛弧（朝向配体中心）
+    let eyelash = ''
+    if (p.res.kinds.includes('hydrophobic')) {
+      const toCenter = Math.atan2(CY - xy[1], CX - xy[0])
+      const arcR = 20
+      const span = 0.88
+      const a0 = toCenter - span
+      const a1 = toCenter + span
+      const x0 = Math.cos(a0) * arcR
+      const y0 = Math.sin(a0) * arcR
+      const x1 = Math.cos(a1) * arcR
+      const y1 = Math.sin(a1) * arcR
+      const spokes: string[] = []
+      const nSpokes = 7
+      for (let s = 0; s < nSpokes; s++) {
+        const ang = a0 + (a1 - a0) * (s / (nSpokes - 1))
+        const sx0 = Math.cos(ang) * arcR
+        const sy0 = Math.sin(ang) * arcR
+        const sx1 = Math.cos(ang) * (arcR + 5.5)
+        const sy1 = Math.sin(ang) * (arcR + 5.5)
+        spokes.push(`<line x1="${sx0.toFixed(1)}" y1="${sy0.toFixed(1)}" x2="${sx1.toFixed(1)}" y2="${sy1.toFixed(1)}" stroke="#ea580c" stroke-width="1.15" stroke-linecap="round" opacity="0.82"/>`)
+      }
+      eyelash = `<path d="M${x0.toFixed(1)} ${y0.toFixed(1)} A${arcR} ${arcR} 0 0 1 ${x1.toFixed(1)} ${y1.toFixed(1)}" fill="none" stroke="#ea580c" stroke-width="1.35" opacity="0.85"/>${spokes.join('')}`
+    }
+
+    // 多互作类型的次级色点（显示在徽章右上角）
+    const extraDots = p.res.kinds.length > 1
+      ? p.res.kinds.slice(1, 3).map((k, di) =>
+          `<circle cx="${(bw / 2 - 6 - di * 7).toFixed(1)}" cy="${(-bh / 2 + 5).toFixed(1)}" r="2.4" fill="${KIND_STYLE[k].color}" stroke="#ffffff" stroke-width="0.8"/>`,
+        ).join('')
+      : ''
+
     badgeEls.push(
       `<g transform="translate(${xy[0].toFixed(1)},${xy[1].toFixed(1)})">` +
-      `<rect x="${(-bw / 2).toFixed(1)}" y="${(-bh / 2).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh}" rx="6" fill="${st.bg}" stroke="${st.border}" stroke-width="1.3"/>` +
-      `<text x="0" y="-1.5" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0f172a">${escapeXml(label)}</text>` +
-      `<text x="0" y="9" text-anchor="middle" font-size="7.5" fill="${st.color}">${escapeXml(sub)}</text>` +
+      eyelash +
+      `<rect x="${(-bw / 2).toFixed(1)}" y="${(-bh / 2).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh}" rx="7" fill="${st.bg}" stroke="${st.border}" stroke-width="1.4" filter="url(#mv-lig2d-shadow)"/>` +
+      extraDots +
+      `<text x="0" y="-2" text-anchor="middle" font-size="10" font-weight="700" fill="#0f172a">${escapeXml(label)}</text>` +
+      `<text x="0" y="9.5" text-anchor="middle" font-size="8" font-weight="600" fill="${st.color}">${escapeXml(sub)}</text>` +
       `</g>`,
     )
   }
 
-  // 底部图例
+  // 底部等分布局图例（永不溢出宽度）
   const legendKinds: InteractionKind[] = ['metal', 'salt_bridge', 'hbond', 'pi_stack', 'hydrophobic']
   const legendItems: string[] = []
-  let lx = 16
-  for (const k of legendKinds) {
+  const colW = (W - 36) / legendKinds.length
+  legendKinds.forEach((k, idx) => {
     const st = KIND_STYLE[k]
+    const lx = 18 + idx * colW
     const txt = `${st.label} (${counts[k]})`
     legendItems.push(
-      `<line x1="${lx}" y1="382" x2="${lx + 14}" y2="382" stroke="${st.color}" stroke-width="2" stroke-dasharray="${st.dash}"/>`,
-      `<text x="${lx + 18}" y="385" font-size="9" fill="#334155">${escapeXml(txt)}</text>`,
+      `<line x1="${lx.toFixed(1)}" y1="438" x2="${(lx + 15).toFixed(1)}" y2="438" stroke="${st.color}" stroke-width="2.2" stroke-dasharray="${st.dash}" stroke-linecap="round"/>`,
+      `<text x="${(lx + 20).toFixed(1)}" y="441.5" font-size="9.5" font-weight="500" fill="#334155">${escapeXml(txt)}</text>`,
     )
-    lx += txt.length * 5.2 + 30
-  }
+  })
 
   const titleText = `${data.name} · ${ligandLabel} 2D Interactions`
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">`,
-    `<rect width="${W}" height="${H}" rx="10" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>`,
-    `<text x="16" y="22" font-size="12" font-weight="700" fill="#0f172a">${escapeXml(titleText)}</text>`,
-    `<text x="${W - 16}" y="22" text-anchor="end" font-size="9.5" fill="#64748b">${residues.length} residues · ${ligHeavy.length} ligand heavy atoms</text>`,
-    `<circle cx="${CX}" cy="${CY}" r="94" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>`,
+    `<defs>`,
+    `<radialGradient id="mv-lig2d-halo" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#f1f5f9" stop-opacity="0.9"/><stop offset="100%" stop-color="#f8fafc" stop-opacity="0.2"/></radialGradient>`,
+    `<filter id="mv-lig2d-shadow" x="-15%" y="-15%" width="130%" height="140%"><feDropShadow dx="0" dy="1.5" stdDeviation="1.6" flood-color="#0f172a" flood-opacity="0.08"/></filter>`,
+    `</defs>`,
+    `<rect width="${W}" height="${H}" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>`,
+    `<text x="18" y="25" font-size="13" font-weight="700" fill="#0f172a">${escapeXml(titleText)}</text>`,
+    `<text x="${W - 18}" y="25" text-anchor="end" font-size="10" fill="#64748b">${residues.length} residues · ${ligHeavy.length} ligand heavy atoms</text>`,
+    `<circle cx="${CX}" cy="${CY}" r="118" fill="url(#mv-lig2d-halo)" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>`,
     ...edgeEls,
     ...bondLines,
     ...atomEls,
     ...badgeEls,
-    `<line x1="12" y1="368" x2="${W - 12}" y2="368" stroke="#f1f5f9" stroke-width="1"/>`,
+    `<line x1="16" y1="420" x2="${W - 16}" y2="420" stroke="#e2e8f0" stroke-width="1"/>`,
     ...legendItems,
     `</svg>`,
   ].join('')

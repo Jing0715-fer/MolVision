@@ -11,7 +11,7 @@ import type { RepConfig, Settings, RigidTransform } from './types'
 import { useViewsStore, type ViewBookmark } from './views-store'
 import { useMapStore } from './map-store'
 import { restoreSessionData, type SessionData, type SessionStructure, type SessionMap } from './session'
-import { apiFetch } from '@/lib/api/client-fetch'
+import { fetchStructureTextWithFallback } from './loader'
 
 const SHARE_FORMAT = 'molvision-share'
 /** base64url 编码后的长度上限（跨浏览器保守值：Firefox ~64KB / Safari ~80KB 之上留余量） */
@@ -275,23 +275,19 @@ export async function applyShareLinkFromText(text: string): Promise<boolean> {
 export async function applyShareSnapshot(snap: ShareSnapshot): Promise<number> {
   useMolStore.setState({ loading: true, loadingMsg: tt({ zh: '正在加载分享的会话…', en: 'Loading shared session…' }) })
   try {
-    const PDB_ID_RE = /^[0-9][A-Z0-9]{3}$/
+    const STRUCT_ID_RE = /^([0-9][A-Z0-9]{3}|AF[-:][A-Z0-9]{6,10})$/i
     const fetched: SessionStructure[] = []
     const okOrig: number[] = []  // snap.structures 中拉取成功的原始索引（重映射用）
     let failed = 0
     for (let i = 0; i < snap.structures.length; i++) {
       const ss = snap.structures[i]
-      if (!ss?.pdbId || !PDB_ID_RE.test(ss.pdbId) || !Array.isArray(ss.reps)) { failed++; continue }
+      if (!ss?.pdbId || !STRUCT_ID_RE.test(ss.pdbId.trim()) || !Array.isArray(ss.reps)) { failed++; continue }
       try {
-        const res = await apiFetch(`/api/pdb/${ss.pdbId}`)
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        const format = (res.headers.get('x-mol-format') as 'pdb' | 'cif') ?? ss.format ?? 'pdb'
-        const text = await res.text()
-        if (!text || text.length < 100) throw new Error('empty')
+        const out = await fetchStructureTextWithFallback(ss.pdbId)
         fetched.push({
-          name: ss.name || ss.pdbId,
-          format,
-          text,
+          name: ss.name || out.id,
+          format: out.format ?? ss.format ?? 'pdb',
+          text: out.text,
           reps: ss.reps,
           colorOverrides: ss.colorOverrides ?? {},
           // r99-f1 E：配色备份随链透传（旧链缺省 = 从未改色，undefined 语义一致）

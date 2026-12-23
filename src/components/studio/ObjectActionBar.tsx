@@ -28,11 +28,11 @@ function LetterButton({ letter, title, children, accent }: {
           aria-label={title}
           title={title}
           className={cn(
-            'relative flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[3px] border border-border/70 bg-muted/40',
-            'font-mono text-[10px] font-bold uppercase leading-none text-muted-foreground transition',
+            'relative flex h-[23px] w-[23px] shrink-0 cursor-pointer items-center justify-center rounded-[5px] border border-border/80 bg-muted/50',
+            'font-mono text-[10px] font-bold uppercase leading-none text-muted-foreground transition-all duration-150',
             'after:absolute after:-inset-[9px] after:content-[""]', // 44px 热区（负外扩）
-            'hover:border-foreground/30 hover:bg-accent hover:text-foreground active:scale-90',
-            'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary data-[state=open]:border-primary/60 data-[state=open]:bg-primary/10 data-[state=open]:text-primary',
+            'hover:border-primary/45 hover:bg-primary/10 hover:text-primary active:scale-90',
+            'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary data-[state=open]:border-primary/60 data-[state=open]:bg-primary/15 data-[state=open]:text-primary',
             accent,
           )}
         >
@@ -73,6 +73,8 @@ const COLOR_ITEMS: { label: DualText; cmd: string }[] = [
   { label: { zh: '二级结构', en: 'Secondary structure' }, cmd: 'color ss' },
   { label: { zh: 'B 因子', en: 'B-factor' }, cmd: 'color bfactor' },
   { label: { zh: '链序渐变', en: 'Chain-order spectrum' }, cmd: 'color spectrum' },
+  { label: { zh: '库仑静电势 ESP', en: 'Coulombic ESP' }, cmd: 'color esp' },
+  { label: { zh: '亲脂性 MLP', en: 'Lipophilicity MLP' }, cmd: 'color mlp' },
   { label: { zh: '口袋距离渐变', en: 'Pocket distance gradient' }, cmd: 'color pocket' },
   { label: { zh: 'SASA 暴露度', en: 'SASA exposure' }, cmd: 'color sasa' },
 ]

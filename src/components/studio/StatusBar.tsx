@@ -200,7 +200,7 @@ export function StatusBar() {
   })()
 
   return (
-    <footer className="instrument-bar flex h-7 shrink-0 items-center gap-2.5 px-3">
+    <footer className="instrument-bar flex h-8 shrink-0 items-center gap-2.5 pl-14 pr-3 sm:pl-16">
       {/* 结构读数（主分区：名称等宽加粗 + 统计） */}
       {st ? (
         <Readout label={t({ zh: '结构', en: 'structure' })}>

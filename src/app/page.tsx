@@ -56,23 +56,26 @@ export default function Home() {
           <Toolbar />
           <div className="relative flex min-h-0 flex-1">
             <LeftPanel />
-            <main className="relative min-w-0 flex-1" aria-label={t({ zh: '3D 分子视图', en: '3D molecular viewport' })}>
-              <MolViewer />
-              {/* 取景器 OSD 读数：活动结构 · 原子数 · 主表示法（相机取景框信息条，不拦截交互） */}
-              <ViewportHUD />
-              {/* 仪器取景框：四角刻度线（签名细节，不拦截交互） */}
-              <div aria-hidden className="pointer-events-none absolute inset-0 z-10">
-                <span className="corner-tick tl" />
-                <span className="corner-tick tr" />
-                <span className="corner-tick bl" />
-                <span className="corner-tick br" />
-              </div>
-              {/* 视口标定层：中心十字线 + 四边中点刻度（与取景框同族，不拦截交互） */}
-              <div aria-hidden className="viewport-reticle">
-                <span className="reticle-tick rt" />
-                <span className="reticle-tick rb" />
-                <span className="reticle-tick rl" />
-                <span className="reticle-tick rr" />
+            <main className="relative flex min-w-0 flex-1 bg-background p-1.5 sm:p-2" aria-label={t({ zh: '3D 分子视图', en: '3D molecular viewport' })}>
+              {/* 光学取景视窗：用细微暗色机壳倒角框住 3D 画布，消除纯白出版底与深色工作台直切的割裂感 */}
+              <div className="relative h-full w-full overflow-hidden rounded-xl ring-1 ring-foreground/[0.09] shadow-xs dark:ring-white/[0.10]">
+                <MolViewer />
+                {/* 取景器 OSD 读数：活动结构 · 原子数 · 主表示法（相机取景框信息条，不拦截交互） */}
+                <ViewportHUD />
+                {/* 仪器取景框：四角刻度线（签名细节，不拦截交互） */}
+                <div aria-hidden className="pointer-events-none absolute inset-0 z-10">
+                  <span className="corner-tick tl" />
+                  <span className="corner-tick tr" />
+                  <span className="corner-tick bl" />
+                  <span className="corner-tick br" />
+                </div>
+                {/* 视口标定层：中心十字线 + 四边中点刻度（与取景框同族，不拦截交互） */}
+                <div aria-hidden className="viewport-reticle">
+                  <span className="reticle-tick rt" />
+                  <span className="reticle-tick rb" />
+                  <span className="reticle-tick rl" />
+                  <span className="reticle-tick rr" />
+                </div>
               </div>
               <ConsoleBar />
               <AgentPanel />

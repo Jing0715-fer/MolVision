@@ -15,6 +15,7 @@ import { superposeStructures, quatToMatrix } from '../superpose'
 import { simulatePointMutation } from '../mutation'
 import { buildCompositeFigureSvg } from '../figure-composer'
 import { runAlanineScan } from '../alanine-scan'
+import { runSiteSaturationScan } from '../saturation-scan'
 import type { StructureData } from '../parser'
 
 const AA3_TO_1: Record<string, string> = {
@@ -303,6 +304,27 @@ export function getLigandContacts(args: GetLigandContactsArgs = {}): Record<stri
       }
     })
 
+  // 按链组装参与互作的蛋白残基侧链选择表达式（含 CA 使侧链棍与卡通主链无缝衔接）
+  const chainResNums = new Map<string, number[]>()
+  for (const [ri] of byRes.entries()) {
+    const r = data.residues[ri]
+    if (!r.polymer) continue
+    const ch = (r.chainId || '').trim()
+    let list = chainResNums.get(ch)
+    if (!list) { list = []; chainResNums.set(ch, list) }
+    list.push(r.resSeq)
+  }
+  const chainClauses: string[] = []
+  for (const [ch, nums] of chainResNums.entries()) {
+    const uniq = [...new Set(nums)].sort((a, b) => a - b)
+    if (!uniq.length) continue
+    const resiExpr = `resi ${uniq.join('+')}`
+    chainClauses.push(ch ? `(chain ${ch} and ${resiExpr})` : `(${resiExpr})`)
+  }
+  const sidechainSelector = chainClauses.length
+    ? `(${chainClauses.join(' or ')}) and (sidechain or name CA)`
+    : null
+
   return {
     structure: target.name,
     ligandExpr: ligExpr,
@@ -312,6 +334,14 @@ export function getLigandContacts(args: GetLigandContactsArgs = {}): Record<stri
     totalContactResidues: byRes.size,
     totalContactPairs: totalPairs,
     contactResidues: ranked,
+    ...(sidechainSelector ? {
+      sidechainSelector,
+      recommendedShowSidechainCommands: [
+        `show sticks, ${sidechainSelector}`,
+        `color element, ${sidechainSelector}`,
+      ],
+      visualHint: 'When visualizing ligand-protein interactions or measuring ligand-residue distances, run recommendedShowSidechainCommands so interacting protein sidechains are visibly rendered as sticks instead of bare cartoon.',
+    } : {}),
   }
 }
 
@@ -448,6 +478,28 @@ export function analyzeInterface(args: AnalyzeInterfaceArgs): Record<string, unk
     }
   }
 
+  // 按链组装参与界面互作的蛋白残基侧链选择表达式（含 CA 使侧链棍与卡通主链无缝衔接）
+  const buildSidechainSelector = (resIndices: number[]): string | null => {
+    const byChain = new Map<string, number[]>()
+    for (const ri of resIndices) {
+      const r = data.residues[ri]
+      if (!r || !r.polymer) continue
+      const ch = (r.chainId || '').trim()
+      let list = byChain.get(ch)
+      if (!list) { list = []; byChain.set(ch, list) }
+      list.push(r.resSeq)
+    }
+    const clauses: string[] = []
+    for (const [ch, nums] of byChain.entries()) {
+      const uniq = [...new Set(nums)].sort((a, b) => a - b)
+      if (!uniq.length) continue
+      const resiExpr = `resi ${uniq.join('+')}`
+      clauses.push(ch ? `(chain ${ch} and ${resiExpr})` : `(${resiExpr})`)
+    }
+    return clauses.length ? `(${clauses.join(' or ')}) and (sidechain or name CA)` : null
+  }
+  const interfaceSidechainSelector = buildSidechainSelector([...contacts.residuesA, ...contacts.residuesB])
+
   return {
     structure: target.name,
     exprA,
@@ -460,6 +512,14 @@ export function analyzeInterface(args: AnalyzeInterfaceArgs): Record<string, unk
     interfaceResiduesB: contacts.residuesB.slice(0, maxRes).map(fmtRes),
     closestPairs,
     ...(buriedSasa ? { buriedSasa } : {}),
+    ...(interfaceSidechainSelector ? {
+      interfaceSidechainSelector,
+      recommendedShowSidechainCommands: [
+        `show sticks, ${interfaceSidechainSelector}`,
+        `color element, ${interfaceSidechainSelector}`,
+      ],
+      visualHint: 'When visualizing protein-protein interface interactions, run recommendedShowSidechainCommands together with contacts/hbonds so interacting interface sidechains are visibly rendered as sticks.',
+    } : {}),
   }
 }
 
@@ -891,7 +951,7 @@ export function simulateMutation(args: {
   }
 }
 
-/** V3-B：出版级多面板复合图表合成（A: 3D视口 / B: 2D配体互作或Apo口袋 / C: 拉氏图 / D: 量化摘要） */
+/** V3-B / v5：出版级多面板复合图表合成（A: 3D视口 / B: Cryo-EM RSCC 或 PAE 热图或 2D 配体互作或 Apo 口袋 / C: 拉氏图 + MolProbity / D: 量化摘要） */
 export function composeFigure(args: {
   model?: string
   title?: string
@@ -900,6 +960,11 @@ export function composeFigure(args: {
   ligandExpr?: string
   targetExpr?: string
   includeLigand2D?: boolean
+  mapFit?: import('../map-store').MapFitReport | null
+  clashReport?: import('../clash').ClashReport | null
+  pae?: import('../pae').PaeMatrix | null
+  paeImage?: string
+  paeThreshold?: number
   footnote?: string
 }): { summary: Record<string, unknown>; dataUrl?: string; error?: string } {
   const resolved = resolveTargetStructure(args.model)
@@ -910,7 +975,7 @@ export function composeFigure(args: {
   let targetIndices: number[] | undefined
   let ligandLabel: string | undefined
 
-  if (args.includeLigand2D !== false) {
+  if (!args.mapFit && !args.pae && args.includeLigand2D !== false) {
     const named = buildNamedMasks(id, data)
     const ligExpr = args.ligandExpr?.trim()
     if (ligExpr) {
@@ -956,6 +1021,11 @@ export function composeFigure(args: {
     ligandIndices,
     targetIndices,
     ligandLabel,
+    mapFit: args.mapFit,
+    clashReport: args.clashReport,
+    pae: args.pae,
+    paeImage: args.paeImage,
+    paeThreshold: args.paeThreshold,
     footnote: args.footnote?.trim(),
   })
 
@@ -967,6 +1037,16 @@ export function composeFigure(args: {
       panels: fig.panels,
       ramaFavoredPercent: fig.ramaFavoredPercent,
       ramaOutlierCount: fig.ramaOutlierCount,
+      clashscore: fig.clashscore,
+      clashCount: fig.clashCount,
+      severeClashCount: fig.severeClashCount,
+      chainBreakCount: fig.chainBreakCount,
+      cisNonProCount: fig.cisNonProCount,
+      ...(fig.mapMeanRscc !== undefined ? { mapMeanRscc: fig.mapMeanRscc } : {}),
+      ...(fig.mapMeanSigma !== undefined ? { mapMeanSigma: fig.mapMeanSigma } : {}),
+      ...(fig.mapLowRsccCount !== undefined ? { mapLowRsccCount: fig.mapLowRsccCount } : {}),
+      ...(fig.paeDomainCount !== undefined ? { paeDomainCount: fig.paeDomainCount } : {}),
+      ...(fig.paeChainCount !== undefined ? { paeChainCount: fig.paeChainCount } : {}),
       svgBytes: fig.svg.length,
       note: 'Publication-grade 4-panel composite SVG generated and attached inline with download link.',
     },
@@ -1030,6 +1110,66 @@ export function scanAlanineHotspots(args: {
       ...(scan.hotspotSelectExpr ? { hotspotSelectExpr: scan.hotspotSelectExpr } : {}),
       svgBytes: scan.svg.length,
       note: 'Alanine scanning hotspot chart SVG generated and attached inline with download link.',
+    },
+  }
+}
+
+/** V5-B：单点 19-AA 饱和突变扫描（只读，评估目标残基全部 19 种替换并生成排序柱状图 SVG） */
+export function scanSiteSaturation(args: {
+  site?: string
+  chain?: string
+  resSeq?: number
+  title?: string
+  model?: string
+}): { summary: Record<string, unknown>; dataUrl?: string; error?: string } {
+  const resolved = resolveTargetStructure(args.model)
+  if ('error' in resolved) return { summary: resolved, error: resolved.error }
+  const { name, data } = resolved
+
+  let chain = args.chain?.trim().toUpperCase()
+  let resSeq = typeof args.resSeq === 'number' && Number.isFinite(args.resSeq) ? Math.round(args.resSeq) : NaN
+  if ((!Number.isFinite(resSeq) || !chain) && typeof args.site === 'string' && args.site.trim()) {
+    const raw = args.site.trim().replace(/\s+/g, '')
+    // 支持 A:H87 / A:87 / A87 / H87 / HIS87
+    const m = raw.match(/^(?:([A-Za-z0-9]):)?(?:[A-Za-z]{1,3})?(-?\d+)$/)
+    if (m) {
+      if (!chain && m[1]) chain = m[1].toUpperCase()
+      if (!Number.isFinite(resSeq)) resSeq = parseInt(m[2], 10)
+    }
+  }
+  if (!Number.isFinite(resSeq)) {
+    const error = 'Missing residue number. Provide site (e.g. "A:H87" or "A:58") or explicit chain + resSeq.'
+    return { summary: { error }, error }
+  }
+
+  const scan = runSiteSaturationScan(data, {
+    chain,
+    resSeq,
+    title: args.title?.trim(),
+  })
+  if ('error' in scan) return { summary: scan, error: scan.error }
+
+  return {
+    dataUrl: scan.dataUrl,
+    summary: {
+      structure: name,
+      site: scan.siteLabel,
+      chain: scan.chain,
+      resSeq: scan.resSeq,
+      wtResName: scan.wtResName,
+      burialState: scan.burialState,
+      wtInteractionCount: scan.wtInteractionCount,
+      toleratedCount: scan.toleratedCount,
+      mildCount: scan.mildCount,
+      destabilizingClashCount: scan.destabilizingClashCount,
+      destabilizingHBondCavityCount: scan.destabilizingHBondCavityCount,
+      bestTolerated: scan.bestTolerated,
+      mostDestabilizing: scan.mostDestabilizing,
+      mutations: scan.mutations,
+      selectExpr: scan.selectExpr,
+      focusCommand: scan.focusCommand,
+      svgBytes: scan.svg.length,
+      note: '19-AA site-saturation mutagenesis chart SVG generated and attached inline with download link.',
     },
   }
 }

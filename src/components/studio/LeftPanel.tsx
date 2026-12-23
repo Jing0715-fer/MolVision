@@ -94,13 +94,15 @@ export function LeftPanel() {
     try { localStorage.removeItem(PANEL_W_KEY) } catch { /* ignore */ }
   }
 
-  const activePanelLabel = PANELS.find(p => p.key === ui.panel)?.label
+  const activePanelObj = PANELS.find(p => p.key === ui.panel)
+  const ActivePanelIcon = activePanelObj?.icon
 
   const content = (inSheet: boolean) => (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-border/60 px-3">
-        <span className="mol-micro text-foreground/75">
-          {activePanelLabel ? t(activePanelLabel) : null}
+      <div className="flex h-10 shrink-0 items-center justify-between border-b border-border/70 bg-foreground/[0.02] px-3.5">
+        <span className="flex items-center gap-2 text-[11.5px] font-semibold tracking-[0.04em] text-foreground/90">
+          {ActivePanelIcon && <ActivePanelIcon className="h-3.5 w-3.5 text-primary" aria-hidden />}
+          {activePanelObj ? t(activePanelObj.label) : null}
         </span>
         <button
           onClick={() => {
@@ -110,7 +112,7 @@ export function LeftPanel() {
           }}
           aria-label={t({ zh: '折叠面板（点击左侧图标恢复）', en: 'Collapse the panel (click a left icon to reopen)' })}
           title={t({ zh: '折叠面板', en: 'Collapse panel' })}
-          className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition hover:bg-accent hover:text-foreground"
+          className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-foreground"
         >
           <ChevronLeft className="h-3.5 w-3.5" />
         </button>
@@ -133,14 +135,14 @@ export function LeftPanel() {
     <>
       {/* 桌面端 */}
       <aside className="hidden md:flex">
-        {/* 图标栏：分组发丝线 + 侧缘缺口激活态 */}
-        <nav className="flex w-11 shrink-0 flex-col items-center gap-0.5 border-r border-border bg-background py-2">
+        {/* 图标栏：微沉色槽 + 分组发丝线 + 侧缘缺口激活态 */}
+        <nav className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-border/80 bg-muted/40 py-2.5 dark:bg-background/95">
           {PANELS.map((p, i) => {
             const showSep = i > 0 && p.group !== PANELS[i - 1].group
             const active = ui.panel === p.key && ui.panelOpen
             return (
               <div key={p.key} className="flex w-full flex-col items-center">
-                {showSep && <div className="my-1.5 h-px w-5 bg-border" />}
+                {showSep && <div className="my-1.5 h-px w-5 bg-border/80" />}
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <button
@@ -148,10 +150,10 @@ export function LeftPanel() {
                       aria-label={t(p.label)}
                       title={t(p.label)}
                       className={cn(
-                        'relative flex h-8 w-8 items-center justify-center rounded-lg transition-all duration-150 active:scale-95',
+                        'relative flex h-8.5 w-8.5 cursor-pointer items-center justify-center rounded-lg transition-all duration-150 active:scale-95',
                         active
-                          ? 'bg-primary/10 text-primary'
-                          : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+                          ? 'bg-primary/14 text-primary shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] ring-1 ring-primary/25'
+                          : 'text-muted-foreground hover:bg-accent/80 hover:text-foreground',
                       )}
                     >
                       {active && <span className="rail-notch" />}
@@ -164,13 +166,13 @@ export function LeftPanel() {
             )
           })}
           <div className="mt-auto flex flex-col items-center gap-1 pt-2">
-            <div className="h-px w-5 bg-border" />
-            <span className="mol-micro select-none text-muted-foreground/40">MV</span>
+            <div className="h-px w-5 bg-border/80" />
+            <span className="mol-micro select-none text-muted-foreground/45">v5</span>
           </div>
         </nav>
-        {/* 面板内容（宽度可拖拽） */}
+        {/* 面板内容（独立于图标栏的柔和表面层次 + 宽度可拖拽） */}
         {ui.panelOpen && (
-          <div className="relative shrink-0 border-r border-border bg-background" style={{ width: panelW }}>
+          <div className="relative shrink-0 border-r border-border/80 bg-card/65 backdrop-blur-sm dark:bg-card/40" style={{ width: panelW }}>
             {content(false)}
             {/* 拖拽把手：悬停/拖拽时高亮 */}
             <div
@@ -212,7 +214,7 @@ export function LeftPanel() {
 
 export function PanelHint({ children }: { children: React.ReactNode }) {
   return (
-    <p className="mx-3 mb-2 rounded-md border border-border/50 bg-muted/40 px-2.5 py-2 text-[10.5px] leading-relaxed text-muted-foreground">
+    <p className="mx-3 mb-2.5 rounded-lg border border-border/60 bg-muted/45 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground dark:bg-foreground/[0.03]">
       {children}
     </p>
   )
@@ -221,9 +223,9 @@ export function PanelHint({ children }: { children: React.ReactNode }) {
 /** 分区标题：primary 刻线锚点 + 大写微标签（与工具栏/仪表条同一仪器语言） */
 export function SectionTitle({ children, right }: { children: React.ReactNode; right?: React.ReactNode }) {
   return (
-    <div className="flex items-center justify-between px-3 pt-3 pb-1.5">
-      <h3 className="mol-micro flex items-center gap-1.5 text-muted-foreground/85">
-        <span className="h-2.5 w-[2px] rounded-full bg-primary/70" aria-hidden />
+    <div className="flex items-center justify-between px-3 pt-3.5 pb-1.5">
+      <h3 className="mol-micro flex items-center gap-1.5 text-foreground/70">
+        <span className="h-2.5 w-[2.5px] rounded-full bg-primary" aria-hidden />
         {children}
       </h3>
       {right}

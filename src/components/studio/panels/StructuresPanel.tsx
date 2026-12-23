@@ -2,15 +2,17 @@
 
 // 结构面板：结构列表（卡片可折叠）、链、配体、对称伴侣、叠合
 import { useEffect, useState } from 'react'
-import { Eye, EyeOff, X, Boxes, Droplets, FlaskConical, Dna, TestTube, Combine, Undo2, ArrowRight, Target, Copy, ChevronDown, ChevronRight, ChevronsUpDown, Paintbrush, RotateCcw } from 'lucide-react'
+import { Eye, EyeOff, X, Boxes, Droplets, FlaskConical, Dna, TestTube, Combine, Undo2, ArrowRight, Target, Copy, ChevronDown, ChevronRight, ChevronsUpDown, Paintbrush, RotateCcw, SlidersHorizontal, Clapperboard } from 'lucide-react'
 import { toast } from 'sonner'
 import { engineRef, dataRegistry, useMolStore } from '@/lib/molecular/store'
 import { textRegistry } from '@/lib/molecular/text-registry'
+import { buildMorph } from '@/lib/molecular/morph'
+import { structureToPdbText } from '@/lib/molecular/pdbwriter'
 import type { StructureEntry } from '@/lib/molecular/types'
 import { spaceGroupInfo } from '@/lib/molecular/symmetry'
 import { useI18n, tt, loc, type DualText } from '@/i18n'
 import { cn } from '@/lib/utils'
-import { SectionTitle, PanelHint } from '../LeftPanel'
+import { SectionTitle } from '../LeftPanel'
 import { ObjectActionBar } from '../ObjectActionBar'
 import { Badge } from '@/components/ui/badge'
 import { Slider } from '@/components/ui/slider'
@@ -178,10 +180,13 @@ export function StructuresPanel() {
   const setActive = useMolStore(s => s.setActive)
   const setStructureVisible = useMolStore(s => s.setStructureVisible)
   const setUi = useMolStore(s => s.setUi)
+  const settings = useMolStore(s => s.settings)
+  const updateSettings = useMolStore(s => s.updateSettings)
   // 链/分子行选中态判定用：当前选择落在哪个链组（见下方 selChainIdx）
   const selection = useMolStore(s => s.selection)
   // 叠合工具状态（≥2 结构显示）
   const [spOpen, setSpOpen] = useState(false)
+  const [lastRmsd, setLastRmsd] = useState<{ pair: string; rmsd: number; matched: number } | null>(null)
   const [spMobile, setSpMobile] = useState<string | null>(null)   // 结构 id（null=自动第一个非活动）
   const [spMobChain, setSpMobChain] = useState('')                // ''=自动
   const [spRefChain, setSpRefChain] = useState('')                // ''=自动
@@ -346,27 +351,27 @@ export function StructuresPanel() {
             </div>
             {/* PyMOL 式对象动作条：A/S/H/L/C 五字母按钮（对象面板标志性交互，与命令行同源） */}
             {!collapsed.has(st.name) && (
-              <div className="mt-1 flex items-center justify-between gap-2 pl-7">
+              <div className="mt-1.5 flex items-center justify-between gap-2 pl-7">
                 <ObjectActionBar st={st} />
-                <span className="hidden shrink-0 font-mono text-[9px] leading-none text-muted-foreground/50 sm:inline">{t({ zh: 'PyMOL 对象面板', en: 'PyMOL object panel' })}</span>
               </div>
             )}
             {!collapsed.has(st.name) && (
-              /* r56：统计行从散落徽章改为单条仪器读数带（点分隔 + 统一 tabular-nums，消除「数据飘在空中」） */
-              <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-md bg-muted/45 px-2 py-[5px] font-mono text-[9.5px] leading-none tabular-nums text-muted-foreground dark:bg-white/[0.04]">
-                <span>{t({ zh: `${st.summary.atoms.toLocaleString(locale)} 原子`, en: `${st.summary.atoms.toLocaleString(locale)} atoms` })}</span>
+              /* 单行仪器读数带（精简掉冗余加载耗时，彻底消除 20ms 孤立折行） */
+              <div
+                className="mt-2 flex items-center gap-1.5 overflow-hidden rounded-md bg-muted/45 px-2 py-[5px] font-mono text-[9.5px] leading-none tabular-nums text-muted-foreground dark:bg-white/[0.04]"
+                title={t({ zh: `加载耗时 ${st.loadMs < 1 ? '<1' : st.loadMs.toFixed(0)} ms`, en: `Loaded in ${st.loadMs < 1 ? '<1' : st.loadMs.toFixed(0)} ms` })}
+              >
+                <span className="truncate">{t({ zh: `${st.summary.atoms.toLocaleString(locale)} 原子`, en: `${st.summary.atoms.toLocaleString(locale)} at` })}</span>
                 <span aria-hidden className="text-muted-foreground/30">·</span>
-                <span>{t({ zh: `${st.summary.residues.toLocaleString(locale)} 残基`, en: `${st.summary.residues.toLocaleString(locale)} residues` })}</span>
+                <span className="shrink-0">{t({ zh: `${st.summary.residues.toLocaleString(locale)} 残基`, en: `${st.summary.residues.toLocaleString(locale)} res` })}</span>
                 <span aria-hidden className="text-muted-foreground/30">·</span>
-                <span>{t({ zh: `${st.summary.chains} 链`, en: `${st.summary.chains} chains` })}</span>
+                <span className="shrink-0">{t({ zh: `${st.summary.chains} 链`, en: `${st.summary.chains} ch` })}</span>
                 {st.meta.resolution && (
                   <>
                     <span aria-hidden className="text-muted-foreground/30">·</span>
-                    <span>{st.meta.resolution} Å</span>
+                    <span className="shrink-0 text-primary/90">{st.meta.resolution} Å</span>
                   </>
                 )}
-                <span aria-hidden className="text-muted-foreground/30">·</span>
-                <span className="text-muted-foreground/75">{st.loadMs < 1 ? '<1' : st.loadMs.toFixed(0)} ms</span>
               </div>
             )}
             {collapsed.has(st.name) && st.summary.atoms > 0 && (
@@ -442,7 +447,7 @@ export function StructuresPanel() {
                 {t({ zh: '点击选链 · 色点上色', en: 'Click to select · dot to color' })}
               </span>
             }>{t({ zh: `链 (${st.chains.length})`, en: `Chains (${st.chains.length})` })}</SectionTitle>
-            <div className="mol-scroll max-h-56 space-y-0.5 overflow-y-auto px-3 py-1">
+            <div className="mol-scroll mx-3 max-h-52 space-y-0.5 overflow-y-auto rounded-xl border border-border/60 bg-foreground/[0.02] p-1">
               {rows.map((row, k) => {
                 if (row.kind === 'molecule') {
                   const { i, c, m, mi } = row
@@ -523,10 +528,10 @@ export function StructuresPanel() {
                         }
                       }}
                       className={cn(
-                        'flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left transition',
+                        'flex min-h-7 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left transition',
                         isChainSelected && selChainIdx.has(i)
-                          ? 'bg-primary/[0.07] shadow-[inset_2px_0_0_0_var(--primary)]'
-                          : 'hover:bg-accent/80',
+                          ? 'bg-primary/[0.08] shadow-[inset_2px_0_0_0_var(--primary)]'
+                          : 'hover:bg-accent/70',
                       )}
                       title={t({ zh: `选择此链组（${c.residues} 残基 · ${c.atoms} 原子）· 双击聚焦${dupId ? ' · 同链 ID 含多个链组，已按链组精确选择' : ''}`, en: `Select this chain group (${c.residues} residues · ${c.atoms} atoms) · double-click to focus${dupId ? ' · same chain ID spans several groups, selected precisely by group' : ''}` })}
                     >
@@ -641,21 +646,21 @@ export function StructuresPanel() {
                         />
                       </div>
                     ) : (
-                      <div className="flex gap-1">
+                      <div
+                        className="grid grid-cols-3 gap-1"
+                        title={t({ zh: '按 CRYST1 空间群生成晶格邻居（视觉副本，不参与拾取）；命令行：symmetry 20 / symmetry off', en: 'Generates lattice neighbors from the CRYST1 space group (visual copies, not pickable); command line: symmetry 20 / symmetry off' })}
+                      >
                         {[12, 20, 30].map(r => (
                           <button
                             key={r}
                             onClick={() => { setSymRadius(r); apply(r) }}
-                            className="flex-1 rounded-md border border-border px-1.5 py-1 font-mono text-[10px] font-medium tabular-nums text-muted-foreground transition hover:border-primary/50 hover:bg-primary/5 hover:text-primary"
+                            className="cursor-pointer rounded-lg border border-border/75 bg-card/70 px-2 py-1.5 font-mono text-[10.5px] font-medium tabular-nums text-muted-foreground transition hover:border-primary/50 hover:bg-primary/10 hover:text-primary"
                           >
                             {r} Å
                           </button>
                         ))}
                       </div>
                     )}
-                    <p className="text-[9px] leading-relaxed text-muted-foreground/70">
-                      {t({ zh: '按 CRYST1 空间群生成晶格邻居（视觉副本，不参与拾取）；命令行：symmetry 20 / symmetry off。设置随会话保存。', en: 'Generates lattice neighbors from the CRYST1 space group (visual copies, not pickable); command line: symmetry 20 / symmetry off. Saved with the session.' })}
-                    </p>
                   </div>
                 </>
               )
@@ -670,9 +675,9 @@ export function StructuresPanel() {
                     <FlaskConical className="h-3 w-3" /> {t({ zh: '配体', en: 'Ligands' })}
                   </span>
                 </SectionTitle>
-                <div className="space-y-1 px-3">
+                <div className="space-y-1.5 px-3">
                   {st.ligands.slice(0, 24).map(lg => (
-                    <div key={lg.resName} className="group/lg flex items-center gap-1">
+                    <div key={lg.resName} className="group/lg flex items-center gap-1.5 rounded-lg border border-border/65 bg-card/60 px-2 py-1.5 transition hover:border-primary/35">
                       <button
                         onClick={() => {
                           const store = useMolStore.getState()
@@ -696,24 +701,36 @@ export function StructuresPanel() {
                           useMolStore.getState().setSelection(st.id, idx)
                           toast.success(tt({ zh: `已选中首个 ${lg.resName} 分子拷贝`, en: `Selected the first ${lg.resName} molecule copy` }), { description: tt({ zh: `${mol.label} · ${mol.atoms} 原子 · 双击聚焦在序列条配体行`, en: `${mol.label} · ${mol.atoms} atoms · double-clicking the sequence-bar ligand row also focuses` }) })
                         }}
-                        className="rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums transition hover:border-primary/50 hover:bg-primary/5"
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left font-mono text-[11px] font-semibold tabular-nums text-foreground transition hover:text-primary"
                         title={t({ zh: `选择全部 ${lg.resName}（链 ${lg.chainIds}）· 双击仅选首个分子拷贝`, en: `Select all ${lg.resName} (chains ${lg.chainIds}) · double-click selects only the first molecule copy` })}
                       >
-                        {lg.resName}
-                        {lg.count > 1 && <span className="ml-0.5 text-muted-foreground">×{lg.count}</span>}
+                        <FlaskConical className="h-3 w-3 shrink-0 text-amber-500/85" aria-hidden />
+                        <span className="truncate">{lg.resName}</span>
+                        {lg.count > 1 && <span className="rounded bg-muted px-1 py-px text-[9.5px] font-normal text-muted-foreground">×{lg.count}</span>}
                       </button>
-                      {/* 口袋环境：一键选中该配体 4.5Å 内的完整残基（结合位点） */}
+                      {/* 口袋环境：一键选中该配体 4.5Å 内的完整残基、展示互作蛋白侧链并聚焦 */}
                       <button
                         onClick={() => {
                           const store = useMolStore.getState()
-                          const res = store.selectFromExpr(`byres (within 4.5 of resn ${lg.resName})`)
+                          const pocketExpr = `byres (within 4.5 of resn ${lg.resName})`
+                          const res = store.selectFromExpr(pocketExpr)
                           if (res.error) { toast.error(res.error); return }
-                          toast.success(tt({ zh: `${lg.resName} 结合口袋`, en: `${lg.resName} binding pocket` }), { description: tt({ zh: `${res.count.toLocaleString(loc())} 个原子（含周围残基）· 可直接着色/新建表示法`, en: `${res.count.toLocaleString(loc())} atoms (incl. surrounding residues) · color or create representations directly` }) })
+                          const sidechainExpr = `${pocketExpr} and polymer and (sidechain or name CA)`
+                          const cur = useMolStore.getState().structures.find(x => x.id === st.id)
+                          const hasSticks = cur?.reps.some(r => (r.type === 'sticks' || r.type === 'ballstick') && r.selection === sidechainExpr)
+                          if (!hasSticks) {
+                            store.addRep(st.id, { type: 'sticks', selection: sidechainExpr, colorScheme: 'element' })
+                          }
+                          const sel = useMolStore.getState().selection
+                          if (sel.structureId === st.id && sel.indices.length > 0) {
+                            engineRef.current?.fitView([{ structureId: st.id, indices: sel.indices }])
+                          }
+                          toast.success(tt({ zh: `${lg.resName} 结合口袋`, en: `${lg.resName} binding pocket` }), { description: tt({ zh: `${res.count.toLocaleString(loc())} 个原子 · 已显示周围 4.5Å 蛋白侧链并聚焦`, en: `${res.count.toLocaleString(loc())} atoms · interacting protein sidechains shown and focused` }) })
                         }}
-                        className="flex h-5 items-center gap-0.5 rounded-md border border-primary/40 bg-primary/5 px-1 text-[9px] font-medium text-primary opacity-80 transition hover:bg-primary/15 hover:opacity-100"
-                        title={t({ zh: `选择 ${lg.resName} 周围 4.5Å 结合口袋（含完整残基）`, en: `Select the 4.5 Å binding pocket around ${lg.resName} (whole residues)` })}
+                        className="flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-primary/35 bg-primary/10 px-2 text-[10px] font-medium text-primary transition hover:border-primary/60 hover:bg-primary/18"
+                        title={t({ zh: `选中并展示 ${lg.resName} 周围 4.5Å 互作蛋白侧链（棍状）并聚焦`, en: `Show interacting protein sidechains within 4.5 Å of ${lg.resName} as sticks and focus` })}
                       >
-                        <Target className="h-2.5 w-2.5" /> {t({ zh: '口袋', en: 'Pocket' })}
+                        <Target className="h-2.5 w-2.5" /> {t({ zh: '聚焦口袋', en: 'Pocket' })}
                       </button>
                     </div>
                   ))}
@@ -795,6 +812,7 @@ export function StructuresPanel() {
                       toast.error(tt({ zh: '叠合失败', en: 'Superposition failed' }), { description: res.error })
                       return
                     }
+                    setLastRmsd({ pair: `${mobile.name.slice(0, 6)}→${ref.name.slice(0, 6)}`, rmsd: res.rmsd, matched: res.matched })
                     toast.success(tt({ zh: `叠合完成：${mobile.name} → ${ref.name}`, en: `Superposed: ${mobile.name} → ${ref.name}` }), {
                       description: tt({ zh: `链 ${res.mobileChain} ↔ 链 ${res.refChain} · 匹配 ${res.matched} 对 CA · RMSD ${res.rmsd.toFixed(2)} Å`, en: `Chains ${res.mobileChain} ↔ ${res.refChain} · ${res.matched} CA pairs matched · RMSD ${res.rmsd.toFixed(2)} Å` }),
                     })
@@ -804,12 +822,146 @@ export function StructuresPanel() {
                   <Combine className="h-3.5 w-3.5" />
                   {t({ zh: '开始叠合', en: 'Superpose' })}
                 </button>
+                {lastRmsd && (
+                  <div className="flex items-center justify-between rounded-md border border-emerald-500/30 bg-emerald-500/8 px-2 py-1 font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                    <span className="truncate">{lastRmsd.pair}</span>
+                    <span className="font-semibold tabular-nums">RMSD {lastRmsd.rmsd.toFixed(2)} Å · {lastRmsd.matched} CA</span>
+                  </div>
+                )}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const st = useMolStore.getState()
+                      st.setActive(ref.id)
+                      st.applyColor('#38bdf8')
+                      st.setActive(mobile.id)
+                      st.applyColor('#fb923c')
+                      st.setActive(ref.id)
+                      toast.success(tt({ zh: `已双色区分：${ref.name}（天蓝） vs ${mobile.name}（琥珀橙）`, en: `Two-tone compare: ${ref.name} (sky) vs ${mobile.name} (orange)` }))
+                    }}
+                    className="flex items-center justify-center gap-1 rounded-md border border-border bg-background/60 px-2 py-1.5 text-[10.5px] font-medium text-foreground/85 transition hover:border-primary/40 hover:text-primary"
+                    title={t({ zh: '参考结构天蓝 + 移动结构琥珀橙，直观对比构象差异', en: 'Color reference sky-blue and mobile orange for instant visual comparison' })}
+                  >
+                    <Paintbrush className="h-3 w-3" /> {t({ zh: '双色对比', en: '2-Tone' })}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const refData = dataRegistry.get(ref.id)
+                      const mobData = dataRegistry.get(mobile.id)
+                      if (!refData || !mobData) return
+                      const t0 = performance.now()
+                      const morphName = `morph_${ref.name.slice(0, 4)}_${mobile.name.slice(0, 4)}`
+                      const r = buildMorph(refData, mobData, morphName, 30, true)
+                      if (!r.ok || !r.data) {
+                        toast.error(tt({ zh: 'Morph 形变生成失败', en: 'Morph failed' }), { description: r.error })
+                        return
+                      }
+                      const ms = performance.now() - t0
+                      const st = useMolStore.getState()
+                      const newId = st.addStructure(r.data, morphName, ms)
+                      textRegistry.set(newId, structureToPdbText(r.data))
+                      // 隐藏静态原结构以便清晰观赏形变轨迹
+                      if (ref.visible) st.toggleVisible(ref.id)
+                      if (mobile.visible) st.toggleVisible(mobile.id)
+                      setTimeout(() => engineRef.current?.playEnsemble(newId), 120)
+                      toast.success(tt({ zh: `Morph 形变动画已生成（${r.frames} 帧）`, en: `Morph animation created (${r.frames} frames)` }), {
+                        description: tt({ zh: `匹配 ${r.matchedResidues} 残基对${r.alignRmsd != null ? ` · RMSD ${r.alignRmsd.toFixed(2)} Å` : ''} · 底部播放条可一键录制 WebM`, en: `${r.matchedResidues} residue pairs${r.alignRmsd != null ? ` · RMSD ${r.alignRmsd.toFixed(2)} Å` : ''} · Record WebM from the bottom bar` }),
+                      })
+                    }}
+                    className="flex items-center justify-center gap-1 rounded-md border border-primary/40 bg-primary/10 px-2 py-1.5 text-[10.5px] font-medium text-primary transition hover:bg-primary/20"
+                    title={t({ zh: '在两结构间生成 30 帧精修 Morph 构象形变动画并自动播放', en: 'Generate a 30-frame refined Morph trajectory between the two structures' })}
+                  >
+                    <Clapperboard className="h-3 w-3" /> {t({ zh: 'Morph 形变', en: 'Morph' })}
+                  </button>
+                </div>
               </div>
             )}
           </>
         )
       })()}
-      <PanelHint>{t({ zh: '点击链选择（配体行按', en: 'Click a chain row to select (ligand rows select whole ' })}<b>{t({ zh: '分子', en: 'molecules' })}</b>{t({ zh: '精确选择，双击聚焦）；结构卡片点击切换活动结构；', en: ' precisely, double-click to focus); click a structure card to make it active;' })}{structures.length >= 2 ? t({ zh: '「叠合」按钮将此结构叠合到活动结构（superpose）。', en: ' the Superpose button superposes it onto the active structure (superpose).' }) : ''}</PanelHint>
+
+      {/* 快捷画布与渲染（填补左侧栏下半区视觉留白，高频参数免切标签页直达） */}
+      <SectionTitle right={
+        <button
+          onClick={() => setUi({ tab: 'scene' })}
+          className="text-[10px] text-muted-foreground transition hover:text-primary"
+        >
+          {t({ zh: '更多设置 →', en: 'Scene →' })}
+        </button>
+      }>
+        <span className="flex items-center gap-1">
+          <SlidersHorizontal className="h-3 w-3" /> {t({ zh: '画布与渲染', en: 'Quick stage' })}
+        </span>
+      </SectionTitle>
+      <div className="mx-3 space-y-2 rounded-xl border border-border/65 bg-foreground/[0.02] p-2.5 dark:bg-white/[0.02]">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[10.5px] text-muted-foreground">{t({ zh: '画布底色', en: 'Canvas' })}</span>
+          <div className="flex items-center gap-1.5">
+            {([
+              { hex: '#ffffff', label: { zh: '白底出版', en: 'White publication' } },
+              { hex: '#0f172a', label: { zh: '深海工作台', en: 'Deep slate studio' } },
+              { hex: '#05070b', label: { zh: '纯黑展示', en: 'Obsidian dark' } },
+            ] as const).map(sw => {
+              const active = settings.background.toLowerCase() === sw.hex
+              return (
+                <button
+                  key={sw.hex}
+                  onClick={() => updateSettings({ background: sw.hex, backgroundPinned: true })}
+                  className={cn(
+                    'h-5 w-5 cursor-pointer rounded-full border transition hover:scale-110',
+                    active
+                      ? 'scale-105 border-primary ring-2 ring-primary/35'
+                      : 'border-border/80 hover:border-foreground/50',
+                  )}
+                  style={{ backgroundColor: sw.hex }}
+                  title={t(sw.label)}
+                  aria-label={t(sw.label)}
+                />
+              )
+            })}
+          </div>
+        </div>
+        <div className="grid grid-cols-3 gap-1">
+          <button
+            onClick={() => updateSettings({ outline: !settings.outline })}
+            className={cn(
+              'cursor-pointer rounded-lg border px-1.5 py-1 text-[10.5px] font-medium transition',
+              settings.outline
+                ? 'border-primary/45 bg-primary/14 text-primary'
+                : 'border-border/65 bg-card/50 text-muted-foreground hover:border-border hover:text-foreground',
+            )}
+            title={t({ zh: '切换出版级轮廓描边', en: 'Toggle publication outline' })}
+          >
+            {t({ zh: '描边', en: 'Outline' })}
+          </button>
+          <button
+            onClick={() => updateSettings({ ssao: !settings.ssao })}
+            className={cn(
+              'cursor-pointer rounded-lg border px-1.5 py-1 text-[10.5px] font-medium transition',
+              settings.ssao
+                ? 'border-primary/45 bg-primary/14 text-primary'
+                : 'border-border/65 bg-card/50 text-muted-foreground hover:border-border hover:text-foreground',
+            )}
+            title={t({ zh: '切换 GTAO 环境光遮蔽', en: 'Toggle GTAO ambient occlusion' })}
+          >
+            {t({ zh: 'AO 遮蔽', en: 'AO' })}
+          </button>
+          <button
+            onClick={() => updateSettings({ spin: !settings.spin, ...(!settings.spin ? { rock: false } : {}) })}
+            className={cn(
+              'cursor-pointer rounded-lg border px-1.5 py-1 text-[10.5px] font-medium transition',
+              settings.spin
+                ? 'border-primary/45 bg-primary/14 text-primary'
+                : 'border-border/65 bg-card/50 text-muted-foreground hover:border-border hover:text-foreground',
+            )}
+            title={t({ zh: '切换自动旋转 (S)', en: 'Toggle auto-rotate (S)' })}
+          >
+            {t({ zh: '自动旋转', en: 'Spin' })}
+          </button>
+        </div>
+      </div>
 
       {/* 全部关闭确认 */}
       <AlertDialog open={confirmCloseAll} onOpenChange={setConfirmCloseAll}>
