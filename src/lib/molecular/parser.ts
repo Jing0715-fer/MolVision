@@ -100,6 +100,8 @@ export interface StructureData {
   rmsdMode?: 'dca' | 'rmsf'
   /** rmsdValues 色阶上限（Å，默认 5.0 或按 P95 自适应） */
   rmsdMax?: number
+  /** 逐原子序列保守性 ConSurf 等级（1=高度可变 → 9=高度保守；未覆盖或非聚合物为 NaN）。用于 color conservation 着色 */
+  conservationValues?: Float32Array
   /** NMR ensemble：多构象坐标帧（frames[0] 即初始坐标副本，长度与 atoms.positions 相同） */
   ensemble?: { frames: Float32Array[] }
   /** ensemble 来源标记：NMR 多模型（默认）/ morph 双构象插值 / multimorph 多态样条插值（UI 徽章区分显示） */

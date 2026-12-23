@@ -21,6 +21,8 @@ import { ClashValidationSection } from './ClashValidationSection'
 import { BfactorProfileSection } from './BfactorProfileSection'
 import { RmsdProfileSection } from './RmsdProfileSection'
 import { StabilizingNetSection } from './StabilizingNetSection'
+import { MutagenesisSection } from './MutagenesisSection'
+import { ConservationSection } from './ConservationSection'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 
@@ -958,6 +960,8 @@ export function AnalysisPanel() {
           <BfactorProfileSection />
           <RmsdProfileSection />
           <StabilizingNetSection />
+          <MutagenesisSection />
+          <ConservationSection />
         </>
       )}
 

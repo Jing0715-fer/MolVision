@@ -26,6 +26,7 @@ import { useContactStore } from './contacts-store'
 import { usePoreStore } from './pore-store'
 import { poreZoneColor, poreAxis, membraneWaist, membraneBeltCenter } from './pore'
 import { computeOrthoScaleBar, drawScaleBarOnCanvas } from './scale-bar'
+import { sampleLocResAtWorld, locResToLinearRgb, type LocResMapData, type LocResPalette } from './locres'
 import { superposeStructures, applyRigidTransform, recomputeBbox, type SuperposeResult } from './superpose'
 import {
   computeSasa, computeBuriedSasa, computeBuriedSasaArrays, sasaStats, compileRadii,
@@ -162,6 +163,13 @@ interface MapLayerState {
     label: string
     atomCount: number
     mode: 'chain' | 'model' | 'custom'
+  } | null
+  /** Cryo-EM 局部分辨率图（locres.mrc）逐顶点着色 */
+  localRes: {
+    map: LocResMapData
+    minA: number
+    maxA: number
+    palette: LocResPalette
   } | null
 }
 
@@ -4181,6 +4189,7 @@ export class MolEngine {
       meshes: [], wires: [], triangles: 0, truncated: false,
       zone: null,
       colorZone: null,
+      localRes: null,
     }
     this.rebuildMapMesh()
   }
@@ -4218,6 +4227,7 @@ export class MolEngine {
       if (!l.colorZone) return
       l.colorZone = null
     } else {
+      l.localRes = null
       l.colorZone = {
         centers: cz.centers,
         colors: cz.colors,
@@ -4226,6 +4236,30 @@ export class MolEngine {
         label: cz.label,
         atomCount: Math.floor(cz.centers.length / 3),
         mode: cz.mode,
+      }
+    }
+    this.applyMapColorZoneToAll()
+  }
+
+  /** 设置或清除 Cryo-EM 局部分辨率图（locres.mrc）逐顶点着色 */
+  setMapLocalResolution(lr: {
+    map: LocResMapData
+    minA: number
+    maxA: number
+    palette: LocResPalette
+  } | null) {
+    const l = this.mapLayer
+    if (!l || l.difference) return
+    if (!lr) {
+      if (!l.localRes) return
+      l.localRes = null
+    } else {
+      l.colorZone = null
+      l.localRes = {
+        map: lr.map,
+        minA: Math.max(0.5, lr.minA),
+        maxA: Math.max(lr.minA + 0.1, lr.maxA),
+        palette: lr.palette,
       }
     }
     this.applyMapColorZoneToAll()
@@ -4270,14 +4304,14 @@ export class MolEngine {
     if (patch.opacity !== undefined) l.opacity = patch.opacity
     if (patch.outerColor !== undefined) {
       l.outerColor = patch.outerColor
-      if (l.colorZone && l.dualContour) needRepaintCz = true
+      if ((l.colorZone || l.localRes) && l.dualContour) needRepaintCz = true
     }
     if (patch.outerOpacity !== undefined) l.outerOpacity = patch.outerOpacity
     if (patch.visible !== undefined) l.visible = patch.visible
     if (needRebuild) {
       this.rebuildMapMesh()
     } else {
-      const hasCz = Boolean(l.colorZone && !l.difference)
+      const hasCz = Boolean((l.colorZone || l.localRes) && !l.difference)
       for (let i = 0; i < l.meshes.length; i++) {
         const mesh = l.meshes[i]
         const role = (mesh.userData.mapRole as string | undefined) ?? (i === 0 ? 'pos' : 'neg')
@@ -4814,20 +4848,60 @@ export class MolEngine {
     }
     l.triangles = tris
     l.truncated = truncated
-    if (l.colorZone && !l.difference) {
+    if ((l.colorZone || l.localRes) && !l.difference) {
       this.applyMapColorZoneToAll()
     }
   }
 
   /**
-   * ChimeraX 风格 Color Zone 逐顶点着色：
-   * 利用空间哈希桶（桶边长 = max(2.0, radius) Å）为每个等值面/线框顶点在 O(1) 内找到半径内最近原子，
-   * 写入其线性 RGB 颜色；超出半径的未建模区域（如胶束/柔性区域）保持 baseColor。
+   * 统一密度图逐顶点着色（ChimeraX Color Zone 或 Cryo-EM 局部分辨率图 Local Resolution）：
    * 仅更新几何体 color 属性，无需重跑 Marching Cubes。
    */
   private applyMapColorZoneToAll() {
     const l = this.mapLayer
     if (!l) return
+    const lr = l.difference ? null : l.localRes
+    if (lr) {
+      const fb = new THREE.Color(l.color)
+      const rgb: [number, number, number] = [0, 0, 0]
+      const paintLocRes = (geo: THREE.BufferGeometry) => {
+        const posAttr = geo.getAttribute('position') as THREE.BufferAttribute | undefined
+        if (!posAttr) return
+        const vCount = posAttr.count
+        const outColors = new Float32Array(vCount * 3)
+        for (let v = 0; v < vCount; v++) {
+          const val = sampleLocResAtWorld(lr.map, posAttr.getX(v), posAttr.getY(v), posAttr.getZ(v))
+          if (Number.isFinite(val)) {
+            locResToLinearRgb(val, lr.minA, lr.maxA, lr.palette, rgb)
+            outColors[v * 3] = rgb[0]
+            outColors[v * 3 + 1] = rgb[1]
+            outColors[v * 3 + 2] = rgb[2]
+          } else {
+            outColors[v * 3] = fb.r
+            outColors[v * 3 + 1] = fb.g
+            outColors[v * 3 + 2] = fb.b
+          }
+        }
+        geo.setAttribute('color', new THREE.BufferAttribute(outColors, 3))
+      }
+      for (let i = 0; i < l.meshes.length; i++) {
+        const mesh = l.meshes[i]
+        paintLocRes(mesh.geometry)
+        const m = mesh.material as THREE.MeshStandardMaterial
+        m.vertexColors = true
+        m.color.set('#ffffff')
+        m.needsUpdate = true
+      }
+      for (let i = 0; i < l.wires.length; i++) {
+        const wire = l.wires[i]
+        paintLocRes(wire.geometry)
+        const m = wire.material as THREE.LineBasicMaterial
+        m.vertexColors = true
+        m.color.set('#ffffff')
+        m.needsUpdate = true
+      }
+      return
+    }
     const cz = l.difference ? null : l.colorZone
 
     if (!cz || cz.centers.length < 3) {

@@ -2,6 +2,19 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [5.2.0] — 2026-12-24
+
+Adds **Cryo-EM local resolution surface coloring (`locres`)**, **interactive in-silico mutagenesis & χ1 rotamer clash explorer (`MutagenesisSection`)**, and **ConSurf-style MSA sequence conservation 3D mapping (`color conservation`)** — still with zero extra npm dependencies.
+
+### Cryo-EM Local Resolution Surface Coloring
+- **Local Resolution Map Overlay (`locres.ts`, `map-load.ts`, `engine.ts`, `MapsPanel.tsx`, `ColorLegend.tsx`, `commands.ts`, `route.ts`)**: upload a `locres.mrc` / `.ccp4` local-resolution volume to color the primary Cryo-EM density isosurface and wireframe vertices via world-Å trilinear interpolation (filtering out `0` and sentinel background voxels, mutually exclusive with `Color Zone`); provides configurable `minA–maxA` Å range, 4 palettes (`chimerax` / `rainbow` / `viridis` / `rdbu`), a live floating Å color-bar in `ColorLegend`, and `map locres [range <min> <max> | palette <name> | off]` / `locres` CLI commands.
+
+### Interactive In-Silico Mutagenesis & Rotamer Clash Explorer
+- **Full χ1 Rotamer Enumeration & Interactive Panel (`mutation.ts`, `MutagenesisSection.tsx`, `AnalysisPanel.tsx`, `commands.ts`, `route.ts`)**: exports all ranked `RotamerCandidate` conformers and `useMutationStore`; adds a dedicated **Mutagenesis & Rotamer Explorer** section in `AnalysisPanel` with 1-click "Pick from selection", a 20-AA chemistry-grouped mutation grid, clickable χ1 rotamer switcher badges with color-coded clash counts updating the 3D side-chain + steric-clash overlay live, ΔVolume / ΔCharge / ΔKD & burial summary, lost/gained H-bond & salt-bridge diff, 1-click mutant `.pdb` download (`buildMutantPdbText`), and `mutate rotamer <n>` CLI switching.
+
+### Sequence Conservation 3D Mapping (ConSurf 1–9)
+- **MSA Conservation Parser, Scoring & 3D Mapping (`conservation.ts`, `parser.ts`, `colors.ts`, `ColorsPanel.tsx`, `ColorLegend.tsx`, `ConservationSection.tsx`, `AnalysisPanel.tsx`, `commands.ts`, `route.ts`)**: parses **FASTA**, **Clustal (`.aln`)**, and **Stockholm (`.sto`)** alignments; computes **Jensen-Shannon Divergence (BLOSUM62 background)** or **Shannon entropy** mapped to **ConSurf 1–9** grades (cyan `#10c8d1` → white → maroon `#8c1d40`); aligns MSA sequences to target chains via Needleman-Wunsch with optional propagation to homologous chains; adds the `'conservation'` `ColorScheme` (`color conservation|consurf`), a HiDPI interactive ConSurf bar chart with hover/drag-select synced to 3D, 1-click synthetic 16-seq demo MSA, high-conserved (`≥8`) / variable (`≤2`) selection, CSV export, and `conservation [demo|color|conserved|variable|csv|off]` CLI commands.
+
 ## [5.1.0] — 2026-12-24
 
 Adds **per-residue ΔCα conformational shift & RMSF profiling (`color rmsd`)**, **whole-protein stabilizing interaction networks (disulfide / salt bridge / π-π stacking)**, **two new 4-panel publication SVG modes**, **Cryo-EM rigid-body Fit-in-Map auto-alignment**, **dual MRC/CCP4 density difference maps (`Map Diff`)**, and **major 3D interaction upgrades (atom-dot + chemical-bond selection highlight & screen-space quaternion trackball rotation)** — still with zero extra npm dependencies.

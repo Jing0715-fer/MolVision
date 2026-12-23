@@ -1,6 +1,7 @@
 // 纯 TypeScript 本地单点突变效应模拟引擎（零外部依赖）：
 // 基于主链局部坐标系重建 20 种标准氨基酸侧链、采样经典 χ1 旋转异构体（rotamer），
 // 定量评估空间碰撞（steric clashes）、氢键/盐桥得失、体积/电荷/疏水性变化与埋藏度。
+import { create } from 'zustand'
 import { elementInfo } from './chemistry'
 import type { StructureData } from './parser'
 
@@ -412,12 +413,29 @@ function simulatePointMutationCore(
     ? [0]
     : [-60, 180, 60, -90, -30, 150, -150, 30, 90]
 
-  let bestScore = Infinity
-  let bestChi1: number | null = null
-  let bestClashes: ClashDetail[] = []
-  let bestMutInteractions: ResidueInteraction[] = []
-  let bestPlaced: Array<{ name: string; el: string; pos: Vec3 }> = []
-  let bestClashSegments: Array<{ a: Vec3; b: Vec3; severe: boolean; distance: number }> = []
+  const wt1 = AA3_TO_1[wtRes] ?? wtRes
+  const mut1 = AA3_TO_1[mutRes] ?? mutRes
+  const selectExpr = `(chain ${res.chainId} and resi ${res.resSeq})`
+  const mutationLabel = `${res.chainId}:${wt1}${res.resSeq}${mut1}`
+  const wtKeys = new Set(wtInteractions.map(x => `${x.partnerResidue}:${x.kind}`))
+
+  const buildBonds = (placedAtoms: Array<{ name: string; el: string; pos: Vec3 }>): Array<[Vec3, Vec3]> => {
+    const bonds: Array<[Vec3, Vec3]> = []
+    if (placedAtoms.length > 0) {
+      bonds.push([pCA, placedAtoms[0].pos])
+      for (let i = 0; i < placedAtoms.length; i++) {
+        for (let j = i + 1; j < placedAtoms.length; j++) {
+          const a = placedAtoms[i].pos
+          const b = placedAtoms[j].pos
+          const d = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+          if (d >= 0.8 && d <= 1.92) bonds.push([a, b])
+        }
+      }
+    }
+    return bonds
+  }
+
+  const rawCandidates: Array<Omit<RotamerCandidate, 'rank'>> = []
 
   for (const deg of chi1Angles) {
     const rad = (deg * Math.PI) / 180
@@ -465,22 +483,41 @@ function simulatePointMutationCore(
       }
     }
 
+    clashes.sort((a, b) => b.overlap - a.overlap)
     const mutInt = evalInteractions(placed, mutRes)
     const totalScore = penalty - mutInt.length * 1.5
-    if (totalScore < bestScore) {
-      bestScore = totalScore
-      bestChi1 = template.length <= 1 ? null : deg
-      bestClashes = clashes.sort((a, b) => b.overlap - a.overlap)
-      bestMutInteractions = mutInt
-      bestPlaced = placed.map(p => ({ name: p.name, el: p.el, pos: p.pos }))
-      bestClashSegments = clashSegs
-    }
+    const placedSlim = placed.map(p => ({ name: p.name, el: p.el, pos: p.pos }))
+    const mutKeys = new Set(mutInt.map(x => `${x.partnerResidue}:${x.kind}`))
+    const lostInt = wtInteractions.filter(x => !mutKeys.has(`${x.partnerResidue}:${x.kind}`))
+    const gainedInt = mutInt.filter(x => !wtKeys.has(`${x.partnerResidue}:${x.kind}`))
+    const severeCount = clashes.filter(c => c.severe).length
+
+    rawCandidates.push({
+      chi1Deg: template.length <= 1 ? null : deg,
+      score: Number(totalScore.toFixed(2)),
+      clashCount: clashes.length,
+      severeClashCount: severeCount,
+      worstOverlapAngstrom: clashes[0]?.overlap ?? 0,
+      clashes: clashes.slice(0, 12),
+      interactions: mutInt,
+      lostInteractions: lostInt,
+      gainedInteractions: gainedInt,
+      overlay: {
+        mutationLabel,
+        chain: res.chainId,
+        resSeq: res.resSeq,
+        mutResName: mutRes,
+        caPos: pCA,
+        atoms: placedSlim,
+        bonds: buildBonds(placedSlim),
+        clashes: clashSegs.slice(0, 24),
+      },
+    })
   }
 
-  const wtKeys = new Set(wtInteractions.map(x => `${x.partnerResidue}:${x.kind}`))
-  const mutKeys = new Set(bestMutInteractions.map(x => `${x.partnerResidue}:${x.kind}`))
-  const lostInteractions = wtInteractions.filter(x => !mutKeys.has(`${x.partnerResidue}:${x.kind}`))
-  const gainedInteractions = bestMutInteractions.filter(x => !wtKeys.has(`${x.partnerResidue}:${x.kind}`))
+  rawCandidates.sort((a, b) => a.score - b.score)
+  const rotamers: RotamerCandidate[] = rawCandidates.map((c, idx) => ({ ...c, rank: idx + 1 }))
+  const best = rotamers[0]
 
   const deltaVolumeA3 = (AA_VOLUME[mutRes] ?? 130) - (AA_VOLUME[wtRes] ?? 130)
   const deltaCharge = Number(((AA_CHARGE[mutRes] ?? 0) - (AA_CHARGE[wtRes] ?? 0)).toFixed(1))
@@ -488,42 +525,20 @@ function simulatePointMutationCore(
   const burialState: MutationSimulationResult['burialState'] =
     neighbors6A >= 42 ? 'buried' : neighbors6A >= 22 ? 'partially_buried' : 'exposed'
 
-  const severeClashCount = bestClashes.filter(c => c.severe).length
-  const worstOverlapAngstrom = bestClashes[0]?.overlap ?? 0
-
   let verdict: MutationSimulationResult['verdict'] = 'neutral_or_tolerated'
   let rationale = 'Minimal steric clash and preserved local interaction network; likely tolerated.'
-  if (severeClashCount > 0 || worstOverlapAngstrom >= 0.6) {
+  if (best.severeClashCount > 0 || best.worstOverlapAngstrom >= 0.6) {
     verdict = 'destabilizing_clash'
-    rationale = `Severe steric clash (${severeClashCount} severe, max overlap ${worstOverlapAngstrom} Å) remains even in the best χ1 rotamer; likely destabilizing unless backbone relaxes.`
-  } else if (lostInteractions.length > gainedInteractions.length && (lostInteractions.some(i => i.kind === 'metal' || i.kind === 'salt_bridge') || lostInteractions.length >= 2)) {
+    rationale = `Severe steric clash (${best.severeClashCount} severe, max overlap ${best.worstOverlapAngstrom} Å) remains even in the best χ1 rotamer; likely destabilizing unless backbone relaxes.`
+  } else if (best.lostInteractions.length > best.gainedInteractions.length && (best.lostInteractions.some(i => i.kind === 'metal' || i.kind === 'salt_bridge') || best.lostInteractions.length >= 2)) {
     verdict = 'destabilizing_hbond_or_cavity'
-    rationale = `Disrupts ${lostInteractions.length} native polar/coordination interaction(s) (${lostInteractions.map(i => `${i.partnerResidue} ${i.kind}`).join(', ')}); likely impairs stability or binding.`
+    rationale = `Disrupts ${best.lostInteractions.length} native polar/coordination interaction(s) (${best.lostInteractions.map(i => `${i.partnerResidue} ${i.kind}`).join(', ')}); likely impairs stability or binding.`
   } else if (burialState === 'buried' && deltaVolumeA3 <= -45) {
     verdict = 'destabilizing_hbond_or_cavity'
     rationale = `Creates a buried cavity (ΔVolume ${deltaVolumeA3} Å³) in the hydrophobic core; likely destabilizing.`
-  } else if (bestClashes.length > 0 || Math.abs(deltaCharge) >= 1 || lostInteractions.length > 0) {
+  } else if (best.clashCount > 0 || Math.abs(deltaCharge) >= 1 || best.lostInteractions.length > 0) {
     verdict = 'mild_perturbation'
-    rationale = `Moderate local adjustment (clashes: ${bestClashes.length}, ΔCharge: ${deltaCharge > 0 ? `+${deltaCharge}` : deltaCharge}, lost interactions: ${lostInteractions.length}).`
-  }
-
-  const wt1 = AA3_TO_1[wtRes] ?? wtRes
-  const mut1 = AA3_TO_1[mutRes] ?? mutRes
-  const selectExpr = `(chain ${res.chainId} and resi ${res.resSeq})`
-  const mutationLabel = `${res.chainId}:${wt1}${res.resSeq}${mut1}`
-
-  // 构建 3D 侧链共价键（CA–CB + 侧链内 0.8–1.92 Å 原子对，自动覆盖苯环/吲哚环/咪唑环等）
-  const bonds: Array<[Vec3, Vec3]> = []
-  if (bestPlaced.length > 0) {
-    bonds.push([pCA, bestPlaced[0].pos])
-    for (let i = 0; i < bestPlaced.length; i++) {
-      for (let j = i + 1; j < bestPlaced.length; j++) {
-        const a = bestPlaced[i].pos
-        const b = bestPlaced[j].pos
-        const d = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
-        if (d >= 0.8 && d <= 1.92) bonds.push([a, b])
-      }
-    }
+    rationale = `Moderate local adjustment (clashes: ${best.clashCount}, ΔCharge: ${deltaCharge > 0 ? `+${deltaCharge}` : deltaCharge}, lost interactions: ${best.lostInteractions.length}).`
   }
 
   const result: MutationSimulationResult = {
@@ -536,36 +551,40 @@ function simulatePointMutationCore(
     burialState,
     neighborHeavyAtomsWithin6A: neighbors6A,
     rotamersEvaluated: chi1Angles.length,
-    bestRotamerChi1Deg: bestChi1,
-    clashCount: bestClashes.length,
-    severeClashCount,
-    worstOverlapAngstrom,
-    clashes: bestClashes.slice(0, 10),
+    bestRotamerChi1Deg: best.chi1Deg,
+    clashCount: best.clashCount,
+    severeClashCount: best.severeClashCount,
+    worstOverlapAngstrom: best.worstOverlapAngstrom,
+    clashes: best.clashes.slice(0, 10),
     deltaVolumeA3,
     deltaCharge,
     deltaHydropathy,
     wtInteractions,
-    mutantInteractions: bestMutInteractions,
-    lostInteractions,
-    gainedInteractions,
+    mutantInteractions: best.interactions,
+    lostInteractions: best.lostInteractions,
+    gainedInteractions: best.gainedInteractions,
     verdict,
     rationale,
     selectExpr,
     focusCommand: `zoom byres(within 6 of ${selectExpr})`,
   }
 
-  const overlay: MutantOverlayGeometry = {
-    mutationLabel,
-    chain: res.chainId,
-    resSeq: res.resSeq,
-    mutResName: mutRes,
-    caPos: pCA,
-    atoms: bestPlaced,
-    bonds,
-    clashes: bestClashSegments.slice(0, 24),
-  }
+  return { result, overlay: best.overlay, rotamers }
+}
 
-  return { result, overlay }
+export interface RotamerCandidate {
+  /** 1-based 排序（1 = 最优低碰撞构象） */
+  rank: number
+  chi1Deg: number | null
+  score: number
+  clashCount: number
+  severeClashCount: number
+  worstOverlapAngstrom: number
+  clashes: ClashDetail[]
+  interactions: ResidueInteraction[]
+  lostInteractions: ResidueInteraction[]
+  gainedInteractions: ResidueInteraction[]
+  overlay: MutantOverlayGeometry
 }
 
 /** 模拟蛋白单点突变（含 χ1 旋转异构体搜索、空间碰撞检测与氢键/盐桥得失评估） */
@@ -580,10 +599,39 @@ export function simulatePointMutation(
 /** V4-B：计算突变体定量结果 + 3D 原位侧链与碰撞虚线叠层几何 */
 export function computeMutantOverlayGeometry(
   data: StructureData,
-  opts: { chain: string; resSeq: number; toRes: string },
-): { result: MutationSimulationResult; overlay: MutantOverlayGeometry } | { error: string } {
-  return simulatePointMutationCore(data, opts)
+  opts: { chain: string; resSeq: number; toRes: string; rotamerRank?: number },
+): { result: MutationSimulationResult; overlay: MutantOverlayGeometry; rotamers: RotamerCandidate[] } | { error: string } {
+  const r = simulatePointMutationCore(data, opts)
+  if ('error' in r) return r
+  if (opts.rotamerRank && opts.rotamerRank >= 1 && opts.rotamerRank <= r.rotamers.length) {
+    const picked = r.rotamers[opts.rotamerRank - 1]
+    return { result: r.result, overlay: picked.overlay, rotamers: r.rotamers }
+  }
+  return r
 }
+
+/** 交互式点突变与 Rotamer 浏览器全局状态（供 MutagenesisSection 与 CLI 共享同步） */
+export interface MutationStoreState {
+  structureId: string | null
+  result: MutationSimulationResult | null
+  rotamers: RotamerCandidate[]
+  activeRotamerIdx: number
+  setMutation: (structureId: string, result: MutationSimulationResult, rotamers: RotamerCandidate[], activeIdx?: number) => void
+  selectRotamer: (idx: number) => void
+  clear: () => void
+}
+
+export const useMutationStore = create<MutationStoreState>((set) => ({
+  structureId: null,
+  result: null,
+  rotamers: [],
+  activeRotamerIdx: 0,
+  setMutation: (structureId, result, rotamers, activeIdx = 0) =>
+    set({ structureId, result, rotamers, activeRotamerIdx: Math.max(0, Math.min(activeIdx, Math.max(0, rotamers.length - 1))) }),
+  selectRotamer: (idx) =>
+    set(s => ({ activeRotamerIdx: Math.max(0, Math.min(idx, Math.max(0, s.rotamers.length - 1))) })),
+  clear: () => set({ structureId: null, result: null, rotamers: [], activeRotamerIdx: 0 }),
+}))
 
 /** V5-B：将单点或多点最优旋转异构体突变侧链坐标回写到原结构，导出标准 PDB 文本（可供下游对接 / AF3 / Boltz 复核） */
 export function buildMutantPdbText(data: StructureData, overlays: MutantOverlayGeometry[]): string {

@@ -9,7 +9,8 @@ import { useMapStore } from '@/lib/molecular/map-store'
 import { useClashStore } from '@/lib/molecular/clash-store'
 import { runFitInMap, useFitInMapStore } from '@/lib/molecular/fit-in-map'
 import { useMapDiffStore } from '@/lib/molecular/map-diff'
-import { fetchAndComputeMap, fetchAndLoadEmdbMap, removeMap, setMapLook, loadMapBuffer, loadAndComputeMapDiff, restoreBaseMapFromDiff, setMapZoneFromIndices, clearMapZone, setMapColorZoneFromStructure, clearMapColorZone, evaluateMapModelFit, applyMapFitColoring, setMapFitColorMetric, clearMapFit, exportMapFitCsv } from '@/lib/molecular/map-load'
+import { useLocResStore, locResCssGradient, type LocResPalette } from '@/lib/molecular/locres'
+import { fetchAndComputeMap, fetchAndLoadEmdbMap, removeMap, setMapLook, loadMapBuffer, loadAndComputeMapDiff, restoreBaseMapFromDiff, loadLocalResolutionMap, updateLocalResolutionStyle, clearLocalResolutionMap, setMapZoneFromIndices, clearMapZone, setMapColorZoneFromStructure, clearMapColorZone, evaluateMapModelFit, applyMapFitColoring, setMapFitColorMetric, clearMapFit, exportMapFitCsv } from '@/lib/molecular/map-load'
 import { buildCompositeFigureSvg } from '@/lib/molecular/figure-composer'
 import { downloadSvg } from '@/lib/molecular/svg-export'
 import { mapFitCssColor } from '@/lib/molecular/colors'
@@ -71,6 +72,8 @@ export function MapsPanel() {
   const diffNormMode = useMapDiffStore(s => s.normMode)
   const setDiffNormMode = useMapDiffStore(s => s.setNormMode)
   const diffFileRef = useRef<HTMLInputElement>(null)
+  const locRes = useLocResStore()
+  const locResInputRef = useRef<HTMLInputElement>(null)
   const structures = useMolStore(s => s.structures)
   const activeId = useMolStore(s => s.activeId)
   const selection = useMolStore(s => s.selection)
@@ -929,6 +932,148 @@ export function MapsPanel() {
                 </div>
               )}
             </div>
+
+            {/* Cryo-EM 局部分辨率图着色（locres.mrc / .ccp4 按 Å 逐顶点上色） */}
+            {!info.difference && (
+              <div className="space-y-2 rounded-md border border-border/80 bg-muted/25 p-2.5">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="flex items-center gap-1.5 text-[11px] font-semibold text-foreground">
+                    <Palette className="h-3.5 w-3.5 text-sky-500" />
+                    {t({ zh: '局部分辨率着色 (LocRes)', en: 'Local Resolution Coloring' })}
+                  </span>
+                  {locRes.active && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearLocalResolutionMap()
+                        toast.success(tt({ zh: '已清除局部分辨率着色', en: 'Cleared local resolution coloring' }))
+                      }}
+                      className="flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-[9.5px] font-medium text-muted-foreground transition hover:border-primary/40 hover:text-foreground"
+                    >
+                      <RotateCcw className="h-2.5 w-2.5" />
+                      {t({ zh: '清除', en: 'Clear' })}
+                    </button>
+                  )}
+                </div>
+
+                <input
+                  ref={locResInputRef}
+                  type="file"
+                  accept=".mrc,.ccp4,.map"
+                  className="hidden"
+                  onChange={async e => {
+                    const file = e.target.files?.[0]
+                    e.target.value = ''
+                    if (!file) return
+                    const buf = await file.arrayBuffer()
+                    const res = loadLocalResolutionMap(buf, file.name)
+                    if (res.ok) toast.success(res.message)
+                    else toast.error(res.error)
+                  }}
+                />
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={locRes.busy}
+                    onClick={() => locResInputRef.current?.click()}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded border border-border bg-background px-2 py-1 text-[10.5px] font-medium text-foreground transition hover:border-sky-500/50 hover:text-sky-600 dark:hover:text-sky-400 disabled:opacity-50"
+                  >
+                    {locRes.busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Upload className="h-3 w-3" />}
+                    {locRes.active
+                      ? t({ zh: '更换 locres.mrc', en: 'Replace locres.mrc' })
+                      : t({ zh: '上传 locres.mrc / .ccp4', en: 'Upload locres.mrc / .ccp4' })}
+                  </button>
+                  {locRes.active && (
+                    <button
+                      type="button"
+                      onClick={() => updateLocalResolutionStyle({ minA: locRes.p5A, maxA: locRes.p95A })}
+                      title={t({ zh: '自动重置为 P5–P95 分辨率范围', en: 'Auto-fit P5–P95 Å range' })}
+                      className="rounded border border-border bg-background px-2 py-1 text-[10px] font-medium text-muted-foreground transition hover:border-primary/40 hover:text-foreground"
+                    >
+                      P5–P95
+                    </button>
+                  )}
+                </div>
+
+                {locRes.active && (
+                  <div className="space-y-1.5 rounded border border-border/60 bg-background/70 p-2 text-[10px]">
+                    <div className="truncate font-medium text-foreground" title={locRes.mapName}>
+                      {locRes.mapName}
+                    </div>
+                    <div className="h-2 w-full rounded-sm border border-border/50" style={{ background: locResCssGradient(locRes.palette) }} />
+                    <div className="flex items-center justify-between font-mono text-[9.5px] text-muted-foreground">
+                      <span>{locRes.minA.toFixed(1)} Å</span>
+                      <span>{((locRes.minA + locRes.maxA) / 2).toFixed(1)} Å</span>
+                      <span>{locRes.maxA.toFixed(1)} Å</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                      <label className="flex items-center justify-between gap-1 rounded border border-border/60 bg-background px-1.5 py-0.5">
+                        <span className="text-[9.5px] text-muted-foreground">Min Å</span>
+                        <input
+                          type="number"
+                          step="0.2"
+                          min="0.5"
+                          max="40"
+                          value={locRes.minA}
+                          onChange={e => {
+                            const v = parseFloat(e.target.value)
+                            if (Number.isFinite(v) && v >= 0.5) updateLocalResolutionStyle({ minA: v })
+                          }}
+                          className="w-12 bg-transparent text-right font-mono text-[10px] text-foreground outline-none"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-1 rounded border border-border/60 bg-background px-1.5 py-0.5">
+                        <span className="text-[9.5px] text-muted-foreground">Max Å</span>
+                        <input
+                          type="number"
+                          step="0.2"
+                          min="0.6"
+                          max="45"
+                          value={locRes.maxA}
+                          onChange={e => {
+                            const v = parseFloat(e.target.value)
+                            if (Number.isFinite(v) && v > locRes.minA) updateLocalResolutionStyle({ maxA: v })
+                          }}
+                          className="w-12 bg-transparent text-right font-mono text-[10px] text-foreground outline-none"
+                        />
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {(['chimerax', 'rainbow', 'viridis', 'rdbu'] as LocResPalette[]).map(pk => (
+                        <button
+                          key={pk}
+                          type="button"
+                          onClick={() => updateLocalResolutionStyle({ palette: pk })}
+                          className={cn(
+                            'rounded border px-1 py-0.5 text-[9.5px] font-medium transition',
+                            locRes.palette === pk
+                              ? 'border-sky-500/70 bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                              : 'border-border/70 bg-background text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          {pk === 'chimerax' ? 'CX' : pk === 'rainbow' ? 'RGB' : pk === 'viridis' ? 'Vir' : 'RdBu'}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1 pt-0.5 text-center font-mono text-[9.5px]">
+                      <div className="rounded bg-muted/40 py-0.5">
+                        <div className="text-[8.5px] text-muted-foreground">P5</div>
+                        <div className="font-semibold text-sky-600 dark:text-sky-400">{locRes.p5A} Å</div>
+                      </div>
+                      <div className="rounded bg-muted/40 py-0.5">
+                        <div className="text-[8.5px] text-muted-foreground">{t({ zh: '均值', en: 'Mean' })}</div>
+                        <div className="font-semibold text-foreground">{locRes.meanA} Å</div>
+                      </div>
+                      <div className="rounded bg-muted/40 py-0.5">
+                        <div className="text-[8.5px] text-muted-foreground">P95</div>
+                        <div className="font-semibold text-rose-600 dark:text-rose-400">{locRes.p95A} Å</div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* 刚体 Fit-in-Map 自动对齐精修（6-DOF 最大化重原子平均 σ 密度） */}
             {activeEntry && (

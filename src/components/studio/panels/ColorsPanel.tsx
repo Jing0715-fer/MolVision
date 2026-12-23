@@ -25,6 +25,7 @@ const SCHEMES: { key: ColorScheme; swatches: string[] }[] = [
   { key: 'residue', swatches: ['#f2c46d', '#8fd694', '#4fb3c6', '#e05d5d', '#c39bd3'] },
   { key: 'ss', swatches: ['#ff5e5b', '#ffd166', '#9aa3ad'] },
   { key: 'bfactor', swatches: ['#2c7bb6', '#66c2a5', '#f2c46d', '#e05d5d', '#b61515'] },
+  { key: 'conservation', swatches: ['#10c8d1', '#8ce0e3', '#f8fafc', '#d97296', '#8c1d40'] },
 ]
 
 export function ColorsPanel() {

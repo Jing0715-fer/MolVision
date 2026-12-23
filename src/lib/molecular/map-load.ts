@@ -14,6 +14,7 @@ import type { StructureData } from './parser'
 import { chainColor, computeAtomColors } from './colors'
 import { apiFetch } from '@/lib/api/client-fetch'
 import { computeDifferenceMap, useMapDiffStore, type DensityGridSnapshot, type MapDiffNormMode } from './map-diff'
+import { buildLocResMapData, useLocResStore, type LocResMapData, type LocResPalette } from './locres'
 
 /** 双图差分前的 Map A / Map B 快照（供一键还原与实时切换 Z-score / Raw 模式重算） */
 let _diffBaseMapA: DensityGridSnapshot | null = null
@@ -595,7 +596,9 @@ export async function fetchAndLoadEmdbMap(
 export function removeMap(): void {
   _diffBaseMapA = null
   _diffBaseMapB = null
+  _locResMap = null
   useMapDiffStore.getState().setActiveDiff(null)
+  useLocResStore.getState().clear()
   engineRef.current?.removeDensityMap()
   useMapStore.getState().setInfo(null)
 }
@@ -1403,4 +1406,86 @@ export function exportMapFitCsv(
   }
 
   return { ok: true, filename, rows: rep.residues.length }
+}
+
+/** 缓存当前加载的局部分辨率图（支持无重载调整 Å 范围与色带） */
+let _locResMap: LocResMapData | null = null
+
+/** 上传局部分辨率图（locres.mrc / .ccp4）并按局部分辨率（Å）给主密度图等值面逐顶点上色 */
+export function loadLocalResolutionMap(
+  buffer: ArrayBuffer,
+  name: string,
+  opts?: { minA?: number; maxA?: number; palette?: LocResPalette; downsample?: number; maxDim?: number },
+): { ok: true; message: string } | { ok: false; error: string } {
+  const eng = engineRef.current
+  if (!eng || !eng.getMapInfo()) {
+    return { ok: false, error: tt({ zh: '请先加载主 Cryo-EM 密度图，再上传局部分辨率图', en: 'Load a primary Cryo-EM density map first before applying a local resolution map' }) }
+  }
+  const info = eng.getMapInfo()
+  if (info?.difference) {
+    return { ok: false, error: tt({ zh: '差分图模式暂不支持局部分辨率着色，请先还原主密度图', en: 'Local resolution coloring is unavailable in difference-map mode — restore the primary map first' }) }
+  }
+  useLocResStore.getState().set({ busy: true, error: null })
+  try {
+    const parseOpts = opts?.downsample
+      ? { downsample: opts.downsample, allowTrailingBytes: true }
+      : { maxDim: opts?.maxDim === 0 ? undefined : (opts?.maxDim ?? 160), allowTrailingBytes: true }
+    const parsed = parseCcp4(buffer, parseOpts)
+    const lrMap = buildLocResMapData(parsed, name)
+    _locResMap = lrMap
+    const prev = useLocResStore.getState()
+    const minA = opts?.minA ?? lrMap.p5A
+    const maxA = opts?.maxA ?? lrMap.p95A
+    const palette = opts?.palette ?? prev.palette
+    eng.setMapLocalResolution({ map: lrMap, minA, maxA, palette })
+    useLocResStore.getState().set({
+      active: true,
+      busy: false,
+      error: null,
+      mapName: name,
+      minA,
+      maxA,
+      p5A: lrMap.p5A,
+      p95A: lrMap.p95A,
+      meanA: lrMap.meanA,
+      validVoxels: lrMap.validVoxels,
+      palette,
+    })
+    const msg = tt({
+      zh: `局部分辨率着色已应用（${name}：均值 ${lrMap.meanA} Å，色条 ${minA}–${maxA} Å）`,
+      en: `Local resolution coloring applied (${name}: mean ${lrMap.meanA} Å, scale ${minA}–${maxA} Å)`,
+    })
+    return { ok: true, message: msg }
+  } catch (e) {
+    const err = e instanceof Error ? e.message : String(e)
+    useLocResStore.getState().set({ busy: false, error: err })
+    return { ok: false, error: err }
+  }
+}
+
+/** 实时更新局部分辨率着色的分辨率范围（Å）或色带（无需重读文件） */
+export function updateLocalResolutionStyle(patch: {
+  minA?: number
+  maxA?: number
+  palette?: LocResPalette
+}): boolean {
+  const eng = engineRef.current
+  if (!eng || !_locResMap) return false
+  const cur = useLocResStore.getState()
+  const minA = Math.max(0.5, patch.minA ?? cur.minA)
+  const maxA = Math.max(minA + 0.1, patch.maxA ?? cur.maxA)
+  const palette = patch.palette ?? cur.palette
+  eng.setMapLocalResolution({ map: _locResMap, minA, maxA, palette })
+  useLocResStore.getState().set({ active: true, minA, maxA, palette })
+  return true
+}
+
+/** 清除局部分辨率图着色，恢复主密度图原色 */
+export function clearLocalResolutionMap(): boolean {
+  const eng = engineRef.current
+  _locResMap = null
+  useLocResStore.getState().clear()
+  if (!eng || !eng.getMapInfo()) return false
+  eng.setMapLocalResolution(null)
+  return true
 }

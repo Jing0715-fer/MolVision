@@ -10,8 +10,10 @@ import { useEnsembleStore } from './ensemble-store'
 import { useRecordStore } from './record-store'
 import { runContactAnalysis, runBuriedSasa, runCrossContactAnalysis, runCrossBuriedSasa } from './contacts'
 import { runPore, clearPore, HOLE_NARROW, HOLE_MAX_GREEN } from './pore'
-import { computeMutantOverlayGeometry, parseMutationShorthand, buildMutantPdbText, type MutantOverlayGeometry } from './mutation'
+import { computeMutantOverlayGeometry, parseMutationShorthand, buildMutantPdbText, useMutationStore, type MutantOverlayGeometry, type MutationSimulationResult, type RotamerCandidate } from './mutation'
 import { computeSurfacePotentialField } from './surface-potential'
+import { computeConservationReport, writeConservationToStructure, exportConservationCsv, generateDemoHomologMsa, useConservationStore } from './conservation'
+import { useLocResStore, type LocResPalette } from './locres'
 import { usePoreStore } from './pore-store'
 import { useContactStore } from './contacts-store'
 import { useSasaStore } from './sasa-store'
@@ -27,7 +29,7 @@ import type { StructureData } from './parser'
 import { structureToPdbText } from './pdbwriter'
 import { textRegistry } from './text-registry'
 import { evaluateSelection, maskToIndices } from './selection'
-import { fetchAndComputeMap, fetchAndLoadEmdbMap, removeMap, setMapLook, setMapZoneFromIndices, clearMapZone, setMapColorZoneFromStructure, clearMapColorZone, evaluateMapModelFit, setMapFitColorMetric, clearMapFit, exportMapFitCsv, restoreBaseMapFromDiff, recomputeMapDiffNorm } from './map-load'
+import { fetchAndComputeMap, fetchAndLoadEmdbMap, removeMap, setMapLook, setMapZoneFromIndices, clearMapZone, setMapColorZoneFromStructure, clearMapColorZone, evaluateMapModelFit, setMapFitColorMetric, clearMapFit, exportMapFitCsv, restoreBaseMapFromDiff, recomputeMapDiffNorm, updateLocalResolutionStyle, clearLocalResolutionMap } from './map-load'
 import { useMapDiffStore } from './map-diff'
 import { useMapStore } from './map-store'
 import { MAX_BOOKMARKS, useViewsStore } from './views-store'
@@ -101,6 +103,7 @@ const SCHEME_ALIASES: Record<string, ColorScheme> = {
   pocket: 'pocket', liganddist: 'pocket',
   mapfit: 'mapfit', map_fit: 'mapfit', densityfit: 'mapfit', bymapfit: 'mapfit',
   rmsd: 'rmsd', dca: 'rmsd', rmsf: 'rmsd', shift: 'rmsd',
+  conservation: 'conservation', consurf: 'conservation', conserv: 'conservation', byconservation: 'conservation',
 }
 
 /** 按残基实例分组（同一残基编号的原子归为一实例——如 4 个 HEM 各为一实例）*/
@@ -181,6 +184,9 @@ export const COMMAND_HELP: { cmd: string; cmdEn?: string; desc: DualText; exampl
   { cmd: 'net [scan|ss|salt|pipi|intra|inter|all|sticks|csv|off]', desc: { zh: '全蛋白分子内/界面二硫键、盐桥与 π-π 堆积网络 3D 可视化、筛选与 CSV 导出（别名 disulfide/saltbridge/pipi）', en: 'Whole-protein intra/inter-chain disulfide, salt-bridge & π-π stacking 3D network, filter & CSV export' }, example: 'net · net inter · net ss · net sticks · net csv' },
   { cmd: 'fitinmap [center|reset] / map fitinmap [center|reset]', desc: { zh: 'Cryo-EM 刚体 Fit-in-Map 自动对齐精修（6-DOF 最大化平均 σ 密度，支持质心居中与一键撤销）', en: 'Cryo-EM rigid-body Fit-in-Map auto-alignment (6-DOF max mean σ, center-first & revert)' }, example: 'fitinmap · fitinmap center · fitinmap reset' },
   { cmd: 'map diff [zscore|raw|reset|status] / mapdiff', desc: { zh: '双 MRC/CCP4 密度图局部差分控制：切换 Z-score σ / Raw 模式并重算、查看状态或一键还原基础图 A', en: 'Dual MRC/CCP4 Map Diff control: switch Z-score σ / Raw mode & recompute, check status, or restore map A' }, example: 'map diff · map diff raw · map diff zscore · map diff reset' },
+  { cmd: 'map locres [range <min> <max>|palette <名>|off] / locres', desc: { zh: 'Cryo-EM 局部分辨率图（Å）等值面着色控制：调整 Å 范围、切换色板（chimerax/rainbow/viridis/rdbu）或清除', en: 'Cryo-EM local resolution (Å) surface coloring control: range, palette (chimerax/rainbow/viridis/rdbu), or clear' }, example: 'locres · locres range 2.5 5.5 · locres palette rainbow · locres off' },
+  { cmd: 'mutate <链:原位新> | mutate rotamer <序号> | mutate save | mutate off', desc: { zh: '原位点突变 3D 侧链与碰撞预检，支持切换 χ1 旋转异构体序号、多点组合及导出突变体 PDB', en: 'In-silico mutagenesis 3D overlay & clash check with χ1 rotamer switching and mutant PDB export' }, example: 'mutate A:H58W · mutate rotamer 2 · mutate save · mutate off' },
+  { cmd: 'conservation [demo|color|conserved|variable|csv|off] / color conservation', desc: { zh: 'ConSurf 1–9 序列保守性 3D 着色：一键演示 MSA、按保守性着色、筛选高保守/高可变残基与导出 CSV', en: 'ConSurf 1–9 sequence conservation 3D mapping: demo MSA, color conservation, select conserved/variable & export CSV' }, example: 'conservation demo · color conservation · conservation conserved · conservation csv' },
   { cmd: 'contacts <exprA> | <exprB> [n]', desc: { zh: '界面接触检测（残基对+连线）', en: 'Interface contact detection (residue pairs + lines)' }, example: 'contacts chain A | chain B 4.0' },
   { cmd: 'interface <链A> <链B> [n]', cmdEn: 'interface <chainA> <chainB> [n]', desc: { zh: '链间界面快捷命令', en: 'Inter-chain interface shortcut' }, example: 'interface A B' },
   { cmd: 'xcontacts <A>:<expr> | <B>:<expr> [n]', desc: { zh: '跨结构接触（复合物界面，建议先 superpose）', en: 'Cross-structure contacts (complex interface; superpose first recommended)' }, example: 'xcontacts 1UBQ:chain A | 1D3Z:chain A 5.0' },
@@ -2130,7 +2136,22 @@ export function runCommand(raw: string): void {
     const first = (rest[0] ?? '').toLowerCase()
     if (!first || first === 'off' || first === 'clear' || first === 'reset' || first === '0') {
       engineRef.current?.setMutantOverlay(null)
+      useMutationStore.getState().clear()
       return ok(tt({ zh: '已清除 3D 突变侧链叠加层与碰撞虚线', en: 'Cleared 3D mutant side-chain overlay and clash lines' }))
+    }
+    if (first === 'rotamer' || first === 'rot') {
+      const ms = useMutationStore.getState()
+      if (!ms.result || !ms.rotamers.length) {
+        return err(tt({ zh: '当前无活动点突变——请先执行 mutate A:H58W 再切换旋转异构体', en: 'No active mutation — run mutate A:H58W before switching rotamers' }))
+      }
+      const rank = Number(rest[1])
+      if (!Number.isFinite(rank) || rank < 1 || rank > ms.rotamers.length) {
+        return err(tt({ zh: `请输入 1–${ms.rotamers.length} 之间的 Rotamer 序号`, en: `Specify a rotamer rank between 1 and ${ms.rotamers.length}` }))
+      }
+      const picked = ms.rotamers[Math.round(rank) - 1]
+      ms.selectRotamer(picked.rank - 1)
+      engineRef.current?.setMutantOverlay(picked.overlay)
+      return ok(tt({ zh: `已切换 ${ms.result.mutationLabel} 至 Rotamer #${picked.rank}（χ1=${picked.chi1Deg ?? 0}° · 碰撞 ${picked.clashCount}/${picked.severeClashCount} 严重）`, en: `Switched ${ms.result.mutationLabel} to rotamer #${picked.rank} (χ1=${picked.chi1Deg ?? 0}° · clashes ${picked.clashCount}/${picked.severeClashCount} severe)` }))
     }
     const st = useMolStore.getState()
     const activeId = st.activeId ?? st.structures[0]?.id
@@ -2180,18 +2201,23 @@ export function runCommand(raw: string): void {
 
     const overlays: MutantOverlayGeometry[] = []
     const summaries: string[] = []
+    let lastSingle: { result: MutationSimulationResult; rotamers: RotamerCandidate[] } | null = null
     for (const parsed of parsedList) {
       const res = computeMutantOverlayGeometry(data, parsed)
       if ('error' in res) return err(res.error)
       overlays.push(res.overlay)
+      lastSingle = { result: res.result, rotamers: res.rotamers }
       const r = res.result
       const chiStr = r.bestRotamerChi1Deg !== null ? `χ1=${r.bestRotamerChi1Deg}°` : '无 χ1'
       summaries.push(`${r.mutationLabel}（${chiStr} · 碰撞 ${r.clashCount}/${r.severeClashCount} 严重 · ${r.verdict}）`)
     }
+    if (lastSingle && activeId) {
+      useMutationStore.getState().setMutation(activeId, lastSingle.result, lastSingle.rotamers, 0)
+    }
     engineRef.current?.setMutantOverlay(overlays)
     return ok(tt({
-      zh: `3D 突变叠加已渲染（${overlays.length} 处）：${summaries.join('；')}；品红球棍为突变侧链、红虚线为严重碰撞；导出 PDB 用 mutate save，清除用 mutate off`,
-      en: `3D mutant overlay rendered (${overlays.length} site(s)): ${summaries.join('; ')}; magenta sticks = mutant side chain, red dashes = severe clashes; export PDB with mutate save, clear with mutate off`,
+      zh: `3D 突变叠加已渲染（${overlays.length} 处）：${summaries.join('；')}；可用 mutate rotamer <序号> 切换构象、mutate save 导出 PDB、mutate off 清除`,
+      en: `3D mutant overlay rendered (${overlays.length} site(s)): ${summaries.join('; ')}; switch with mutate rotamer <n>, export with mutate save, clear with mutate off`,
     }))
   }
 
@@ -2467,6 +2493,37 @@ export function runCommand(raw: string): void {
         zh: `Map Diff 当前模式：${ds.normMode === 'zscore' ? 'Z-score σ' : 'Raw'}（在 Maps 面板上传对比图 B 开始做差；支持 map diff zscore|raw|reset）`,
         en: `Map Diff mode: ${ds.normMode === 'zscore' ? 'Z-score σ' : 'Raw'} (upload map B in Maps panel; supports "map diff zscore|raw|reset")`,
       }))
+    }
+    if (sub === 'locres' || sub === 'localres') {
+      const arg1 = (parts[2] ?? '').toLowerCase()
+      const lr = useLocResStore.getState()
+      if (arg1 === 'off' || arg1 === 'clear' || arg1 === 'reset') {
+        clearLocalResolutionMap()
+        return ok(tt({ zh: '已清除局部分辨率表面着色', en: 'Cleared local resolution surface coloring' }))
+      }
+      if (arg1 === 'range' && parts.length >= 5) {
+        const lo = Number(parts[3]), hi = Number(parts[4])
+        if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= lo) {
+          return err(tt({ zh: '用法：map locres range <最小Å> <最大Å>（如 map locres range 2.5 5.5）', en: 'Usage: map locres range <minA> <maxA> (e.g. map locres range 2.5 5.5)' }))
+        }
+        updateLocalResolutionStyle({ minA: lo, maxA: hi })
+        return ok(tt({ zh: `局部分辨率色阶范围已设为 ${lo.toFixed(1)}–${hi.toFixed(1)} Å`, en: `Local resolution range set to ${lo.toFixed(1)}–${hi.toFixed(1)} Å` }))
+      }
+      if (arg1 === 'palette' || arg1 === 'color') {
+        const p = (parts[3] ?? '').toLowerCase() as LocResPalette
+        if (!['chimerax', 'rainbow', 'viridis', 'rdbu'].includes(p)) {
+          return err(tt({ zh: '支持色板：chimerax | rainbow | viridis | rdbu', en: 'Supported palettes: chimerax | rainbow | viridis | rdbu' }))
+        }
+        updateLocalResolutionStyle({ palette: p })
+        return ok(tt({ zh: `局部分辨率色板已切换为 ${p}`, en: `Local resolution palette switched to ${p}` }))
+      }
+      if (lr.active) {
+        return ok(tt({
+          zh: `局部分辨率着色（${lr.fileName}）：范围 ${lr.minA.toFixed(1)}–${lr.maxA.toFixed(1)} Å · 色板 ${lr.palette}（可用 map locres range <min> <max> / palette <名> / off）`,
+          en: `Local resolution (${lr.fileName}): ${lr.minA.toFixed(1)}–${lr.maxA.toFixed(1)} Å · palette ${lr.palette} (use map locres range / palette / off)`,
+        }))
+      }
+      return ok(tt({ zh: '未加载局部分辨率图——请在 Maps 面板上传 locres.mrc/.ccp4', en: 'No local resolution map loaded — upload locres.mrc/.ccp4 in Maps panel' }))
     }
     if (sub === 'fitinmap' || sub === 'align' || sub === 'dock') {
       const s = useMolStore.getState()
@@ -3583,6 +3640,112 @@ export function runCommand(raw: string): void {
       zh: `Map Diff 当前模式：${ds.normMode === 'zscore' ? 'Z-score σ' : 'Raw'}（在 Maps 面板上传对比图 B 开始做差；支持 mapdiff zscore|raw|reset）`,
       en: `Map Diff mode: ${ds.normMode === 'zscore' ? 'Z-score σ' : 'Raw'} (upload map B in Maps panel; supports "mapdiff zscore|raw|reset")`,
     }))
+  }
+
+  if (cmd === 'locres' || cmd === 'localres') {
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    const lr = useLocResStore.getState()
+    if (arg1 === 'off' || arg1 === 'clear' || arg1 === 'reset') {
+      clearLocalResolutionMap()
+      return ok(tt({ zh: '已清除局部分辨率表面着色', en: 'Cleared local resolution surface coloring' }))
+    }
+    if (arg1 === 'range' && parts.length >= 4) {
+      const lo = Number(parts[2]), hi = Number(parts[3])
+      if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= lo) {
+        return err(tt({ zh: '用法：locres range <最小Å> <最大Å>', en: 'Usage: locres range <minA> <maxA>' }))
+      }
+      updateLocalResolutionStyle({ minA: lo, maxA: hi })
+      return ok(tt({ zh: `局部分辨率色阶范围已设为 ${lo.toFixed(1)}–${hi.toFixed(1)} Å`, en: `Local resolution range set to ${lo.toFixed(1)}–${hi.toFixed(1)} Å` }))
+    }
+    if (arg1 === 'palette' || arg1 === 'color') {
+      const p = (parts[2] ?? '').toLowerCase() as LocResPalette
+      if (!['chimerax', 'rainbow', 'viridis', 'rdbu'].includes(p)) {
+        return err(tt({ zh: '支持色板：chimerax | rainbow | viridis | rdbu', en: 'Supported palettes: chimerax | rainbow | viridis | rdbu' }))
+      }
+      updateLocalResolutionStyle({ palette: p })
+      return ok(tt({ zh: `局部分辨率色板已切换为 ${p}`, en: `Local resolution palette switched to ${p}` }))
+    }
+    if (lr.active) {
+      return ok(tt({
+        zh: `局部分辨率着色（${lr.fileName}）：范围 ${lr.minA.toFixed(1)}–${lr.maxA.toFixed(1)} Å · 色板 ${lr.palette}`,
+        en: `Local resolution (${lr.fileName}): ${lr.minA.toFixed(1)}–${lr.maxA.toFixed(1)} Å · palette ${lr.palette}`,
+      }))
+    }
+    return ok(tt({ zh: '未加载局部分辨率图——请在 Maps 面板上传 locres.mrc/.ccp4', en: 'No local resolution map loaded — upload locres.mrc/.ccp4 in Maps panel' }))
+  }
+
+  if (cmd === 'conservation' || cmd === 'consurf') {
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    const st = useMolStore.getState()
+    const activeId = st.activeId
+    const data = activeId ? dataRegistry.get(activeId) : undefined
+    const cs = useConservationStore.getState()
+    if (arg1 === 'off' || arg1 === 'clear' || arg1 === 'reset') {
+      cs.clear()
+      return ok(tt({ zh: '已清除序列保守性分析结果', en: 'Cleared sequence conservation analysis' }))
+    }
+    if (!data || !activeId) return err(tt({ zh: '请先加载结构再执行 conservation', en: 'Load a structure before running conservation' }))
+    if (arg1 === 'demo') {
+      const chainArg = parts[2]?.toUpperCase()
+      const demo = generateDemoHomologMsa(data, chainArg)
+      if (!demo) return err(tt({ zh: '当前结构不含蛋白链', en: 'Active structure has no protein chains' }))
+      const report = computeConservationReport(data, demo, {
+        structureId: activeId,
+        chainId: chainArg,
+        metric: cs.metric,
+        applyToHomologs: cs.applyToHomologs,
+        sourceName: 'Synthetic Demo MSA',
+      })
+      writeConservationToStructure(data, report)
+      cs.setResult(activeId, report)
+      st.applyColor('conservation')
+      return ok(tt({
+        zh: `已生成 16 条演示同源 MSA 并应用 color conservation：链 ${report.appliedChains.join(',')} · 均值 ${report.meanGrade.toFixed(1)}/9 · 高保守(≥8) ${report.conservedCount} 残基`,
+        en: `Generated 16-seq demo MSA & applied color conservation: chain(s) ${report.appliedChains.join(',')} · mean ${report.meanGrade.toFixed(1)}/9 · conserved(≥8) ${report.conservedCount} res`,
+      }))
+    }
+    const report = cs.structureId === activeId ? cs.report : null
+    if (arg1 === 'color') {
+      if (!data.conservationValues) return err(tt({ zh: '尚未计算序列保守性——请在分析面板上传 MSA 或运行 conservation demo', en: 'No conservation scores yet — upload an MSA in Analysis panel or run conservation demo' }))
+      st.applyColor('conservation')
+      return ok(tt({ zh: '已按序列保守性（ConSurf 1–9）着色', en: 'Colored by sequence conservation (ConSurf 1–9)' }))
+    }
+    if ((arg1 === 'conserved' || arg1 === 'variable') && report) {
+      const atoms: number[] = []
+      let cnt = 0
+      for (const r of report.residues) {
+        if (arg1 === 'conserved' ? r.grade >= 8 : r.grade <= 2) {
+          cnt++
+          const res = data.residues[r.resIndex]
+          if (res) for (let k = res.atomStart; k < res.atomEnd; k++) atoms.push(k)
+        }
+      }
+      if (!atoms.length) return err(tt({ zh: '未找到符合阈值的残基', en: 'No residues match threshold' }))
+      st.setSelection(activeId, atoms)
+      st.focusSelection()
+      return ok(tt({
+        zh: arg1 === 'conserved' ? `已选中 ${cnt} 个高保守残基 (ConSurf ≥ 8)` : `已选中 ${cnt} 个高可变残基 (ConSurf ≤ 2)`,
+        en: arg1 === 'conserved' ? `Selected ${cnt} conserved residues (ConSurf ≥ 8)` : `Selected ${cnt} variable residues (ConSurf ≤ 2)`,
+      }))
+    }
+    if (arg1 === 'csv' && report) {
+      const csv = exportConservationCsv(report)
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${data.name.replace(/\.[^.]+$/, '')}_conservation_${report.chainId}.csv`
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(url), 5000)
+      return ok(tt({ zh: '已导出序列保守性打分 CSV', en: 'Exported conservation CSV' }))
+    }
+    if (report) {
+      return ok(tt({
+        zh: `序列保守性（${report.sourceName}，${report.msaCount} 条序列）：链 ${report.appliedChains.join(',')} · 均值 ${report.meanGrade.toFixed(1)}/9 · 高保守(≥8) ${report.conservedCount} · 高可变(≤2) ${report.variableCount}`,
+        en: `Conservation (${report.sourceName}, ${report.msaCount} seqs): chain(s) ${report.appliedChains.join(',')} · mean ${report.meanGrade.toFixed(1)}/9 · conserved(≥8) ${report.conservedCount} · variable(≤2) ${report.variableCount}`,
+      }))
+    }
+    return ok(tt({ zh: '请在分析面板上传 MSA 文件（FASTA/Clustal/Stockholm），或运行 conservation demo 立即预览 ConSurf 着色', en: 'Upload an MSA (FASTA/Clustal/Stockholm) in Analysis panel, or run "conservation demo" to preview ConSurf coloring' }))
   }
 
   if (cmd === 'contacts' || cmd === 'contact' || cmd === 'clash') {

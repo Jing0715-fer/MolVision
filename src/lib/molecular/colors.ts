@@ -6,7 +6,7 @@ import { maxAtomSasa } from './sasa'
 import { computeSurfacePotentialField } from './surface-potential'
 import type { DualText } from '@/i18n'
 
-export type ColorScheme = 'element' | 'chain' | 'spectrum' | 'residue' | 'ss' | 'bfactor' | 'sasa' | 'hydrophobicity' | 'esp' | 'mlp' | 'uniform' | 'pocket' | 'mapfit' | 'rmsd'
+export type ColorScheme = 'element' | 'chain' | 'spectrum' | 'residue' | 'ss' | 'bfactor' | 'sasa' | 'hydrophobicity' | 'esp' | 'mlp' | 'uniform' | 'pocket' | 'mapfit' | 'rmsd' | 'conservation'
 
 export const COLOR_SCHEME_LABELS: Record<ColorScheme, DualText> = {
   element: { zh: '元素 (CPK)', en: 'Element (CPK)' },
@@ -23,6 +23,7 @@ export const COLOR_SCHEME_LABELS: Record<ColorScheme, DualText> = {
   pocket: { zh: '口袋 (配体距离)', en: 'Pocket (ligand distance)' },
   mapfit: { zh: '密度拟合 (Map Fit)', en: 'Density fit (Map Fit)' },
   rmsd: { zh: '构象位移 (ΔCα/RMSF)', en: 'Conformational shift (ΔCα/RMSF)' },
+  conservation: { zh: '序列保守性 (ConSurf)', en: 'Sequence conservation (ConSurf)' },
 }
 
 /** 链调色板：黄金角 HSL，稳定可复现 */
@@ -159,6 +160,31 @@ export function rmsdColor(val: number, maxVal = RMSD_DEFAULT_MAX): THREE.Color {
 /** 残基构象位移（Å）→ CSS #rrggbb */
 export function rmsdCssColor(val: number, maxVal = RMSD_DEFAULT_MAX): string {
   return '#' + rmsdColor(val, maxVal).getHexString()
+}
+
+/** 序列保守性 ConSurf 1–9 渐变停靠点（1 高度可变青 → 5 中等白 → 9 高度保守酒红） */
+export const CONSERVATION_STOPS: [number, string][] = [
+  [0.0, '#10c8d1'], [0.25, '#8ce0e3'], [0.5, '#f8fafc'], [0.75, '#d97296'], [1.0, '#8c1d40'],
+]
+
+/** ConSurf 等级（1..9）→ THREE.Color（NaN 表示未覆盖/非聚合物，返回中性灰） */
+export function conservationColor(grade: number): THREE.Color {
+  if (!Number.isFinite(grade)) return new THREE.Color('#cbd5e1')
+  const t = Math.max(0, Math.min(1, (grade - 1) / 8))
+  const c = new THREE.Color()
+  for (let i = 0; i < CONSERVATION_STOPS.length - 1; i++) {
+    const [t0, c0] = CONSERVATION_STOPS[i]
+    const [t1, c1] = CONSERVATION_STOPS[i + 1]
+    if (t >= t0 && t <= t1) {
+      return c.set(c0).lerp(new THREE.Color(c1), (t - t0) / (t1 - t0))
+    }
+  }
+  return c.set(CONSERVATION_STOPS[CONSERVATION_STOPS.length - 1][1])
+}
+
+/** ConSurf 等级（1..9）→ CSS #rrggbb */
+export function conservationCssColor(grade: number): string {
+  return '#' + conservationColor(grade).getHexString()
 }
 
 /** 口袋方案里配体碳的专属色（鲜绿）——与距离渐变紫粉、杂原子黄蓝红、铁锈橙全部拉开 */
@@ -424,6 +450,17 @@ export function computeAtomColors(
     const maxVal = structure.rmsdMax ?? RMSD_DEFAULT_MAX
     for (let i = 0; i < n; i++) {
       const c = vals ? rmsdColor(vals[i], maxVal) : fallback
+      out[i * 3] = c.r; out[i * 3 + 1] = c.g; out[i * 3 + 2] = c.b
+    }
+    return out
+  }
+
+  if (scheme === 'conservation') {
+    // 序列保守性 ConSurf 1–9：高度可变青 → 中等浅白 → 高度保守酒红（需先计算 MSA 保守性，否则中性灰）
+    const fallback = new THREE.Color('#cbd5e1')
+    const vals = structure.conservationValues
+    for (let i = 0; i < n; i++) {
+      const c = vals ? conservationColor(vals[i]) : fallback
       out[i * 3] = c.r; out[i * 3 + 1] = c.g; out[i * 3 + 2] = c.b
     }
     return out

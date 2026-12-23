@@ -10,11 +10,13 @@
 import { useMemo, useState } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { useMolStore, dataRegistry } from '@/lib/molecular/store'
+import { useMapStore } from '@/lib/molecular/map-store'
+import { useLocResStore, locResCssGradient } from '@/lib/molecular/locres'
 import { useI18n } from '@/i18n'
-import { BFACTOR_STOPS, SASA_STOPS, HYDRO_STOPS, ESP_STOPS, MLP_STOPS, SPECTRUM_STOPS, POCKET_STOPS, MAPFIT_STOPS, RMSD_STOPS, RMSD_DEFAULT_MAX, stopsToGradient } from '@/lib/molecular/colors'
+import { BFACTOR_STOPS, SASA_STOPS, HYDRO_STOPS, ESP_STOPS, MLP_STOPS, SPECTRUM_STOPS, POCKET_STOPS, MAPFIT_STOPS, RMSD_STOPS, RMSD_DEFAULT_MAX, CONSERVATION_STOPS, stopsToGradient } from '@/lib/molecular/colors'
 import type { RepConfig } from '@/lib/molecular/types'
 
-type LegendKind = 'putty' | 'bfactor' | 'esp' | 'mlp' | 'hydrophobicity' | 'sasa' | 'spectrum' | 'pocket' | 'mapfit' | 'rmsd'
+type LegendKind = 'putty' | 'bfactor' | 'esp' | 'mlp' | 'hydrophobicity' | 'sasa' | 'spectrum' | 'pocket' | 'mapfit' | 'rmsd' | 'conservation' | 'locres'
 
 /** 方案短名（折叠行与卡标题共用；单字粒度便于小屏） */
 const KIND_SHORT: Record<LegendKind, { zh: string; en: string }> = {
@@ -28,6 +30,8 @@ const KIND_SHORT: Record<LegendKind, { zh: string; en: string }> = {
   pocket: { zh: '口袋距离', en: 'Pocket dist' },
   mapfit: { zh: '密度拟合', en: 'Map fit' },
   rmsd: { zh: '构象位移', en: 'Shift (Å)' },
+  conservation: { zh: '序列保守性', en: 'Conservation' },
+  locres: { zh: '局部分辨率', en: 'Local res (Å)' },
 }
 
 function kindStops(kind: LegendKind): [number, string][] {
@@ -39,6 +43,7 @@ function kindStops(kind: LegendKind): [number, string][] {
   if (kind === 'pocket') return POCKET_STOPS
   if (kind === 'mapfit') return MAPFIT_STOPS
   if (kind === 'rmsd') return RMSD_STOPS
+  if (kind === 'conservation') return CONSERVATION_STOPS
   return BFACTOR_STOPS
 }
 
@@ -94,6 +99,8 @@ export function ColorLegend() {
   const { t } = useI18n()
   const structures = useMolStore(s => s.structures)
   const activeId = useMolStore(s => s.activeId)
+  const mapInfo = useMapStore(s => s.info)
+  const locRes = useLocResStore()
   // 控制台打开时隐藏（底部命令行覆盖层会遮挡图例，避免残缺显示）
   const consoleOpen = useMolStore(s => s.ui.consoleOpen)
   // r123-b 折叠态（本地态：同一次挂载内记忆用户选择；方案数变化重新评估阈值）
@@ -102,7 +109,11 @@ export function ColorLegend() {
   const st = structures.find(x => x.id === activeId)
 
   const legends = useMemo<LegendEntry[]>(() => {
-    if (!st) return []
+    const entries: LegendEntry[] = []
+    if (locRes.active && mapInfo?.visible && !mapInfo.difference) {
+      entries.push({ kind: 'locres', bRange: null })
+    }
+    if (!st) return entries
     // 优先级：putty（管径+颜色双映射）> bfactor > hydrophobicity > sasa（需已有 SASA 数据）
     // r122-b：不再互斥取一——每个在场的方案各出一张卡（同屏多 rep 多方案各有标尺）
     const visible = st.reps.filter((r: RepConfig) => r.visible)
@@ -116,9 +127,9 @@ export function ColorLegend() {
     const pocketRep = visible.find(r => r.colorScheme === 'pocket')
     const mapfitRep = visible.find(r => r.colorScheme === 'mapfit')
     const rmsdRep = visible.find(r => r.colorScheme === 'rmsd')
+    const consRep = visible.find(r => r.colorScheme === 'conservation')
     const data = dataRegistry.get(st.id)
 
-    const entries: LegendEntry[] = []
     if (puttyRep) entries.push({ kind: 'putty', bRange: computeBRange('putty', puttyRep, st.id) })
     if (bfactorRep) entries.push({ kind: 'bfactor', bRange: computeBRange('bfactor', bfactorRep, st.id) })
     if (espRep) entries.push({ kind: 'esp', bRange: null })
@@ -128,10 +139,11 @@ export function ColorLegend() {
     if (sasaRep && data?.sasa) entries.push({ kind: 'sasa', bRange: null })
     if (mapfitRep && data?.mapFit) entries.push({ kind: 'mapfit', bRange: null })
     if (rmsdRep && data?.rmsdValues) entries.push({ kind: 'rmsd', bRange: null })
+    if (consRep && data?.conservationValues) entries.push({ kind: 'conservation', bRange: null })
     if (spectrumRep) entries.push({ kind: 'spectrum', bRange: null })
     if (pocketRep) entries.push({ kind: 'pocket', bRange: null })
     return entries
-  }, [st])
+  }, [st, locRes.active, mapInfo?.visible, mapInfo?.difference])
 
   if (!legends.length || consoleOpen) return null
 
@@ -166,7 +178,11 @@ export function ColorLegend() {
                         ? t({ zh: '电子密度拟合标尺', en: 'Density fit scale' })
                         : kind === 'rmsd'
                           ? t({ zh: '构象位移标尺', en: 'Conformational shift scale' })
-                          : t({ zh: 'B 因子标尺', en: 'B-factor scale' })}
+                          : kind === 'conservation'
+                            ? t({ zh: '序列保守性标尺', en: 'Sequence conservation scale' })
+                            : kind === 'locres'
+                              ? t({ zh: '局部分辨率标尺', en: 'Local resolution scale' })
+                              : t({ zh: 'B 因子标尺', en: 'B-factor scale' })}
         >
           <div className="mb-1 flex items-center justify-between">
             <span className="text-[10px] font-semibold tracking-wide text-foreground/80">
@@ -190,7 +206,11 @@ export function ColorLegend() {
                               ? (st && dataRegistry.get(st.id)?.rmsdMode === 'rmsf'
                                   ? t({ zh: 'Cα RMSF (Å)', en: 'Cα RMSF (Å)' })
                                   : t({ zh: 'ΔCα 位移 (Å)', en: 'ΔCα shift (Å)' }))
-                              : t({ zh: 'B 因子 (Å²)', en: 'B-factor (Å²)' })}
+                              : kind === 'conservation'
+                                ? t({ zh: '保守性 (ConSurf)', en: 'Conservation (ConSurf)' })
+                                : kind === 'locres'
+                                  ? t({ zh: '局部分辨率 (Å)', en: 'Local resolution (Å)' })
+                                  : t({ zh: 'B 因子 (Å²)', en: 'B-factor (Å²)' })}
             </span>
             {kind === 'putty' && (
               <span className="text-[9px] text-muted-foreground/80">{t({ zh: 'putty 管径', en: 'putty tube radius' })}</span>
@@ -203,7 +223,7 @@ export function ColorLegend() {
           {/* 渐变条 */}
           <div
             className="h-2.5 w-full rounded-[3px] border border-border/50"
-            style={{ background: stopsToGradient(kindStops(kind)) }}
+            style={{ background: kind === 'locres' ? locResCssGradient(locRes.palette) : stopsToGradient(kindStops(kind)) }}
           />
 
           {/* 数值刻度 */}
@@ -227,6 +247,10 @@ export function ColorLegend() {
                             const hi = st ? (dataRegistry.get(st.id)?.rmsdMax ?? RMSD_DEFAULT_MAX) : RMSD_DEFAULT_MAX
                             return <><span>0.0 Å</span><span className="text-[8px]">{(hi / 2).toFixed(1)} Å</span><span>≥{hi.toFixed(1)} Å</span></>
                           })()
+                      : kind === 'conservation'
+                        ? <><span>{t({ zh: '1 可变', en: '1 var' })}</span><span className="text-[8px]">5</span><span>{t({ zh: '9 保守', en: '9 cons' })}</span></>
+                      : kind === 'locres'
+                        ? <><span>{locRes.minA.toFixed(1)} Å</span><span className="text-[8px]">{((locRes.minA + locRes.maxA) / 2).toFixed(1)} Å</span><span>{locRes.maxA.toFixed(1)} Å</span></>
                       : kind === 'hydrophobicity'
                         ? <>
                 <span>{t({ zh: '亲水 −4.5 (Arg)', en: 'hydrophilic −4.5 (Arg)' })}</span>
@@ -299,7 +323,7 @@ export function ColorLegend() {
               <div key={kind} className="flex items-center gap-1.5">
                 <div
                   className="h-1.5 w-14 shrink-0 rounded-full border border-border/40"
-                  style={{ background: stopsToGradient(kindStops(kind)) }}
+                  style={{ background: kind === 'locres' ? locResCssGradient(locRes.palette) : stopsToGradient(kindStops(kind)) }}
                   aria-hidden
                 />
                 <span className="truncate text-[9px] leading-none text-muted-foreground">{t(KIND_SHORT[kind])}</span>
