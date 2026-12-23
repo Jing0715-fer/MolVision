@@ -13,6 +13,20 @@ import { orthoMatrix, type CrystalCell } from './symmetry'
 import type { StructureData } from './parser'
 import { chainColor, computeAtomColors } from './colors'
 import { apiFetch } from '@/lib/api/client-fetch'
+import { computeDifferenceMap, useMapDiffStore, type DensityGridSnapshot, type MapDiffNormMode } from './map-diff'
+
+/** 双图差分前的 Map A / Map B 快照（供一键还原与实时切换 Z-score / Raw 模式重算） */
+let _diffBaseMapA: DensityGridSnapshot | null = null
+let _diffBaseMapB: {
+  name: string
+  grid: Float32Array
+  dims: [number, number, number]
+  fracOrigin: [number, number, number]
+  fracStep: [number, number, number]
+  cell: CrystalCell
+  mean: number
+  rms: number
+} | null = null
 
 /** 结构包围盒（Å，含边距）对应的分数范围与体素索引窗口（允许跨胞界——密度周期回绕采样） */
 function cropBounds(
@@ -579,8 +593,197 @@ export async function fetchAndLoadEmdbMap(
 
 /** 移除密度图层 */
 export function removeMap(): void {
+  _diffBaseMapA = null
+  _diffBaseMapB = null
+  useMapDiffStore.getState().setActiveDiff(null)
   engineRef.current?.removeDensityMap()
   useMapStore.getState().setInfo(null)
+}
+
+/** 上传第二张 MRC/CCP4 密度图并计算与当前图 A 的局部差分（Map A − Map B），自动切换为正绿/负红双等值面 */
+export function loadAndComputeMapDiff(
+  bufferB: ArrayBuffer,
+  nameB: string,
+  opts?: { normMode?: MapDiffNormMode; downsample?: number; maxDim?: number },
+): { ok: true; message: string } | { ok: false; error: string } {
+  const eng = engineRef.current
+  if (!eng) return { ok: false, error: tt({ zh: '渲染引擎未就绪', en: 'Render engine not ready' }) }
+  const curSnap = eng.getMapLayerSnapshot()
+  if (!curSnap) {
+    return { ok: false, error: tt({ zh: '请先加载基础密度图 A（EMDB 或本地 MRC/CCP4）', en: 'Load base density map A first (EMDB or local MRC/CCP4)' }) }
+  }
+  const baseSnap = _diffBaseMapA ?? curSnap
+  const parseOpts = opts?.downsample
+    ? { downsample: opts.downsample, allowTrailingBytes: true }
+    : { maxDim: opts?.maxDim === 0 ? undefined : (opts?.maxDim ?? 128), allowTrailingBytes: true }
+  const parsedB = parseCcp4(bufferB, parseOpts)
+  if ('error' in parsedB) {
+    const errMsg = tt({ zh: `对比图 B 解析失败：${parsedB.error}`, en: `Failed to parse map B: ${parsedB.error}` })
+    toast.error(errMsg)
+    return { ok: false, error: errMsg }
+  }
+  const normMode: MapDiffNormMode = opts?.normMode ?? useMapDiffStore.getState().normMode
+  const diff = computeDifferenceMap(
+    baseSnap,
+    {
+      name: nameB,
+      grid: parsedB.data,
+      dims: parsedB.dims,
+      fracOrigin: parsedB.fracOrigin,
+      fracStep: parsedB.fracStep,
+      cell: {
+        a: parsedB.cell[0], b: parsedB.cell[1], c: parsedB.cell[2],
+        alpha: parsedB.cell[3], beta: parsedB.cell[4], gamma: parsedB.cell[5],
+      },
+      mean: parsedB.mean,
+      rms: parsedB.rms,
+    },
+    { normMode },
+  )
+  if (!_diffBaseMapA) _diffBaseMapA = baseSnap
+  _diffBaseMapB = {
+    name: nameB,
+    grid: parsedB.data,
+    dims: parsedB.dims,
+    fracOrigin: parsedB.fracOrigin,
+    fracStep: parsedB.fracStep,
+    cell: {
+      a: parsedB.cell[0], b: parsedB.cell[1], c: parsedB.cell[2],
+      alpha: parsedB.cell[3], beta: parsedB.cell[4], gamma: parsedB.cell[5],
+    },
+    mean: parsedB.mean,
+    rms: parsedB.rms,
+  }
+
+  const diffName = `Diff: ${baseSnap.name} − ${nameB}`
+  eng.setDensityMap({
+    name: diffName,
+    grid: diff.grid,
+    dims: diff.dims,
+    fracOrigin: diff.fracOrigin,
+    fracStep: diff.fracStep,
+    cell: diff.cell,
+    mean: diff.mean,
+    rms: diff.rms,
+    min: diff.min,
+    max: diff.max,
+    difference: true,
+    iso: 3.0,
+    isoNeg: 3.0,
+    mode: 'both',
+    color: '#10b981',
+    negColor: '#ef4444',
+    opacity: 0.42,
+    visible: true,
+  })
+  syncMapMirror('file', diff.ms)
+  useMapDiffStore.getState().setActiveDiff({
+    baseName: baseSnap.name,
+    otherName: nameB,
+    normMode,
+    resampled: diff.resampled,
+    overlapPct: diff.overlapPct,
+    posPeakVoxels: diff.posPeakVoxels,
+    negPeakVoxels: diff.negPeakVoxels,
+    ms: diff.ms,
+  })
+  const msg = tt({
+    zh: `Map Diff 完成（${diff.ms}ms，${normMode === 'zscore' ? 'Z-score' : 'Raw'}${diff.resampled ? '·重采样' : ''}·重合 ${diff.overlapPct}%）：+3σ ${diff.posPeakVoxels.toLocaleString()} 体素 / −3σ ${diff.negPeakVoxels.toLocaleString()} 体素`,
+    en: `Map Diff (${diff.ms}ms, ${normMode === 'zscore' ? 'Z-score' : 'Raw'}${diff.resampled ? '·resampled' : ''}·overlap ${diff.overlapPct}%): +3σ ${diff.posPeakVoxels.toLocaleString()} vox / −3σ ${diff.negPeakVoxels.toLocaleString()} vox`,
+  })
+  useMolStore.getState().appendLog('out', msg)
+  toast.success(msg)
+  return { ok: true, message: msg }
+}
+
+/** 在当前激活的双图差分模式下切换归一化方式（Z-score σ / Raw）并立即重算 */
+export function recomputeMapDiffNorm(
+  normMode: MapDiffNormMode,
+): { ok: true; message: string } | { ok: false; error: string } {
+  useMapDiffStore.getState().setNormMode(normMode)
+  const eng = engineRef.current
+  if (!eng || !_diffBaseMapA || !_diffBaseMapB) {
+    return {
+      ok: true,
+      message: tt({
+        zh: `已将默认 Map Diff 归一化模式设为 ${normMode === 'zscore' ? 'Z-score σ' : 'Raw'}（上传对比图 B 时生效）`,
+        en: `Default Map Diff mode set to ${normMode === 'zscore' ? 'Z-score σ' : 'Raw'} (applies on next map B upload)`,
+      }),
+    }
+  }
+  const diff = computeDifferenceMap(_diffBaseMapA, _diffBaseMapB, { normMode })
+  const diffName = `Diff: ${_diffBaseMapA.name} − ${_diffBaseMapB.name}`
+  eng.setDensityMap({
+    name: diffName,
+    grid: diff.grid,
+    dims: diff.dims,
+    fracOrigin: diff.fracOrigin,
+    fracStep: diff.fracStep,
+    cell: diff.cell,
+    mean: diff.mean,
+    rms: diff.rms,
+    min: diff.min,
+    max: diff.max,
+    difference: true,
+    iso: 3.0,
+    isoNeg: 3.0,
+    mode: 'both',
+    color: '#10b981',
+    negColor: '#ef4444',
+    opacity: 0.42,
+    visible: true,
+  })
+  syncMapMirror('file', diff.ms)
+  useMapDiffStore.getState().setActiveDiff({
+    baseName: _diffBaseMapA.name,
+    otherName: _diffBaseMapB.name,
+    normMode,
+    resampled: diff.resampled,
+    overlapPct: diff.overlapPct,
+    posPeakVoxels: diff.posPeakVoxels,
+    negPeakVoxels: diff.negPeakVoxels,
+    ms: diff.ms,
+  })
+  const msg = tt({
+    zh: `Map Diff 已按 ${normMode === 'zscore' ? 'Z-score σ' : 'Raw'} 重算（${diff.ms}ms）：+3σ ${diff.posPeakVoxels.toLocaleString()} 体素 / −3σ ${diff.negPeakVoxels.toLocaleString()} 体素`,
+    en: `Recomputed Map Diff in ${normMode === 'zscore' ? 'Z-score σ' : 'Raw'} (${diff.ms}ms): +3σ ${diff.posPeakVoxels.toLocaleString()} vox / −3σ ${diff.negPeakVoxels.toLocaleString()} vox`,
+  })
+  useMolStore.getState().appendLog('out', msg)
+  toast.success(msg)
+  return { ok: true, message: msg }
+}
+
+/** 从双图差分模式一键还原基础密度图 A */
+export function restoreBaseMapFromDiff(): boolean {
+  const eng = engineRef.current
+  if (!eng || !_diffBaseMapA) return false
+  const a = _diffBaseMapA
+  eng.setDensityMap({
+    name: a.name,
+    grid: a.grid,
+    dims: a.dims,
+    fracOrigin: a.fracOrigin,
+    fracStep: a.fracStep,
+    cell: a.cell,
+    mean: a.mean,
+    rms: a.rms,
+    min: a.min,
+    max: a.max,
+    iso: a.iso,
+    isoNeg: a.isoNeg,
+    mode: a.mode,
+    difference: a.difference,
+    color: a.color,
+    negColor: a.negColor,
+    opacity: a.opacity,
+    visible: a.visible,
+  })
+  _diffBaseMapA = null
+  _diffBaseMapB = null
+  useMapDiffStore.getState().setActiveDiff(null)
+  syncMapMirror('file', 0)
+  toast.success(tt({ zh: `已还原基础密度图：${a.name}`, en: `Restored base map: ${a.name}` }))
+  return true
 }
 
 /** 密度图外观调整（面板/命令共用；差图模式 color=正峰色 negColor=负峰色，isoNeg=负峰独立 σ） */

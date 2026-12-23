@@ -14,6 +14,10 @@ import { useMapStore } from '../map-store'
 import { evaluateMapModelFit } from '../map-load'
 import { useClashStore } from '../clash-store'
 import {
+  computeEnsembleRmsf, computeMultiStructureRmsf, computePairwiseDca, useRmsdStore,
+} from '../rmsd-profile'
+import { computeStabilizingNetwork, useStabilizingNetStore } from '../stabilizing-net'
+import {
   computeChainInterfacePae, computeInterDomainPae, detectAlphaFoldAccession, detectPaeDomains,
   extractPaeChains, fetchPaeForAccession, getCachedPae, PAE_DOMAIN_PALETTE, setCachedPae,
 } from '../pae'
@@ -939,10 +943,10 @@ export const MOL_AGENT_TOOLS: MolAgentTool[] = [
       }
     },
   },
-  {   // V3-B / v5：出版级多面板复合图表合成（A: 3D视口 / B: Cryo-EM RSCC 或 PAE 热图或 2D 配体互作或 Apo 口袋 / C: 拉氏图+MolProbity / D: 量化摘要）
+  {   // V3-B / v5：出版级多面板复合图表合成（A: 3D视口 / B: 稳定化网络或 ΔCα/RMSF 曲线或 Cryo-EM RSCC 或 PAE 热图或 2D 配体互作或 Apo 口袋 / C: 拉氏图+MolProbity / D: 量化摘要）
     name: 'compose_figure',
     label: 'Compose Publication Figure',
-    description: 'Generates a publication-grade 4-panel vector SVG composite figure (Panel A: live 3D viewport render; Panel B: Cryo-EM per-chain RSCC bar chart & 5-bin histogram when includeMapFit=true or map fit is computed, else AlphaFold PAE heatmap with multichain boundaries & domain boxes when includePae=true or PAE is cached, else 2D LigPlot if ligand present, else Apo pocket bar chart; Panel C: Ramachandran φ/ψ plot + MolProbity Clashscore, chain breaks & cis-nonPro validation; Panel D: quantitative structural summary) and displays it inline with a downloadable SVG link. Adjust the 3D view/style BEFORE calling this tool.',
+    description: 'Generates a publication-grade 4-panel vector SVG composite figure (Panel A: live 3D viewport render; Panel B: stabilizing interaction network intra/inter-chain stacked bar chart (S–S, salt bridge, π-π) when includeStabilizingNet=true or a network scan is cached, else per-residue ΔCα shift / Cα RMSF curve when includeRmsd=true or cached, else Cryo-EM per-chain RSCC bar chart & 5-bin histogram when includeMapFit=true or cached, else AlphaFold PAE heatmap when includePae=true or cached, else 2D LigPlot if ligand present, else Apo pocket bar chart; Panel C: Ramachandran φ/ψ plot + MolProbity Clashscore, chain breaks & cis-nonPro validation; Panel D: quantitative structural summary) and displays it inline with a downloadable SVG link. Adjust the 3D view/style BEFORE calling this tool.',
     executionMode: 'sequential',
     parameters: {
       type: 'object',
@@ -952,8 +956,12 @@ export const MOL_AGENT_TOOLS: MolAgentTool[] = [
         ligandExpr: { type: 'string', description: 'Optional ligand selection for Panel B 2D LigPlot (e.g. "resn HEM and chain A"). Auto-detects first ligand if omitted.' },
         targetExpr: { type: 'string', description: 'Optional receptor selection for Panel B (e.g. "chain A and polymer").' },
         includeLigand2D: { type: 'boolean', description: 'Set false to force Apo pocket bar chart in Panel B even if a ligand exists (default true).' },
-        includeMapFit: { type: 'boolean', description: 'Set true to render Cryo-EM per-chain RSCC bar chart & 5-bin RSCC histogram in Panel B (auto-runs map-to-model fit if a density map is loaded). Auto-enabled when map fit is already computed and neither ligandExpr nor includePae is set.' },
-        includePae: { type: 'boolean', description: 'Set true to render the AlphaFold PAE heatmap (with multichain boundary lines, detected domain boxes, and inter-chain ipAE legend) in Panel B. Automatically enabled if PAE is already cached and no ligandExpr is given.' },
+        includeStabilizingNet: { type: 'boolean', description: 'Set true to render whole-protein stabilizing interaction network (disulfide S–S, salt bridge, π-π stacking intra- vs inter-chain stacked bar chart & top pairs) in Panel B (reuses cached scan or auto-scans). Auto-enabled when a network scan is cached and no ligandExpr/includeRmsd/includeMapFit/includePae is set.' },
+        includeRmsd: { type: 'boolean', description: 'Set true to render per-residue ΔCα shift / Cα RMSF conformational change curve & top switch-loop bars in Panel B (reuses cached report or auto-computes pairwise ΔCα / multi-state or ensemble RMSF). Auto-enabled when a ΔCα/RMSF report is already computed and neither ligandExpr, includeStabilizingNet, includeMapFit, nor includePae is set.' },
+        compareModel: { type: 'string', description: 'Optional comparison structure name for Panel B ΔCα curve when includeRmsd=true and no cached report exists.' },
+        rmsdMode: { type: 'string', enum: ['dca', 'rmsf'], description: 'Optional mode when auto-computing Panel B conformational shift curve ("dca" for pairwise ΔCα, "rmsf" for multi-structure/ensemble RMSF).' },
+        includeMapFit: { type: 'boolean', description: 'Set true to render Cryo-EM per-chain RSCC bar chart & 5-bin RSCC histogram in Panel B (auto-runs map-to-model fit if a density map is loaded). Auto-enabled when map fit is already computed and neither ligandExpr, includeStabilizingNet, includeRmsd, nor includePae is set.' },
+        includePae: { type: 'boolean', description: 'Set true to render the AlphaFold PAE heatmap (with multichain boundary lines, detected domain boxes, and inter-chain ipAE legend) in Panel B. Automatically enabled if PAE is already cached and no ligandExpr/includeStabilizingNet/includeRmsd/includeMapFit is given.' },
         paeAccession: { type: 'string', description: 'Optional UniProt / AlphaFold accession to auto-fetch PAE when includePae=true and PAE is not yet cached.' },
         paeThreshold: { type: 'number', description: 'Optional PAE domain cutoff in Å for Panel B dashed domain boxes (default 6.5).' },
         footnote: { type: 'string', description: 'Optional custom footnote shown in Panel D.' },
@@ -981,24 +989,66 @@ export const MOL_AGENT_TOOLS: MolAgentTool[] = [
         ? store.structures.find(s => s.name.toLowerCase() === String(args.model).trim().toLowerCase()) ?? store.structures.find(s => s.id === store.activeId)
         : store.structures.find(s => s.id === store.activeId)
       const targetId = targetEntry?.id ?? null
+      const targetData = targetId ? dataRegistry.get(targetId) ?? null : null
 
-      // 可选 Cryo-EM Map-to-Model RSCC 面板：显式 includeMapFit=true 自动计算或复用缓存；未传时若已有匹配拟合报告且无显式 ligandExpr/includePae 则自动启用
+      // 可选稳定化相互作用网络面板：显式 includeStabilizingNet=true 自动扫描或复用缓存；未传时若已有匹配报告且无其他显式模式则自动启用
+      const netState = useStabilizingNetStore.getState()
+      const existingNet = targetId && netState.report?.structureId === targetId ? netState.report : null
+      const wantNet = args.includeStabilizingNet === true
+        || (args.includeStabilizingNet !== false && args.includeRmsd !== true && args.includeMapFit !== true && args.includePae !== true && !args.ligandExpr && Boolean(existingNet))
+      let stabilizingNet = wantNet ? existingNet : null
+      if (!stabilizingNet && args.includeStabilizingNet === true && targetData) {
+        stabilizingNet = computeStabilizingNetwork(targetData)
+      }
+
+      // 可选 ΔCα / RMSF 构象变化曲线面板
+      const rmsdState = useRmsdStore.getState()
+      const existingRmsd = targetId && rmsdState.report?.refStructureId === targetId ? rmsdState.report : null
+      const wantRmsd = !stabilizingNet && (args.includeRmsd === true
+        || (args.includeRmsd !== false && args.includeMapFit !== true && args.includePae !== true && !args.ligandExpr && Boolean(existingRmsd)))
+      let rmsdReport = wantRmsd ? existingRmsd : null
+      if (!rmsdReport && !stabilizingNet && args.includeRmsd === true && targetData && targetId) {
+        const others = store.structures
+          .filter(s => s.id !== targetId)
+          .map(s => dataRegistry.get(s.id))
+          .filter((d): d is NonNullable<typeof d> => Boolean(d))
+        const reqMode = args.rmsdMode === 'rmsf' ? 'rmsf' : args.rmsdMode === 'dca' ? 'dca' : null
+        const cmpName = typeof args.compareModel === 'string' ? args.compareModel.trim().toLowerCase() : ''
+        const matchedMob = cmpName ? others.find(d => d.name.toLowerCase() === cmpName || d.name.toLowerCase().includes(cmpName)) : others[0]
+        if (reqMode === 'rmsf' || (!reqMode && !matchedMob && (targetData.ensemble?.frames.length ?? 0) >= 2)) {
+          if ((targetData.ensemble?.frames.length ?? 0) >= 2) {
+            const r = computeEnsembleRmsf(targetData)
+            if (r.ok) rmsdReport = r.report
+          } else if (others.length >= 2) {
+            const r = computeMultiStructureRmsf(targetData, others)
+            if (r.ok) rmsdReport = r.report
+          }
+        } else if (matchedMob) {
+          const r = computePairwiseDca(targetData, matchedMob)
+          if (r.ok) rmsdReport = r.report
+        } else if ((targetData.ensemble?.frames.length ?? 0) >= 2) {
+          const r = computeEnsembleRmsf(targetData)
+          if (r.ok) rmsdReport = r.report
+        }
+      }
+
+      // 可选 Cryo-EM Map-to-Model RSCC 面板
       const mapState = useMapStore.getState()
       const existingFit = targetId && mapState.fitReport?.structureId === targetId ? mapState.fitReport : null
-      const wantMapFit = args.includeMapFit === true
-        || (args.includeMapFit !== false && args.includePae !== true && !args.ligandExpr && Boolean(existingFit))
+      const wantMapFit = !stabilizingNet && !rmsdReport && (args.includeMapFit === true
+        || (args.includeMapFit !== false && args.includePae !== true && !args.ligandExpr && Boolean(existingFit)))
       let mapFitReport = wantMapFit ? existingFit : null
-      if (!mapFitReport && args.includeMapFit === true && mapState.info && targetId) {
+      if (!mapFitReport && !stabilizingNet && !rmsdReport && args.includeMapFit === true && mapState.info && targetId) {
         const evalRes = evaluateMapModelFit(targetId, { applyColor: false })
         if (evalRes.ok) mapFitReport = evalRes.report
       }
 
-      // 可选 PAE 热图面板：显式 includePae=true 自动拉取或复用缓存；未传时若已缓存 PAE 且无 mapFit/ligandExpr 则自动启用
-      const wantPae = !mapFitReport && (args.includePae === true
+      // 可选 PAE 热图面板
+      const wantPae = !stabilizingNet && !rmsdReport && !mapFitReport && (args.includePae === true
         || (args.includePae !== false && !args.ligandExpr && Boolean(targetId && getCachedPae(targetId))))
 
       let paeMat = targetId && wantPae ? getCachedPae(targetId) : null
-      if (!paeMat && args.includePae === true && targetEntry && targetId) {
+      if (!paeMat && !stabilizingNet && !rmsdReport && !mapFitReport && args.includePae === true && targetEntry && targetId) {
         const acc = (typeof args.paeAccession === 'string' && args.paeAccession.trim())
           ? args.paeAccession.trim()
           : detectAlphaFoldAccession(targetEntry.name, targetEntry.meta.pdbId)
@@ -1022,6 +1072,8 @@ export const MOL_AGENT_TOOLS: MolAgentTool[] = [
         ligandExpr: typeof args.ligandExpr === 'string' ? args.ligandExpr : undefined,
         targetExpr: typeof args.targetExpr === 'string' ? args.targetExpr : undefined,
         includeLigand2D: typeof args.includeLigand2D === 'boolean' ? args.includeLigand2D : undefined,
+        stabilizingNet,
+        rmsdReport,
         mapFit: mapFitReport,
         clashReport: cachedClash,
         pae: paeMat,
@@ -1029,7 +1081,24 @@ export const MOL_AGENT_TOOLS: MolAgentTool[] = [
         footnote: typeof args.footnote === 'string' ? args.footnote : undefined,
       })
       const isError = Boolean(res.error)
-      const modeTag = mapFitReport ? '4-panel Cryo-EM RSCC SVG' : paeMat ? '4-panel PAE SVG' : '4-panel SVG'
+      const modeTag = stabilizingNet
+        ? '4-panel Stabilizing Net SVG'
+        : rmsdReport
+          ? (rmsdReport.mode === 'rmsf' ? '4-panel RMSF SVG' : '4-panel ΔCα SVG')
+          : mapFitReport
+            ? '4-panel Cryo-EM RSCC SVG'
+            : paeMat
+              ? '4-panel PAE SVG'
+              : '4-panel SVG'
+      const panelBStat = stabilizingNet
+        ? `Net ${String(res.summary.netTotal ?? '?')} (${String(res.summary.netInter ?? '?')} inter) · `
+        : rmsdReport
+          ? `${rmsdReport.mode === 'rmsf' ? 'RMSF' : 'ΔCα'} max ${String(res.summary.rmsdMax ?? '?')}Å · `
+          : mapFitReport
+            ? `RSCC ${String(res.summary.mapMeanRscc ?? '?')} · `
+            : paeMat
+              ? `PAE ${paeMat.length}×${paeMat.length} · `
+              : ''
       return {
         text: JSON.stringify(res.summary, null, 2).slice(0, 3200),
         isError,
@@ -1038,7 +1107,7 @@ export const MOL_AGENT_TOOLS: MolAgentTool[] = [
         status: isError ? 'error' : 'ok',
         summaryOutput: isError
           ? String(res.error)
-          : `4-panel SVG ready (${mapFitReport ? `RSCC ${String(res.summary.mapMeanRscc ?? '?')} · ` : paeMat ? `PAE ${paeMat.length}×${paeMat.length} · ` : ''}Rama ${String(res.summary.ramaFavoredPercent ?? '?')}% · Clash ${String(res.summary.clashscore ?? '?')} · ${Math.round(Number(res.summary.svgBytes ?? 0) / 1024)} KB)`,
+          : `4-panel SVG ready (${panelBStat}Rama ${String(res.summary.ramaFavoredPercent ?? '?')}% · Clash ${String(res.summary.clashscore ?? '?')} · ${Math.round(Number(res.summary.svgBytes ?? 0) / 1024)} KB)`,
       }
     },
   },

@@ -19,6 +19,8 @@ import { PaeMatrixSection } from './PaeMatrixSection'
 import { RamaSection } from './RamaSection'
 import { ClashValidationSection } from './ClashValidationSection'
 import { BfactorProfileSection } from './BfactorProfileSection'
+import { RmsdProfileSection } from './RmsdProfileSection'
+import { StabilizingNetSection } from './StabilizingNetSection'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 
@@ -954,6 +956,8 @@ export function AnalysisPanel() {
           {/* 全模型空间碰撞（Clashscore）、主链断链与顺式肽键 3D 诊断 */}
           <ClashValidationSection />
           <BfactorProfileSection />
+          <RmsdProfileSection />
+          <StabilizingNetSection />
         </>
       )}
 

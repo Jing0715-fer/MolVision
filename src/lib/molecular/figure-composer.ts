@@ -1,5 +1,5 @@
 // 纯 TypeScript 出版级多面板组合图（Figure 1）SVG 生成器（零外部依赖）：
-// 将当前 3D 视口渲染（Panel A）、Cryo-EM 按链 RSCC 分布 / AlphaFold PAE 热图 / 2D 配体互作图 / Apo 口袋柱状图（Panel B）、
+// 将当前 3D 视口渲染（Panel A）、ΔCα/RMSF 构象变化曲线 / Cryo-EM 按链 RSCC 分布 / AlphaFold PAE 热图 / 2D 配体互作图 / Apo 口袋柱状图（Panel B）、
 // 拉氏图 φ/ψ + MolProbity 碰撞/断链/cis-nonPro 质检（Panel C）与定量结构摘要卡片（Panel D）拼合为 1120×760 矢量 SVG。
 import { computeRama } from './rama'
 import { computeClashReport, type ClashReport } from './clash'
@@ -9,7 +9,10 @@ import {
   computeChainInterfacePae, detectPaeDomains, extractPaeChains,
   PAE_DOMAIN_PALETTE, renderPaeHeatmapDataUrl, type PaeMatrix,
 } from './pae'
+import { rmsdCssColor } from './colors'
 import type { MapFitReport } from './map-store'
+import type { RmsdProfileReport } from './rmsd-profile'
+import type { StabilizingNetworkReport } from './stabilizing-net'
 import type { StructureData } from './parser'
 
 export interface CompositeFigureOptions {
@@ -21,6 +24,10 @@ export interface CompositeFigureOptions {
   ligandIndices?: number[]
   targetIndices?: number[]
   ligandLabel?: string
+  /** 若提供稳定化相互作用网络报告，Panel B 渲染 S–S / 盐桥 / π-π 链内与界面分布堆叠柱状图 */
+  stabilizingNet?: StabilizingNetworkReport | null
+  /** 若提供 ΔCα 位移 / Cα RMSF 报告，Panel B 渲染构象变化曲线 + Top 开关环柱状图 */
+  rmsdReport?: RmsdProfileReport | null
   /** 若提供 Cryo-EM Map-to-Model 拟合报告，Panel B 渲染按链 RSCC 分布柱状图 + 5 档直方图 */
   mapFit?: MapFitReport | null
   /** 可选预计算的 MolProbity 空间碰撞与几何质检报告（缺省时自动以 0.4 Å 阈值计算） */
@@ -45,6 +52,16 @@ export interface CompositeFigureResult {
   severeClashCount: number
   chainBreakCount: number
   cisNonProCount: number
+  netTotal?: number
+  netDisulfide?: number
+  netSaltBridge?: number
+  netPiStack?: number
+  netInter?: number
+  rmsdMode?: 'dca' | 'rmsf'
+  rmsdGlobal?: number
+  rmsdMean?: number
+  rmsdMax?: number
+  rmsdFlaggedCount?: number
   mapMeanRscc?: number
   mapMeanSigma?: number
   mapLowRsccCount?: number
@@ -101,18 +118,314 @@ export function buildCompositeFigureSvg(
 
   const panels: string[] = ['A: 3D Structure Viewport']
 
-  // ---------- Panel B: Cryo-EM 按链 RSCC / AlphaFold PAE 热图 / 2D LigPlot / Apo 口袋柱状图 ----------
+  // ---------- Panel B: 稳定化相互作用网络 / ΔCα/RMSF 曲线 / Cryo-EM 按链 RSCC / AlphaFold PAE 热图 / 2D LigPlot / Apo 口袋柱状图 ----------
   let panelBContent = ''
   let panelBTitle = '2D Ligand Interactions'
+  let netSummaryLine = ''
+  let rmsdSummaryLine = ''
   let paeSummaryLine = ''
   let mapFitSummaryLine = ''
+  let netTotal: number | undefined
+  let netDisulfide: number | undefined
+  let netSaltBridge: number | undefined
+  let netPiStack: number | undefined
+  let netInter: number | undefined
+  let rmsdMode: 'dca' | 'rmsf' | undefined
+  let rmsdGlobal: number | undefined
+  let rmsdMean: number | undefined
+  let rmsdMax: number | undefined
+  let rmsdFlaggedCount: number | undefined
   let paeDomainCount: number | undefined
   let paeChainCount: number | undefined
   let mapMeanRscc: number | undefined
   let mapMeanSigma: number | undefined
   let mapLowRsccCount: number | undefined
 
-  if (opts.mapFit) {
+  if (opts.stabilizingNet) {
+    const net = opts.stabilizingNet
+    netTotal = net.counts.total
+    netDisulfide = net.counts.disulfide
+    netSaltBridge = net.counts.salt_bridge
+    netPiStack = net.counts.pi_stack
+    netInter = net.counts.inter
+    panelBTitle = `Stabilizing Network (S–S / Salt / π-π)`
+    panels.push(`B: ${panelBTitle} (${netTotal} pairs, ${netInter} inter)`)
+
+    const typeRows: Array<{
+      key: 'disulfide' | 'salt_bridge' | 'pi_stack'
+      label: string
+      intraCol: string
+      interCol: string
+      dotCol: string
+    }> = [
+      { key: 'disulfide', label: 'Disulfide (S–S)', intraCol: '#facc15', interCol: '#ca8a04', dotCol: '#eab308' },
+      { key: 'salt_bridge', label: 'Salt bridge', intraCol: '#c084fc', interCol: '#7e22ce', dotCol: '#a855f7' },
+      { key: 'pi_stack', label: 'π-π stacking', intraCol: '#22d3ee', interCol: '#0e7490', dotCol: '#06b6d4' },
+    ]
+    const breakdown = typeRows.map(tr => {
+      const items = net.interactions.filter(it => it.type === tr.key)
+      const intra = items.filter(it => it.scope === 'intra').length
+      const inter = items.filter(it => it.scope === 'inter').length
+      return { ...tr, intra, inter, total: intra + inter }
+    })
+    const maxTotal = Math.max(1, ...breakdown.map(b => b.total))
+
+    const parts: string[] = []
+    parts.push(`<text x="670" y="106" font-size="9.5" font-weight="700" fill="#0f172a">Intra-chain vs Inter-chain Counts</text>`)
+    // 图例：浅色=链内，深色=界面
+    parts.push(`<rect x="962" y="98" width="9" height="9" rx="2" fill="#94a3b8" opacity="0.7"/>`)
+    parts.push(`<text x="975" y="106" font-size="8.2" fill="#475569">Intra</text>`)
+    parts.push(`<rect x="1008" y="98" width="9" height="9" rx="2" fill="#334155"/>`)
+    parts.push(`<text x="1021" y="106" font-size="8.2" fill="#475569">Inter (interface)</text>`)
+
+    const barX = 766
+    const barMaxW = 224
+    breakdown.forEach((b, idx) => {
+      const y = 122 + idx * 40
+      const intraW = b.intra > 0 ? Math.max(3, (b.intra / maxTotal) * barMaxW) : 0
+      const interW = b.inter > 0 ? Math.max(3, (b.inter / maxTotal) * barMaxW) : 0
+      parts.push(`<circle cx="675" cy="${y + 9}" r="3.5" fill="${b.dotCol}"/>`)
+      parts.push(`<text x="684" y="${y + 12.5}" font-size="9.5" font-weight="700" fill="#0f172a">${escapeXml(b.label)}</text>`)
+      parts.push(`<rect x="${barX}" y="${y + 1}" width="${barMaxW}" height="17" rx="4" fill="#f1f5f9"/>`)
+      if (intraW > 0) {
+        parts.push(`<rect x="${barX}" y="${y + 1}" width="${intraW.toFixed(1)}" height="17" rx="4" fill="${b.intraCol}"/>`)
+      }
+      if (interW > 0) {
+        const ix = barX + intraW
+        parts.push(`<rect x="${ix.toFixed(1)}" y="${y + 1}" width="${interW.toFixed(1)}" height="17" rx="3" fill="${b.interCol}" stroke="#ffffff" stroke-width="0.8"/>`)
+      }
+      if (intraW >= 22) {
+        parts.push(`<text x="${(barX + intraW / 2).toFixed(1)}" y="${y + 12.5}" text-anchor="middle" font-size="8" font-weight="700" fill="#0f172a">${b.intra}</text>`)
+      }
+      if (interW >= 20) {
+        parts.push(`<text x="${(barX + intraW + interW / 2).toFixed(1)}" y="${y + 12.5}" text-anchor="middle" font-size="8" font-weight="700" fill="#ffffff">${b.inter}</text>`)
+      }
+      parts.push(`<text x="${barX + barMaxW + 8}" y="${y + 12.5}" font-size="9" font-weight="700" fill="#0f172a">${b.total}</text>`)
+      parts.push(`<text x="1084" y="${y + 12.5}" text-anchor="end" font-size="8" fill="#64748b">(${b.intra}/${b.inter})</text>`)
+    })
+
+    // 分隔线
+    parts.push(`<line x1="670" y1="248" x2="1084" y2="248" stroke="#e2e8f0" stroke-width="1"/>`)
+
+    // 下半部分左：Top-4 关键相互作用（二硫键与界面优先）
+    parts.push(`<text x="670" y="266" font-size="9.5" font-weight="700" fill="#0f172a">Key Stabilizing Pairs (S–S &amp; Interface First)</text>`)
+    const topPairs = net.interactions.slice(0, 4)
+    if (topPairs.length === 0) {
+      parts.push(`<text x="798" y="330" text-anchor="middle" font-size="9.5" fill="#64748b">No disulfide, salt-bridge or π-π pairs detected</text>`)
+    } else {
+      topPairs.forEach((it, idx) => {
+        const py = 282 + idx * 27
+        const dot = it.type === 'disulfide' ? '#eab308' : it.type === 'salt_bridge' ? '#a855f7' : '#06b6d4'
+        const modeTxt = it.piMode ? (it.piMode === 'parallel' ? `∥${it.angle !== undefined ? `${Math.round(it.angle)}°` : ''}` : `⊥${it.angle !== undefined ? `${Math.round(it.angle)}°` : ''}`) : ''
+        parts.push(`<rect x="670" y="${py}" width="256" height="21" rx="4" fill="#f8fafc" stroke="#e2e8f0" stroke-width="0.7"/>`)
+        parts.push(`<circle cx="680" cy="${py + 10.5}" r="3.2" fill="${dot}"/>`)
+        parts.push(`<text x="688" y="${py + 13.5}" font-size="8.6" font-weight="700" fill="#0f172a">${escapeXml(`${it.resLabelA} ↔ ${it.resLabelB}`.slice(0, 22))}</text>`)
+        if (it.scope === 'inter') {
+          parts.push(`<rect x="844" y="${py + 4}" width="24" height="13" rx="3" fill="#fef3c7"/>`)
+          parts.push(`<text x="856" y="${py + 13}" text-anchor="middle" font-size="7.5" font-weight="700" fill="#b45309">int</text>`)
+        } else if (modeTxt) {
+          parts.push(`<text x="868" y="${py + 13.5}" text-anchor="end" font-size="7.8" fill="#64748b">${escapeXml(modeTxt)}</text>`)
+        }
+        parts.push(`<text x="920" y="${py + 13.5}" text-anchor="end" font-size="8.6" font-weight="700" fill="#334155">${it.distance.toFixed(2)}Å</text>`)
+      })
+    }
+
+    // 下半部分右：KPI 汇总卡片
+    const piPar = net.interactions.filter(it => it.type === 'pi_stack' && it.piMode === 'parallel').length
+    const piT = net.interactions.filter(it => it.type === 'pi_stack' && it.piMode === 't_shaped').length
+    parts.push(`<rect x="938" y="272" width="148" height="118" rx="6" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>`)
+    parts.push(`<text x="948" y="290" font-size="8.5" fill="#64748b">Total Pairs</text>`)
+    parts.push(`<text x="1076" y="290" text-anchor="end" font-size="11.5" font-weight="800" fill="#0f172a">${net.counts.total}</text>`)
+    parts.push(`<text x="948" y="313" font-size="8.5" fill="#64748b">Intra-chain</text>`)
+    parts.push(`<text x="1076" y="313" text-anchor="end" font-size="10" font-weight="700" fill="#334155">${net.counts.intra}</text>`)
+    parts.push(`<text x="948" y="335" font-size="8.5" fill="#64748b">Inter-chain</text>`)
+    parts.push(`<text x="1076" y="335" text-anchor="end" font-size="10" font-weight="700" fill="#b45309">${net.counts.inter}</text>`)
+    parts.push(`<line x1="948" y1="347" x2="1076" y2="347" stroke="#e2e8f0" stroke-width="1"/>`)
+    parts.push(`<text x="948" y="365" font-size="8.2" fill="#64748b">S–S / Salt / π-π</text>`)
+    parts.push(`<text x="1076" y="365" text-anchor="end" font-size="8.8" font-weight="700" fill="#0f172a">${net.counts.disulfide} / ${net.counts.salt_bridge} / ${net.counts.pi_stack}</text>`)
+    parts.push(`<text x="948" y="382" font-size="7.8" fill="#94a3b8">π-π: ∥ ${piPar} · ⊥ ${piT}</text>`)
+
+    panelBContent = parts.join('')
+    netSummaryLine = `Total ${net.counts.total} (S–S ${net.counts.disulfide}, Salt ${net.counts.salt_bridge}, π-π ${net.counts.pi_stack}) · Intra ${net.counts.intra} / Inter-chain ${net.counts.inter} · π-π ∥${piPar}/⊥${piT}`
+  } else if (opts.rmsdReport) {
+    const r = opts.rmsdReport
+    rmsdMode = r.mode
+    rmsdGlobal = Number(r.globalRmsd.toFixed(2))
+    rmsdMean = Number(r.mean.toFixed(2))
+    rmsdMax = Number(r.max.toFixed(2))
+    rmsdFlaggedCount = r.flaggedCount
+    const metricLabel = r.mode === 'dca' ? 'ΔCα Shift' : 'Cα RMSF'
+    panelBTitle = `${metricLabel} (${r.compareLabel.slice(0, 26)})`
+    panels.push(`B: ${panelBTitle}`)
+
+    const parts: string[] = []
+    parts.push(`<defs><linearGradient id="mv-rmsd-area" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0%" stop-color="#0284c7" stop-opacity="0.24"/><stop offset="100%" stop-color="#0284c7" stop-opacity="0.02"/></linearGradient></defs>`)
+
+    const px0 = 696
+    const py0 = 108
+    const pw = 386
+    const ph = 136
+    const pts = r.points
+    const n = pts.length
+    const yMax = Math.max(4, Math.ceil(Math.max(r.max, r.threshold) * 1.15))
+    const xOf = (idx: number) => px0 + (n > 1 ? (idx / (n - 1)) * pw : pw / 2)
+    const yOf = (val: number) => py0 + ph - Math.max(0, Math.min(1, val / yMax)) * ph
+
+    // 绘图区背景与网格
+    parts.push(`<rect x="${px0}" y="${py0}" width="${pw}" height="${ph}" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>`)
+
+    // 多链交替底色与链分隔线
+    const chainSpans: { chainId: string; start: number; end: number }[] = []
+    for (let i = 0; i < n; i++) {
+      const cid = pts[i].chainId || 'A'
+      const last = chainSpans[chainSpans.length - 1]
+      if (last && last.chainId === cid) last.end = i
+      else chainSpans.push({ chainId: cid, start: i, end: i })
+    }
+    if (chainSpans.length >= 2) {
+      chainSpans.forEach((sp, si) => {
+        const sx = xOf(sp.start)
+        const ex = xOf(sp.end)
+        if (si % 2 === 1) {
+          parts.push(`<rect x="${sx.toFixed(1)}" y="${py0}" width="${Math.max(1, ex - sx).toFixed(1)}" height="${ph}" fill="#e2e8f0" opacity="0.35"/>`)
+        }
+        if (si > 0) {
+          parts.push(`<line x1="${sx.toFixed(1)}" y1="${py0}" x2="${sx.toFixed(1)}" y2="${py0 + ph}" stroke="#94a3b8" stroke-width="0.7" stroke-dasharray="2,2"/>`)
+        }
+        if (ex - sx >= 22) {
+          parts.push(`<text x="${((sx + ex) / 2).toFixed(1)}" y="${py0 - 3}" text-anchor="middle" font-size="8" font-weight="700" fill="#475569">Ch ${escapeXml(sp.chainId.slice(0, 3))}</text>`)
+        }
+      })
+    }
+
+    // 水平刻度线与 Y 轴标签
+    for (let g = 0; g <= 4; g++) {
+      const gy = py0 + (ph * g) / 4
+      const gv = yMax * (1 - g / 4)
+      if (g > 0 && g < 4) {
+        parts.push(`<line x1="${px0}" y1="${gy.toFixed(1)}" x2="${px0 + pw}" y2="${gy.toFixed(1)}" stroke="#e2e8f0" stroke-width="0.8"/>`)
+      }
+      if (g === 0 || g === 2 || g === 4) {
+        parts.push(`<text x="${px0 - 5}" y="${(gy + 3).toFixed(1)}" text-anchor="end" font-size="8" fill="#64748b">${gv.toFixed(g === 4 ? 0 : 1)}</text>`)
+      }
+    }
+    parts.push(`<text x="${px0 - 24}" y="${(py0 + ph / 2).toFixed(1)}" text-anchor="middle" font-size="8.5" fill="#475569" transform="rotate(-90 ${px0 - 24} ${(py0 + ph / 2).toFixed(1)})">${r.mode === 'dca' ? 'ΔCα (Å)' : 'RMSF (Å)'}</text>`)
+
+    // 折线与面积（大蛋白按步长抽样并强制保留局部峰值与超阈值点，控制 SVG 体积）
+    if (n > 0) {
+      const stride = n > 420 ? Math.ceil(n / 420) : 1
+      const sampled: { idx: number; x: number; y: number; val: number; flagged: boolean }[] = []
+      for (let i = 0; i < n; i++) {
+        const p = pts[i]
+        const isLocalPeak = i > 0 && i < n - 1 && p.value >= pts[i - 1].value && p.value >= pts[i + 1].value && p.value >= r.threshold
+        if (i === 0 || i === n - 1 || i % stride === 0 || isLocalPeak) {
+          sampled.push({ idx: i, x: xOf(i), y: yOf(p.value), val: p.value, flagged: p.flagged })
+        }
+      }
+      const lineCoords = sampled.map(s => `${s.x.toFixed(1)},${s.y.toFixed(1)}`).join(' ')
+      const areaCoords = `${sampled[0].x.toFixed(1)},${(py0 + ph).toFixed(1)} ${lineCoords} ${sampled[sampled.length - 1].x.toFixed(1)},${(py0 + ph).toFixed(1)}`
+      parts.push(`<polygon points="${areaCoords}" fill="url(#mv-rmsd-area)"/>`)
+      parts.push(`<polyline points="${lineCoords}" fill="none" stroke="#0284c7" stroke-width="1.45" stroke-linejoin="round"/>`)
+
+      // 高位移残基点按 rmsd 色阶高亮
+      const flaggedPts = pts
+        .map((p, i) => ({ p, i }))
+        .filter(x => x.p.flagged)
+      const flagStride = flaggedPts.length > 160 ? Math.ceil(flaggedPts.length / 160) : 1
+      flaggedPts.forEach(({ p, i }, fi) => {
+        if (fi % flagStride !== 0 && p.value < r.max * 0.92) return
+        const col = rmsdCssColor(p.value, r.colorMax)
+        parts.push(`<circle cx="${xOf(i).toFixed(1)}" cy="${yOf(p.value).toFixed(1)}" r="2" fill="${col}" stroke="#ffffff" stroke-width="0.4"/>`)
+      })
+
+      // 最高峰值标注（最多 2 个间隔明显的峰）
+      const rankedPeaks = pts
+        .map((p, i) => ({ p, i }))
+        .sort((a, b) => b.p.value - a.p.value)
+      const chosenPeaks: { p: typeof pts[number]; i: number }[] = []
+      const minGap = Math.max(8, Math.floor(n * 0.08))
+      for (const cand of rankedPeaks) {
+        if (chosenPeaks.length >= 2) break
+        if (cand.p.value < r.threshold && chosenPeaks.length >= 1) break
+        if (chosenPeaks.some(c => Math.abs(c.i - cand.i) < minGap)) continue
+        chosenPeaks.push(cand)
+      }
+      for (const pk of chosenPeaks) {
+        const cx = xOf(pk.i)
+        const cy = yOf(pk.p.value)
+        const alignRight = cx > px0 + pw - 74
+        const lx = alignRight ? cx - 6 : cx + 6
+        const ly = Math.max(py0 + 11, cy - 4)
+        const tag = `${pk.p.chainId}:${pk.p.resName}${pk.p.resSeq} (${pk.p.value.toFixed(1)}Å)`
+        parts.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3" fill="#dc2626" stroke="#ffffff" stroke-width="0.8"/>`)
+        parts.push(`<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${alignRight ? 'end' : 'start'}" font-size="8" font-weight="700" fill="#b91c1c">${escapeXml(tag)}</text>`)
+      }
+
+      // X 轴首/中/末残基刻度
+      const firstPt = pts[0]
+      const midPt = pts[Math.floor(n / 2)]
+      const lastPt = pts[n - 1]
+      parts.push(`<text x="${px0}" y="${py0 + ph + 12}" font-size="8" fill="#64748b">${escapeXml(`${firstPt.chainId}:${firstPt.resSeq}`)}</text>`)
+      if (n >= 5) {
+        parts.push(`<text x="${(px0 + pw / 2).toFixed(1)}" y="${py0 + ph + 12}" text-anchor="middle" font-size="8" fill="#64748b">${escapeXml(`${midPt.chainId}:${midPt.resSeq}`)} · Residue Index</text>`)
+      }
+      parts.push(`<text x="${px0 + pw}" y="${py0 + ph + 12}" text-anchor="end" font-size="8" fill="#64748b">${escapeXml(`${lastPt.chainId}:${lastPt.resSeq}`)}</text>`)
+    } else {
+      parts.push(`<text x="${(px0 + pw / 2).toFixed(1)}" y="${(py0 + ph / 2).toFixed(1)}" text-anchor="middle" font-size="10.5" fill="#64748b">No aligned Cα pairs</text>`)
+    }
+
+    // 高位移阈值虚线
+    const yTh = yOf(r.threshold)
+    parts.push(`<line x1="${px0}" y1="${yTh.toFixed(1)}" x2="${px0 + pw}" y2="${yTh.toFixed(1)}" stroke="#dc2626" stroke-width="1" stroke-dasharray="4,2.5" opacity="0.8"/>`)
+    parts.push(`<text x="${px0 + pw - 3}" y="${Math.max(py0 + 10, yTh - 3).toFixed(1)}" text-anchor="end" font-size="7.8" font-weight="600" fill="#dc2626">cutoff ${r.threshold.toFixed(1)} Å</text>`)
+
+    // 分隔线
+    parts.push(`<line x1="670" y1="264" x2="1084" y2="264" stroke="#e2e8f0" stroke-width="1"/>`)
+
+    // 下半部分左：Top-4 高位移开关环区段柱状图
+    parts.push(`<text x="670" y="280" font-size="9.5" font-weight="700" fill="#0f172a">Top Switch Loops (${r.segments.length} ≥ ${r.threshold.toFixed(1)} Å)</text>`)
+    const topSegs = r.segments.slice(0, 4)
+    if (topSegs.length === 0) {
+      parts.push(`<text x="798" y="336" text-anchor="middle" font-size="9.5" fill="#64748b">All aligned residues below ${r.threshold.toFixed(1)} Å cutoff</text>`)
+    } else {
+      const segMax = Math.max(r.max, 0.1)
+      const sbX = 738
+      const sbW = 122
+      topSegs.forEach((seg, idx) => {
+        const sy = 290 + idx * 25
+        const bw = Math.max(4, (seg.maxValue / segMax) * sbW)
+        const col = rmsdCssColor(seg.maxValue, r.colorMax)
+        const rangeLabel = seg.startSeq === seg.endSeq ? `${seg.chainId}:${seg.startSeq}` : `${seg.chainId}:${seg.startSeq}-${seg.endSeq}`
+        parts.push(`<text x="670" y="${sy + 11}" font-size="8.8" font-weight="700" fill="#0f172a">${escapeXml(rangeLabel.slice(0, 12))}</text>`)
+        parts.push(`<rect x="${sbX}" y="${sy + 1}" width="${sbW}" height="12" rx="3" fill="#f1f5f9"/>`)
+        parts.push(`<rect x="${sbX}" y="${sy + 1}" width="${bw.toFixed(1)}" height="12" rx="3" fill="${col}" opacity="0.9"/>`)
+        parts.push(`<text x="${sbX + sbW + 6}" y="${sy + 11}" font-size="8.5" font-weight="700" fill="#334155">${seg.maxValue.toFixed(1)}Å</text>`)
+        parts.push(`<text x="926" y="${sy + 11}" text-anchor="end" font-size="8" fill="#64748b">${seg.count}r</text>`)
+      })
+    }
+
+    // 下半部分右：构象变化 KPI 卡片
+    const mainMetricVal = r.mode === 'dca' ? r.globalRmsd : r.mean
+    const mainCol = mainMetricVal >= 3.0 ? '#dc2626' : mainMetricVal >= 1.5 ? '#d97706' : '#0284c7'
+    const flagCol = r.flaggedCount === 0 ? '#059669' : r.flaggedPercent > 20 ? '#dc2626' : '#d97706'
+    parts.push(`<rect x="938" y="274" width="148" height="118" rx="6" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>`)
+    parts.push(`<text x="948" y="292" font-size="8.5" fill="#64748b">${r.mode === 'dca' ? 'Global RMSD' : 'Mean RMSF'}</text>`)
+    parts.push(`<text x="1076" y="292" text-anchor="end" font-size="11" font-weight="800" fill="${mainCol}">${mainMetricVal.toFixed(2)} Å</text>`)
+    parts.push(`<text x="948" y="314" font-size="8.5" fill="#64748b">Max Shift</text>`)
+    parts.push(`<text x="1076" y="314" text-anchor="end" font-size="10.5" font-weight="700" fill="#dc2626">${r.max.toFixed(2)} Å</text>`)
+    parts.push(`<text x="948" y="336" font-size="8.5" fill="#64748b">Med / P90</text>`)
+    parts.push(`<text x="1076" y="336" text-anchor="end" font-size="9.5" font-weight="700" fill="#0f172a">${r.median.toFixed(2)} / ${r.p90.toFixed(2)} Å</text>`)
+    parts.push(`<line x1="948" y1="348" x2="1076" y2="348" stroke="#e2e8f0" stroke-width="1"/>`)
+    parts.push(`<text x="948" y="366" font-size="8.5" fill="#64748b">≥ ${r.threshold.toFixed(1)} Å</text>`)
+    parts.push(`<text x="1076" y="366" text-anchor="end" font-size="10" font-weight="700" fill="${flagCol}">${r.flaggedCount} (${r.flaggedPercent}%)</text>`)
+    parts.push(`<text x="948" y="383" font-size="8" fill="#94a3b8">States: ${r.stateCount} · ${r.points.length} res</text>`)
+
+    panelBContent = parts.join('')
+    const topSegTxt = topSegs.length > 0
+      ? ` · Top loop ${topSegs[0].chainId}:${topSegs[0].startSeq}-${topSegs[0].endSeq} (${topSegs[0].maxValue.toFixed(1)}Å)`
+      : ''
+    rmsdSummaryLine = `${r.compareLabel} · ${r.mode === 'dca' ? `Global RMSD ${r.globalRmsd.toFixed(2)}Å` : `Mean RMSF ${r.mean.toFixed(2)}Å`} · Max ${r.max.toFixed(2)}Å · Med ${r.median.toFixed(2)}Å · ≥${r.threshold.toFixed(1)}Å: ${r.flaggedCount} (${r.flaggedPercent}%)${topSegTxt}`
+  } else if (opts.mapFit) {
     const fit = opts.mapFit
     mapMeanRscc = Number.isFinite(fit.overallMeanRscc) ? Number(fit.overallMeanRscc.toFixed(3)) : 0
     mapMeanSigma = Number.isFinite(fit.overallMeanSigma) ? Number(fit.overallMeanSigma.toFixed(2)) : 0
@@ -438,19 +751,31 @@ export function buildCompositeFigureSvg(
             ? `<text x="36" y="676" font-size="10" fill="#0f766e"><tspan font-weight="700">Note:</tspan> ${escapeXml(line)}</text>`
             : `<text x="36" y="692" font-size="10" fill="#0f766e">${escapeXml(line)}</text>`,
         )
-      : mapFitSummaryLine
-        ? wrapFootnote(mapFitSummaryLine, 84, 2).map((line, i) =>
+      : netSummaryLine
+        ? wrapFootnote(netSummaryLine, 84, 2).map((line, i) =>
             i === 0
-              ? `<text x="36" y="676" font-size="10" fill="#0f766e"><tspan font-weight="700">Cryo-EM Fit:</tspan> ${escapeXml(line)}</text>`
+              ? `<text x="36" y="676" font-size="10" fill="#0f766e"><tspan font-weight="700">Stabilizing Net:</tspan> ${escapeXml(line)}</text>`
               : `<text x="36" y="692" font-size="10" fill="#0f766e">${escapeXml(line)}</text>`,
           )
-        : paeSummaryLine
-          ? wrapFootnote(paeSummaryLine, 84, 2).map((line, i) =>
+        : rmsdSummaryLine
+          ? wrapFootnote(rmsdSummaryLine, 84, 2).map((line, i) =>
               i === 0
-                ? `<text x="36" y="676" font-size="10" fill="#0f766e"><tspan font-weight="700">PAE:</tspan> ${escapeXml(line)}</text>`
+                ? `<text x="36" y="676" font-size="10" fill="#0f766e"><tspan font-weight="700">${rmsdMode === 'rmsf' ? 'Cα RMSF:' : 'ΔCα Shift:'}</tspan> ${escapeXml(line)}</text>`
                 : `<text x="36" y="692" font-size="10" fill="#0f766e">${escapeXml(line)}</text>`,
             )
-          : [`<text x="36" y="682" font-size="10" fill="#64748b">Generated by MolVision v5 Multi-Panel Figure Composer (vector SVG, print-ready)</text>`]),
+          : mapFitSummaryLine
+            ? wrapFootnote(mapFitSummaryLine, 84, 2).map((line, i) =>
+                i === 0
+                  ? `<text x="36" y="676" font-size="10" fill="#0f766e"><tspan font-weight="700">Cryo-EM Fit:</tspan> ${escapeXml(line)}</text>`
+                  : `<text x="36" y="692" font-size="10" fill="#0f766e">${escapeXml(line)}</text>`,
+              )
+            : paeSummaryLine
+              ? wrapFootnote(paeSummaryLine, 84, 2).map((line, i) =>
+                  i === 0
+                    ? `<text x="36" y="676" font-size="10" fill="#0f766e"><tspan font-weight="700">PAE:</tspan> ${escapeXml(line)}</text>`
+                    : `<text x="36" y="692" font-size="10" fill="#0f766e">${escapeXml(line)}</text>`,
+                )
+              : [`<text x="36" y="682" font-size="10" fill="#64748b">Generated by MolVision v5 Multi-Panel Figure Composer (vector SVG, print-ready)</text>`]),
     `<text x="36" y="724" font-size="9.5" fill="#94a3b8">Scale-independent SVG · Ready for Adobe Illustrator / Inkscape / Nature &amp; Cell layout</text>`,
     `</svg>`,
   ].join('')
@@ -465,6 +790,16 @@ export function buildCompositeFigureSvg(
     severeClashCount: clash.severeCount,
     chainBreakCount: clash.chainBreaks.length,
     cisNonProCount: clash.cisNonProCount,
+    ...(netTotal !== undefined ? { netTotal } : {}),
+    ...(netDisulfide !== undefined ? { netDisulfide } : {}),
+    ...(netSaltBridge !== undefined ? { netSaltBridge } : {}),
+    ...(netPiStack !== undefined ? { netPiStack } : {}),
+    ...(netInter !== undefined ? { netInter } : {}),
+    ...(rmsdMode !== undefined ? { rmsdMode } : {}),
+    ...(rmsdGlobal !== undefined ? { rmsdGlobal } : {}),
+    ...(rmsdMean !== undefined ? { rmsdMean } : {}),
+    ...(rmsdMax !== undefined ? { rmsdMax } : {}),
+    ...(rmsdFlaggedCount !== undefined ? { rmsdFlaggedCount } : {}),
     ...(mapMeanRscc !== undefined ? { mapMeanRscc } : {}),
     ...(mapMeanSigma !== undefined ? { mapMeanSigma } : {}),
     ...(mapLowRsccCount !== undefined ? { mapLowRsccCount } : {}),

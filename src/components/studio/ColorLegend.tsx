@@ -11,10 +11,10 @@ import { useMemo, useState } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { useMolStore, dataRegistry } from '@/lib/molecular/store'
 import { useI18n } from '@/i18n'
-import { BFACTOR_STOPS, SASA_STOPS, HYDRO_STOPS, ESP_STOPS, MLP_STOPS, SPECTRUM_STOPS, POCKET_STOPS, MAPFIT_STOPS, stopsToGradient } from '@/lib/molecular/colors'
+import { BFACTOR_STOPS, SASA_STOPS, HYDRO_STOPS, ESP_STOPS, MLP_STOPS, SPECTRUM_STOPS, POCKET_STOPS, MAPFIT_STOPS, RMSD_STOPS, RMSD_DEFAULT_MAX, stopsToGradient } from '@/lib/molecular/colors'
 import type { RepConfig } from '@/lib/molecular/types'
 
-type LegendKind = 'putty' | 'bfactor' | 'esp' | 'mlp' | 'hydrophobicity' | 'sasa' | 'spectrum' | 'pocket' | 'mapfit'
+type LegendKind = 'putty' | 'bfactor' | 'esp' | 'mlp' | 'hydrophobicity' | 'sasa' | 'spectrum' | 'pocket' | 'mapfit' | 'rmsd'
 
 /** 方案短名（折叠行与卡标题共用；单字粒度便于小屏） */
 const KIND_SHORT: Record<LegendKind, { zh: string; en: string }> = {
@@ -27,6 +27,7 @@ const KIND_SHORT: Record<LegendKind, { zh: string; en: string }> = {
   spectrum: { zh: '彩虹 N→C', en: 'Rainbow N→C' },
   pocket: { zh: '口袋距离', en: 'Pocket dist' },
   mapfit: { zh: '密度拟合', en: 'Map fit' },
+  rmsd: { zh: '构象位移', en: 'Shift (Å)' },
 }
 
 function kindStops(kind: LegendKind): [number, string][] {
@@ -37,6 +38,7 @@ function kindStops(kind: LegendKind): [number, string][] {
   if (kind === 'spectrum') return SPECTRUM_STOPS
   if (kind === 'pocket') return POCKET_STOPS
   if (kind === 'mapfit') return MAPFIT_STOPS
+  if (kind === 'rmsd') return RMSD_STOPS
   return BFACTOR_STOPS
 }
 
@@ -113,6 +115,7 @@ export function ColorLegend() {
     const spectrumRep = visible.find(r => r.colorScheme === 'spectrum')
     const pocketRep = visible.find(r => r.colorScheme === 'pocket')
     const mapfitRep = visible.find(r => r.colorScheme === 'mapfit')
+    const rmsdRep = visible.find(r => r.colorScheme === 'rmsd')
     const data = dataRegistry.get(st.id)
 
     const entries: LegendEntry[] = []
@@ -124,6 +127,7 @@ export function ColorLegend() {
     if (hydroRep) entries.push({ kind: 'hydrophobicity', bRange: null })
     if (sasaRep && data?.sasa) entries.push({ kind: 'sasa', bRange: null })
     if (mapfitRep && data?.mapFit) entries.push({ kind: 'mapfit', bRange: null })
+    if (rmsdRep && data?.rmsdValues) entries.push({ kind: 'rmsd', bRange: null })
     if (spectrumRep) entries.push({ kind: 'spectrum', bRange: null })
     if (pocketRep) entries.push({ kind: 'pocket', bRange: null })
     return entries
@@ -160,7 +164,9 @@ export function ColorLegend() {
                       ? t({ zh: '配体口袋距离标尺', en: 'Pocket distance scale' })
                       : kind === 'mapfit'
                         ? t({ zh: '电子密度拟合标尺', en: 'Density fit scale' })
-                        : t({ zh: 'B 因子标尺', en: 'B-factor scale' })}
+                        : kind === 'rmsd'
+                          ? t({ zh: '构象位移标尺', en: 'Conformational shift scale' })
+                          : t({ zh: 'B 因子标尺', en: 'B-factor scale' })}
         >
           <div className="mb-1 flex items-center justify-between">
             <span className="text-[10px] font-semibold tracking-wide text-foreground/80">
@@ -180,7 +186,11 @@ export function ColorLegend() {
                             ? (st && dataRegistry.get(st.id)?.mapFitMode === 'rscc'
                                 ? t({ zh: '密度拟合 (RSCC)', en: 'Map fit (RSCC)' })
                                 : t({ zh: '密度拟合 (σ)', en: 'Map fit (σ)' }))
-                            : t({ zh: 'B 因子 (Å²)', en: 'B-factor (Å²)' })}
+                            : kind === 'rmsd'
+                              ? (st && dataRegistry.get(st.id)?.rmsdMode === 'rmsf'
+                                  ? t({ zh: 'Cα RMSF (Å)', en: 'Cα RMSF (Å)' })
+                                  : t({ zh: 'ΔCα 位移 (Å)', en: 'ΔCα shift (Å)' }))
+                              : t({ zh: 'B 因子 (Å²)', en: 'B-factor (Å²)' })}
             </span>
             {kind === 'putty' && (
               <span className="text-[9px] text-muted-foreground/80">{t({ zh: 'putty 管径', en: 'putty tube radius' })}</span>
@@ -212,6 +222,11 @@ export function ColorLegend() {
                         ? (st && dataRegistry.get(st.id)?.mapFitMode === 'rscc'
                             ? <><span>{t({ zh: '≤0.2 差', en: '≤0.2 poor' })}</span><span className="text-[8px]">0.55</span><span>{t({ zh: '≥0.9 优', en: '≥0.9 high' })}</span></>
                             : <><span>{t({ zh: '≤0σ 弱', en: '≤0σ weak' })}</span><span className="text-[8px]">1.5σ</span><span>{t({ zh: '≥3σ 强', en: '≥3σ strong' })}</span></>)
+                      : kind === 'rmsd'
+                        ? (() => {
+                            const hi = st ? (dataRegistry.get(st.id)?.rmsdMax ?? RMSD_DEFAULT_MAX) : RMSD_DEFAULT_MAX
+                            return <><span>0.0 Å</span><span className="text-[8px]">{(hi / 2).toFixed(1)} Å</span><span>≥{hi.toFixed(1)} Å</span></>
+                          })()
                       : kind === 'hydrophobicity'
                         ? <>
                 <span>{t({ zh: '亲水 −4.5 (Arg)', en: 'hydrophilic −4.5 (Arg)' })}</span>

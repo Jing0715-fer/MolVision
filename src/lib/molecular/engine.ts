@@ -83,11 +83,11 @@ interface StructureView {
   group: THREE.Group
   reps: Map<string, RepView>
   repContainer: THREE.Group
-  highlight: THREE.InstancedMesh | null
-  /** r111-b 报告节 hover 预览高亮（青色薄纱——与选择光晕 amber 分色）：挂
+  highlight: THREE.Group | null
+  /** r111-b 报告节 hover 预览高亮（青色锐利脊线/点阵——与选择高亮橙/金分色）：挂
    * repContainer 直属（不在 reps Map，不参与拾取缓存）；无 rev 派生通道，由
    * AgentPanel 显式 previewHighlight/clearPreviewHighlight 控制（无副作用预览） */
-  preview: THREE.InstancedMesh | null
+  preview: THREE.Group | null
   selectionRev: number
   labelGroup: THREE.Group
   labelsKey: string
@@ -171,6 +171,12 @@ const UP_VECTOR = new THREE.Vector3(0, 1, 0)
 const ORBIT_CLAMP_RAD = THREE.MathUtils.degToRad(12)
 /** 俯仰限位动态评估复用向量（每帧分配避免） */
 const TMP_ORBIT_V = new THREE.Vector3()
+/** 屏幕空间轨迹球复用向量与四元数（零每帧 GC 分配） */
+const TMP_TB_RIGHT = new THREE.Vector3()
+const TMP_TB_UP = new THREE.Vector3()
+const TMP_TB_OFF = new THREE.Vector3()
+const TMP_TB_Q1 = new THREE.Quaternion()
+const TMP_TB_Q2 = new THREE.Quaternion()
 /** r93 极点穿越评估复用球坐标（每帧分配避免） */
 const TMP_ORBIT_S = new THREE.Spherical()
 /** r93 极点穿越判定带宽（距极点 ~0.4°，钉死带）：相机被 update() 钉在极点且动量仍朝极点 →
@@ -345,6 +351,8 @@ export class MolEngine {
   private mutantGroup = new THREE.Group()
   // 全模型空间碰撞（Clashscore）3D 标示层：碰撞虚线 + MolProbity 风格重叠环
   private clashGroup = new THREE.Group()
+  // 全蛋白稳定化相互作用网络 3D 叠加层：二硫键（金黄实棒）/ 盐桥（紫虚线）/ π-π 堆积（青虚线+环心球）
+  private interactionNetGroup = new THREE.Group()
   private currentMutantOverlays: Array<{
     mutationLabel: string
     chain: string
@@ -456,6 +464,20 @@ export class MolEngine {
   private gtaoFailed = false
   private edgePass: ShaderPass | null = null
   private edgeFailed = false
+  // 缓存视口与后处理尺寸（避免每帧强制读取 layout 与重建 FBO / DepthTexture）
+  private viewW = 1
+  private viewH = 1
+  private lastComposerW = 0
+  private lastComposerH = 0
+  private lastComposerPr = 0
+  private lastSsaoRadius = -1
+  // 屏幕空间四元数轨迹球旋转状态（PyMOL/ChimeraX 语义，零极点衰减）
+  private trackballActive = false
+  private trackballPointerId: number | null = null
+  private trackballLastX = 0
+  private trackballLastY = 0
+  private trackballVelX = 0
+  private trackballVelY = 0
   // 帧性能统计（500ms 窗口上报 perf-store；autoReset 关闭后帧首手动清零）
   private perfFrames = 0
   private perfLastT = 0
@@ -537,6 +559,7 @@ export class MolEngine {
     this.scene.add(this.poreGroup)
     this.scene.add(this.mutantGroup)
     this.scene.add(this.clashGroup)
+    this.scene.add(this.interactionNetGroup)
     this.scene.add(this.membraneGroup)
     this.scene.add(this.mapGroup)
 
@@ -567,9 +590,11 @@ export class MolEngine {
 
     this.controls = new OrbitControls(this.camera, this.canvas)
     this.controls.enableDamping = true
-    this.controls.dampingFactor = 0.08
-    this.controls.rotateSpeed = 0.9
-    this.controls.zoomSpeed = 1.1
+    this.controls.dampingFactor = 0.11
+    // 默认自由模式由屏幕空间四元数轨迹球接管左键旋转（无极点衰减），限位模式在 applySettings 中恢复
+    this.controls.enableRotate = false
+    this.controls.rotateSpeed = 1.0
+    this.controls.zoomSpeed = 1.15
     this.controls.minDistance = 2
     this.controls.maxDistance = 4000
     this.controls.screenSpacePanning = true
@@ -636,6 +661,8 @@ export class MolEngine {
   private resize() {
     const w = this.container.clientWidth || 1
     const h = this.container.clientHeight || 1
+    this.viewW = w
+    this.viewH = h
     this.renderer.setSize(w, h, false)
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
@@ -687,18 +714,39 @@ export class MolEngine {
     }
     this.renderer.info.reset()
     this.updateEnsemble()
-    // OrbitControls 逐帧 update：damping 惯性与 autoRotate 自动旋转需要持续驱动
-    // （此前仅在一次性方法中调用——自动旋转(S)实际不动、拖拽无惯性尾巴）；
-    // 无输入时 update 近似 no-op（change 事件仅在相机位移超 EPS 时派发）。
-    // 俯仰限位动态生效后紧接 update；camAnim 块在其后覆盖位置，外部动画安全。
-    // r94 轨道基随 up：up 变更即重建 OrbitControls._quat（构造器一次性锁 +Y 的限制由
-    // 此解除——模板 orient/turn 写入非规范 up 后拖拽轴不再与世界 Y 脱钩）
+    // 屏幕空间四元数轨迹球（自由模式下替代 OrbitControls 球坐标旋转）：
+    // 任意视角/带膜俯视下，水平拖拽恒绕当前屏幕竖轴旋转、竖直拖拽恒绕屏幕横轴旋转，
+    // 彻底消除球坐标 sin(φ) 水平衰减与极点死区，并按帧无关指数阻尼平滑收尾
+    if (!this.camAnim && !this.camPath && (Math.abs(this.trackballVelX) > 1e-6 || Math.abs(this.trackballVelY) > 1e-6)) {
+      const k = 1 - Math.exp(-dt * 20)
+      const yaw = this.trackballVelX * k
+      const pitch = this.trackballVelY * k
+      this.trackballVelX -= yaw
+      this.trackballVelY -= pitch
+      if (!this.trackballActive && Math.abs(this.trackballVelX) < 1e-5) this.trackballVelX = 0
+      if (!this.trackballActive && Math.abs(this.trackballVelY) < 1e-5) this.trackballVelY = 0
+      const cam = this.activeCamera
+      cam.updateMatrixWorld()
+      TMP_TB_RIGHT.setFromMatrixColumn(cam.matrixWorld, 0).normalize()
+      TMP_TB_UP.setFromMatrixColumn(cam.matrixWorld, 1).normalize()
+      TMP_TB_Q1.setFromAxisAngle(TMP_TB_UP, yaw)
+      TMP_TB_Q2.setFromAxisAngle(TMP_TB_RIGHT, pitch)
+      TMP_TB_Q1.multiply(TMP_TB_Q2)
+      TMP_TB_OFF.subVectors(cam.position, this.controls.target).applyQuaternion(TMP_TB_Q1)
+      cam.position.copy(this.controls.target).add(TMP_TB_OFF)
+      cam.up.applyQuaternion(TMP_TB_Q1).normalize()
+      cam.lookAt(this.controls.target)
+      cam.updateMatrixWorld()
+      this.syncCameraPeer()
+      if (cam === this.orthoCamera) this.updateOrthoFrustum()
+    } else if (this.camAnim || this.camPath) {
+      this.trackballVelX = 0
+      this.trackballVelY = 0
+    }
+    // OrbitControls 逐帧 update：damping 惯性与 autoRotate 自动旋转、平移/缩放需要持续驱动
     this.syncOrbitFrame()
     this.updateOrbitClampDynamic()
     this.controls.update()
-    // r93 极点穿越：紧随 update 之后、渲染之前——钳制帧永不落屏（wrap 把相机直接挪到
-    // 极点另一侧的连续位置 P(-δ,θ)=P(δ,θ+π)）；r96 刚体化：up 随同一 R_min 滚转，
-    // 位置与姿态刚体同转——无 180° 屏幕滚跳（坐标轴 gizmo 不再突翻）
     this.wrapPoleGuard()
     // 视角书签平滑过渡：easeInOutCubic 插值 pos/target/fov（放在 controls.update 之后，
     // 无用户输入时 OrbitControls 每帧以当前位置重算球坐标，外部修改可安全生效）
@@ -844,15 +892,21 @@ export class MolEngine {
       if (wantSsao || wantOutline) {
         this.ensureComposer()
         if (this.composer && (this.gtaoPass || this.edgePass)) {
-          const w = this.container.clientWidth || 1
-          const h = this.container.clientHeight || 1
+          const w = this.viewW
+          const h = this.viewH
           const pr = this.renderer.getPixelRatio()
-          this.syncComposerTargets(w, h, pr)
+          if (w !== this.lastComposerW || h !== this.lastComposerH || pr !== this.lastComposerPr) {
+            this.syncComposerTargets(w, h, pr)
+          }
           if (this.gtaoPass) {
             // 刷新投影矩阵 uniform（FOV / 正交 zoom / 相机切换后仍正确）
             this.gtaoPass.blendIntensity = this.settings?.ssaoIntensity ?? 1
-            // 半径为纯 uniform 更新（无 shader 重编译），每帧同步保证滑块即时生效
-            this.gtaoPass.updateGtaoMaterial({ radius: this.settings?.ssaoRadius ?? 3 })
+            // 仅半径变化时才更新 GTAO 材质（避免每帧重算/重建 kernel）
+            const ssaoR = this.settings?.ssaoRadius ?? 3
+            if (ssaoR !== this.lastSsaoRadius) {
+              this.gtaoPass.updateGtaoMaterial({ radius: ssaoR })
+              this.lastSsaoRadius = ssaoR
+            }
             this.gtaoPass.enabled = wantSsao
           }
           // 轮廓线 pass 常开（outline 关闭时退化为「背景还原 + 直通」，修复 composer 路径
@@ -1456,6 +1510,9 @@ export class MolEngine {
   private syncComposerTargets(w: number, h: number, pr: number) {
     const c = this.composer
     if (!c) return
+    this.lastComposerW = w
+    this.lastComposerH = h
+    this.lastComposerPr = pr
     c.setPixelRatio(pr)
     c.setSize(w, h)
     const tw = Math.round(c.renderTarget1.width)
@@ -1511,6 +1568,10 @@ export class MolEngine {
     this.gtaoPass = null
     this.edgePass = null
     this.composerCamera = null
+    this.lastComposerW = 0
+    this.lastComposerH = 0
+    this.lastComposerPr = 0
+    this.lastSsaoRadius = -1
   }
 
   // ---------- 指针事件 ----------
@@ -1528,6 +1589,21 @@ export class MolEngine {
       this.boxSelecting.x1 = e.clientX
       this.boxSelecting.y1 = e.clientY
       this.updateRubberBand()
+      return
+    }
+    // 屏幕空间轨迹球拖拽（PyMOL/ChimeraX 语义：任意视角/带膜俯视下水平与竖直旋转恒等速、零极点衰减）
+    if (this.trackballActive && (this.trackballPointerId === null || this.trackballPointerId === e.pointerId)) {
+      const dx = e.clientX - this.trackballLastX
+      const dy = e.clientY - this.trackballLastY
+      this.trackballLastX = e.clientX
+      this.trackballLastY = e.clientY
+      const scale = (2 * Math.PI * 0.92) / Math.max(this.viewH, 320)
+      this.trackballVelX -= dx * scale
+      this.trackballVelY -= dy * scale
+      if (this.hoverShown) {
+        this.hoverShown = false
+        this.callbacks.onHover?.(null)
+      }
       return
     }
     this.ndcFromEvent(e)
@@ -1560,14 +1636,17 @@ export class MolEngine {
   }
 
   private onPointerLeave = () => {
-    this.pointerDragging = false
+    // 若轨迹球已捕获指针，允许拖出画布外继续旋转，由 pointerup/pointercancel 收尾
+    if (!this.trackballActive) this.pointerDragging = false
     this.hoverShown = false
     this.cancelBoxSelect() // r98-f1：离场同取消——旧版不收尾会让 Ctrl 拖拽窗口死锁轨道控制
     this.callbacks.onHover?.(null)
   }
 
   private onPointerCancelDrag = () => {
-    // 指针取消（触摸干扰/窗口切换）与离场同语义：结束拖拽窗口
+    // 指针取消（触摸干扰/窗口切换）：结束拖拽与轨迹球捕获
+    this.trackballActive = false
+    this.trackballPointerId = null
     this.pointerDragging = false
     this.cancelBoxSelect() // r98-f1：同上
   }
@@ -1592,10 +1671,12 @@ export class MolEngine {
       e.preventDefault()
       return
     }
-    // 用户接管相机：取消书签过渡/巡航动画
+    // 用户接管相机：取消书签过渡/巡航动画，同时清零残留惯性
     if (this.camAnim || this.camPath) this.camAnimCancelCount++
     this.camAnim = null
     this.camPath = null
+    this.trackballVelX = 0
+    this.trackballVelY = 0
     // r95：拖拽交互窗口开启（旋转/平移/推拉——hover 拾取抑制至松手）
     this.pointerDragging = true
     // rock 摇摆中用户拖动：以拖动后视角为新基准
@@ -1603,8 +1684,17 @@ export class MolEngine {
     // 默认旋转中心在视角中心：开始左键旋转前，沿画面中心射线将旋转中心贴合到当前视野中心处的结构深度（零画面跳动）
     if (e.button === 0) {
       this.recenterPivotToViewCenter()
-      // r93：极点带宽内开始旋转拖拽 → 微推解除奇点死区（普通左键旋转拖拽路径）
-      this.nudgeOffPoleOnRotateStart()
+      if (this.settings?.orbitClamp !== true) {
+        // 自由模式：启用屏幕空间四元数轨迹球（任意俯仰角下水平/竖直旋转恒等速丝滑）
+        this.trackballActive = true
+        this.trackballPointerId = e.pointerId
+        this.trackballLastX = e.clientX
+        this.trackballLastY = e.clientY
+        try { this.canvas.setPointerCapture(e.pointerId) } catch { /* ignore */ }
+      } else {
+        // 限位模式：沿用 OrbitControls 并在极点带微推
+        this.nudgeOffPoleOnRotateStart()
+      }
     }
   }
 
@@ -1696,6 +1786,14 @@ export class MolEngine {
   }
 
   private onPointerUp = (e: PointerEvent) => {
+    // 结束屏幕空间轨迹球拖拽（惯性速度保留由 tick 平滑衰减）
+    if (this.trackballActive && (this.trackballPointerId === null || this.trackballPointerId === e.pointerId)) {
+      this.trackballActive = false
+      if (this.trackballPointerId !== null) {
+        try { this.canvas.releasePointerCapture(this.trackballPointerId) } catch { /* ignore */ }
+        this.trackballPointerId = null
+      }
+    }
     // r95：拖拽交互窗口结束（hover 拾取恢复）
     this.pointerDragging = false
     // 中键/右键平移松手后，立即将旋转中心同步到新的视角中心（滚轮缩放/自动旋转即刻生效）
@@ -2039,8 +2137,8 @@ export class MolEngine {
         }
         this.scene.remove(view.group)
         for (const rv of view.reps.values()) rv.build.dispose()
-        if (view.highlight) { view.highlight.geometry.dispose(); (view.highlight.material as THREE.Material).dispose() }
-        if (view.preview) { view.preview.geometry.dispose(); (view.preview.material as THREE.Material).dispose(); view.preview = null }
+        if (view.highlight) { this.disposeSelectionOverlay(view.highlight); view.highlight = null }
+        if (view.preview) { this.disposeSelectionOverlay(view.preview); view.preview = null }
         this.views.delete(id)
         this.symmetryGroups.delete(id)
         this.hbondCache.delete(id)
@@ -2717,6 +2815,118 @@ export class MolEngine {
   }
 
   /**
+   * 渲染全蛋白稳定化相互作用网络 3D 叠加层：
+   * - disulfide（二硫键）：金黄色实心共价圆柱 + 端点球
+   * - salt_bridge（盐桥）：紫色虚线 + 带电端点小球
+   * - pi_stack（π-π 堆积）：青色虚线 + 芳香环心球
+   * 传入 null 或空数组即清除；上限取前 300 条确保大复合物交互流畅。
+   */
+  setInteractionNetOverlay(
+    items: Array<{
+      type: 'disulfide' | 'salt_bridge' | 'pi_stack'
+      scope: 'intra' | 'inter'
+      posA: [number, number, number]
+      posB: [number, number, number]
+    }> | null,
+  ): void {
+    this.clearGroupChildren(this.interactionNetGroup)
+    if (!items || items.length === 0) {
+      this.renderOnce()
+      return
+    }
+    const cap = Math.min(items.length, 300)
+    const yAxis = new THREE.Vector3(0, 1, 0)
+    for (let i = 0; i < cap; i++) {
+      const it = items[i]
+      const va = new THREE.Vector3(it.posA[0], it.posA[1], it.posA[2])
+      const vb = new THREE.Vector3(it.posB[0], it.posB[1], it.posB[2])
+      const dir = new THREE.Vector3().subVectors(vb, va)
+      const len = dir.length()
+      if (len < 1e-4) continue
+      const isInter = it.scope === 'inter'
+
+      if (it.type === 'disulfide') {
+        const col = 0xeab308
+        const cylGeo = new THREE.CylinderGeometry(isInter ? 0.14 : 0.11, isInter ? 0.14 : 0.11, len, 10, 1)
+        const cylMat = new THREE.MeshStandardMaterial({
+          color: col,
+          emissive: col,
+          emissiveIntensity: isInter ? 0.35 : 0.2,
+          roughness: 0.32,
+          metalness: 0.12,
+        })
+        const cyl = new THREE.Mesh(cylGeo, cylMat)
+        cyl.position.addVectors(va, vb).multiplyScalar(0.5)
+        cyl.quaternion.setFromUnitVectors(yAxis, dir.clone().normalize())
+        cyl.renderOrder = 8
+        this.interactionNetGroup.add(cyl)
+
+        const spGeo = new THREE.SphereGeometry(isInter ? 0.18 : 0.14, 10, 8)
+        const spMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.35, metalness: 0.1 })
+        const spA = new THREE.Mesh(spGeo, spMat)
+        spA.position.copy(va)
+        const spB = new THREE.Mesh(spGeo, spMat)
+        spB.position.copy(vb)
+        this.interactionNetGroup.add(spA, spB)
+      } else if (it.type === 'salt_bridge') {
+        const col = isInter ? 0xc026d3 : 0xa855f7
+        const lineGeo = new THREE.BufferGeometry().setFromPoints([va, vb])
+        const lineMat = new THREE.LineDashedMaterial({
+          color: col,
+          transparent: true,
+          opacity: isInter ? 0.96 : 0.82,
+          dashSize: 0.24,
+          gapSize: 0.14,
+          depthTest: false,
+        })
+        const line = new THREE.Line(lineGeo, lineMat)
+        line.computeLineDistances()
+        line.renderOrder = 8
+        this.interactionNetGroup.add(line)
+
+        const spGeo = new THREE.SphereGeometry(isInter ? 0.16 : 0.12, 8, 6)
+        const spMat = new THREE.MeshStandardMaterial({ color: col, transparent: true, opacity: isInter ? 0.92 : 0.78, roughness: 0.4 })
+        const spA = new THREE.Mesh(spGeo, spMat)
+        spA.position.copy(va)
+        const spB = new THREE.Mesh(spGeo, spMat)
+        spB.position.copy(vb)
+        this.interactionNetGroup.add(spA, spB)
+      } else {
+        const col = isInter ? 0x0891b2 : 0x06b6d4
+        const lineGeo = new THREE.BufferGeometry().setFromPoints([va, vb])
+        const lineMat = new THREE.LineDashedMaterial({
+          color: col,
+          transparent: true,
+          opacity: isInter ? 0.94 : 0.78,
+          dashSize: 0.18,
+          gapSize: 0.15,
+          depthTest: false,
+        })
+        const line = new THREE.Line(lineGeo, lineMat)
+        line.computeLineDistances()
+        line.renderOrder = 8
+        this.interactionNetGroup.add(line)
+
+        const spGeo = new THREE.SphereGeometry(isInter ? 0.24 : 0.2, 10, 8)
+        const spMat = new THREE.MeshStandardMaterial({
+          color: col,
+          emissive: col,
+          emissiveIntensity: 0.25,
+          transparent: true,
+          opacity: isInter ? 0.88 : 0.7,
+          roughness: 0.3,
+        })
+        const spA = new THREE.Mesh(spGeo, spMat)
+        spA.position.copy(va)
+        const spB = new THREE.Mesh(spGeo, spMat)
+        spB.position.copy(vb)
+        this.interactionNetGroup.add(spA, spB)
+      }
+    }
+    this.renderOnce()
+  }
+
+  /**
    * 脂双层示意板（membrane 命令）：VMD/ChimeraX 惯例——磷脂头基双橙板 + 疏水核心灰板，
    * 沿活动结构主轴（通道轴）定向，中心取蛋白沿轴中点，平面尺寸贴合蛋白投影包围盒 +8Å。
    * 键控重建（settings/活动结构/结构 rev 变化才重建），与晶胞盒同模式。
@@ -3370,6 +3580,84 @@ export class MolEngine {
     const ms = Math.round(performance.now() - t0)
     void ms
     return result
+  }
+
+  /** 对指定结构应用任意刚体变换（quat 约定 (w,x,y,z)，p' = R(q)·p + t），并累计至 entry.transform 供 resetTransform 撤销 */
+  applyRigidTransformToStructure(
+    structureId: string,
+    quat: [number, number, number, number],
+    translation: [number, number, number],
+  ): boolean {
+    const data = dataRegistry.get(structureId)
+    if (!data) return false
+    applyRigidTransform(data, quat, translation)
+    const store = useMolStore.getState()
+    const entry = store.structures.find(s => s.id === structureId)
+    const prev = entry?.transform
+    const toThree = (q: [number, number, number, number]) => new THREE.Quaternion(q[1], q[2], q[3], q[0])
+    const q2 = toThree(quat)
+    const t2 = new THREE.Vector3(translation[0], translation[1], translation[2])
+    let quatOut: [number, number, number, number]
+    let tOut: [number, number, number]
+    if (prev) {
+      const q1 = toThree(prev.quat)
+      const t1 = new THREE.Vector3(prev.translation[0], prev.translation[1], prev.translation[2])
+      const qTotal = q2.clone().multiply(q1)
+      const tTotal = t1.clone().applyQuaternion(q2).add(t2)
+      const [tx, ty, tz, tw] = qTotal.toArray()
+      quatOut = [tw, tx, ty, tz]
+      tOut = tTotal.toArray() as [number, number, number]
+    } else {
+      quatOut = [...quat] as [number, number, number, number]
+      tOut = [...translation] as [number, number, number]
+    }
+    useMolStore.setState(s => ({
+      structures: s.structures.map(x => x.id === structureId
+        ? { ...x, transform: { quat: quatOut, translation: tOut } }
+        : x),
+    }))
+    this.rebuildStructureVisuals(data)
+    if (useMolStore.getState().activeId === structureId) {
+      this.membraneKey = ''
+      this.updateMembrane(useMolStore.getState())
+    }
+    return true
+  }
+
+  /** 计算当前电子密度图正密度区域（≥ isoSigma σ）的密度加权质心（世界 Å 坐标） */
+  getMapPositiveCentroid(isoSigma?: number): [number, number, number] | null {
+    const l = this.mapLayer
+    if (!l || l.grid.length === 0) return null
+    const [nx, ny, nz] = l.dims
+    const [fx0, fy0, fz0] = l.fracOrigin
+    const [sx, sy, sz] = l.fracStep
+    const { o } = orthoMatrix(l.cell)
+    const threshold = l.mean + (isoSigma ?? Math.max(0.5, l.iso)) * (l.rms > 1e-12 ? l.rms : 1)
+    const step = Math.max(1, Math.floor(Math.cbrt((nx * ny * nz) / 180000)))
+    let sumW = 0
+    let cx = 0, cy = 0, cz = 0
+    for (let z = 0; z < nz; z += step) {
+      const fz = fz0 + z * sz
+      for (let y = 0; y < ny; y += step) {
+        const fy = fy0 + y * sy
+        const row = (z * ny + y) * nx
+        for (let x = 0; x < nx; x += step) {
+          const val = l.grid[row + x]
+          if (val < threshold) continue
+          const w = val - threshold + 1e-6
+          const fx = fx0 + x * sx
+          const px = o[0] * fx + o[1] * fy + o[2] * fz
+          const py = o[3] * fx + o[4] * fy + o[5] * fz
+          const pz = o[6] * fx + o[7] * fy + o[8] * fz
+          cx += px * w
+          cy += py * w
+          cz += pz * w
+          sumW += w
+        }
+      }
+    }
+    if (sumW <= 0) return null
+    return [cx / sumW, cy / sumW, cz / sumW]
   }
 
   /** 撤销叠合：用累计变换的逆变换把结构放回原始位姿（ensemble 帧/网格/包围盒同步） */
@@ -4046,6 +4334,32 @@ export class MolEngine {
         : null,
       // 体素尺寸 = 晶轴长 × 分数步长（裁剪后步长不变，不能用 cell/dims）
       voxel: [l.cell.a * l.fracStep[0], l.cell.b * l.fracStep[1], l.cell.c * l.fracStep[2]] as [number, number, number],
+    }
+  }
+
+  /** 读取当前密度图体素网格快照（供双图差分 Map Diff 与一键还原 Map A 使用） */
+  getMapLayerSnapshot() {
+    const l = this.mapLayer
+    if (!l || l.grid.length === 0) return null
+    return {
+      name: l.name,
+      grid: l.grid,
+      dims: [...l.dims] as [number, number, number],
+      fracOrigin: [...l.fracOrigin] as [number, number, number],
+      fracStep: [...l.fracStep] as [number, number, number],
+      cell: { ...l.cell },
+      mean: l.mean,
+      rms: l.rms,
+      min: l.min,
+      max: l.max,
+      iso: l.iso,
+      isoNeg: l.isoNeg,
+      mode: l.mode,
+      difference: l.difference,
+      color: l.color,
+      negColor: l.negColor,
+      opacity: l.opacity,
+      visible: l.visible,
     }
   }
 
@@ -4899,21 +5213,281 @@ export class MolEngine {
     }
   }
 
+  /** 释放选中/预览叠加组内全部几何与材质 */
+  private disposeSelectionOverlay(group: THREE.Group) {
+    group.traverse(o => {
+      const m = o as THREE.Mesh | THREE.Points | THREE.LineSegments
+      if (m.geometry) m.geometry.dispose()
+      if (m.material) {
+        const mats = Array.isArray(m.material) ? m.material : [m.material]
+        for (const mtl of mats) mtl.dispose()
+      }
+    })
+  }
+
   /** 跨结构清旧 preview（hover 切节/切结构时上一预览不留残影）。 */
   private clearPreviewMeshes() {
     for (const view of this.views.values()) {
       if (!view.preview) continue
       view.repContainer.remove(view.preview)
-      view.preview.geometry.dispose()
-      ;(view.preview.material as THREE.Material).dispose()
+      this.disposeSelectionOverlay(view.preview)
       view.preview = null
     }
   }
 
-  /** r111-b：报告节 hover 瞬时预览——选择子原子以青色薄纱罩亮（点击跳转前的「先看
-   *  一眼」）。与选择光晕（amber）分色；不写 store、不进 sync 派生链、不参与拾取
+  /** 生成统一的「每个选中原子高对比圆点 + 原子间化学键连线」高亮：
+   *  - 所有选中原子均显示视角前移的高对比三层圆点（橙/金核心 + 白/深金内环 + 锐利外边），
+   *    在 Cartoon 模式下也稳稳浮在螺旋表面不被遮挡，同时保留远端链自然深度遮挡。
+   *  - 选中原子间的所有化学键均绘制连线：
+   *    * 少量原子/单个或多个氨基酸（≤80 原子）：叠加细 3D 圆柱连杆（突破 WebGL 1px 线宽上限），
+   *      即使在纯 Cartoon 模式下也能清晰勾勒选中残基的完整主链+侧链骨架；无键孤立离子额外加 Fresnel 轮廓环。
+   *    * 整链/大选择集（>80 原子）：单次 DrawCall 视角前移化学键线框 + 全原子高对比圆点，
+   *      整条链一眼醒目且 60fps 零过绘卡顿。 */
+  private buildSelectionOverlay(
+    data: StructureData,
+    indices: number[],
+    isLightBg: boolean,
+    isPreview: boolean,
+  ): THREE.Group {
+    const group = new THREE.Group()
+    const n = indices.length
+    const pos = data.atoms.positions
+    const dpr = Math.min(this.renderer.getPixelRatio(), 2)
+    const order = isPreview ? 7 : 6
+
+    const primaryHex = isPreview
+      ? (isLightBg ? 0x0d9488 : 0x2dd4bf)
+      : (isLightBg ? 0xea580c : 0xfbbf24)
+    const rimHex = isPreview
+      ? (isLightBg ? 0xffffff : 0x0f766e)
+      : (isLightBg ? 0xffffff : 0x78350f)
+    const outerEdgeHex = isPreview
+      ? (isLightBg ? 0x0f766e : 0x99f6e4)
+      : (isLightBg ? 0x9a3412 : 0xfef08a)
+
+    // 1) 构建 O(1) 选择集位图并收集选中原子之间的全部化学键
+    const selMask = new Uint8Array(data.atoms.count)
+    for (let k = 0; k < n; k++) selMask[indices[k]] = 1
+
+    const bonds = data.bonds
+    const bondPairs: number[] = []
+    for (let bi = 0; bi < bonds.count; bi++) {
+      const a = bonds.a[bi]
+      const b = bonds.b[bi]
+      if (selMask[a] && selMask[b]) {
+        bondPairs.push(a, b)
+      }
+    }
+    const bondCount = bondPairs.length >> 1
+
+    // 2) 原子间化学键连线
+    if (bondCount > 0) {
+      if (n <= 80 && bondCount <= 160) {
+        // 氨基酸 / 配体小选择集：3D 细圆柱连杆（立体锐利、不受 WebGL 1px 线宽限制）
+        const cylGeo = new THREE.CylinderGeometry(0.11, 0.11, 1, 8, 1)
+        const cylMat = new THREE.MeshBasicMaterial({
+          color: primaryHex,
+          transparent: true,
+          opacity: isPreview ? 0.92 : 0.88,
+          depthWrite: false,
+        })
+        const sticks = new THREE.InstancedMesh(cylGeo, cylMat, bondCount)
+        const m = new THREE.Matrix4()
+        const q = new THREE.Quaternion()
+        const s = new THREE.Vector3()
+        const pa = new THREE.Vector3()
+        const pb = new THREE.Vector3()
+        const mid = new THREE.Vector3()
+        const dir = new THREE.Vector3()
+        for (let k = 0; k < bondCount; k++) {
+          const a = bondPairs[k * 2]
+          const b = bondPairs[k * 2 + 1]
+          pa.set(pos[a * 3], pos[a * 3 + 1], pos[a * 3 + 2])
+          pb.set(pos[b * 3], pos[b * 3 + 1], pos[b * 3 + 2])
+          dir.subVectors(pb, pa)
+          const len = dir.length()
+          if (len < 1e-4) continue
+          mid.addVectors(pa, pb).multiplyScalar(0.5)
+          dir.divideScalar(len)
+          q.setFromUnitVectors(UP_VECTOR, dir)
+          s.set(1, len, 1)
+          m.compose(mid, q, s)
+          sticks.setMatrixAt(k, m)
+        }
+        sticks.instanceMatrix.needsUpdate = true
+        sticks.renderOrder = order
+        group.add(sticks)
+      } else {
+        // 整链 / 大选择集：视角前移的化学键线框（单次 DrawCall，整链轮廓一眼分明）
+        const lineVerts = new Float32Array(bondCount * 6)
+        for (let k = 0; k < bondCount; k++) {
+          const a = bondPairs[k * 2]
+          const b = bondPairs[k * 2 + 1]
+          lineVerts[k * 6] = pos[a * 3]
+          lineVerts[k * 6 + 1] = pos[a * 3 + 1]
+          lineVerts[k * 6 + 2] = pos[a * 3 + 2]
+          lineVerts[k * 6 + 3] = pos[b * 3]
+          lineVerts[k * 6 + 4] = pos[b * 3 + 1]
+          lineVerts[k * 6 + 5] = pos[b * 3 + 2]
+        }
+        const lineGeo = new THREE.BufferGeometry()
+        lineGeo.setAttribute('position', new THREE.BufferAttribute(lineVerts, 3))
+        const lineAlpha = n <= 1500 ? (isLightBg ? 0.72 : 0.68) : (isLightBg ? 0.48 : 0.45)
+        const lineMat = new THREE.ShaderMaterial({
+          transparent: true,
+          depthWrite: false,
+          depthTest: true,
+          uniforms: {
+            uColor: { value: new THREE.Color(primaryHex) },
+            uZBias: { value: 1.3 },
+            uAlpha: { value: isPreview ? Math.min(0.9, lineAlpha + 0.12) : lineAlpha },
+          },
+          vertexShader: /* glsl */ `
+            uniform float uZBias;
+            void main() {
+              vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+              mvPos.z = min(mvPos.z + uZBias, -1.0);
+              gl_Position = projectionMatrix * mvPos;
+            }
+          `,
+          fragmentShader: /* glsl */ `
+            uniform vec3 uColor;
+            uniform float uAlpha;
+            void main() {
+              gl_FragColor = vec4(uColor, uAlpha);
+            }
+          `,
+        })
+        const lines = new THREE.LineSegments(lineGeo, lineMat)
+        lines.renderOrder = order
+        group.add(lines)
+      }
+    } else if (n <= 24) {
+      // 无化学键的孤立原子/金属离子（如 K+）：补充轻量 Fresnel 轮廓环便于一眼定位
+      const geo = new THREE.SphereGeometry(1, 18, 12)
+      const mat = new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: THREE.FrontSide,
+        uniforms: {
+          uColor: { value: new THREE.Color(primaryHex) },
+          uRimColor: { value: new THREE.Color(outerEdgeHex) },
+        },
+        vertexShader: /* glsl */ `
+          varying vec3 vNormalView;
+          varying vec3 vViewPos;
+          void main() {
+            vec4 localPos = vec4(position, 1.0);
+            #ifdef USE_INSTANCING
+              vec4 mvPos = modelViewMatrix * instanceMatrix * localPos;
+              vNormalView = normalize(normalMatrix * mat3(instanceMatrix) * normal);
+            #else
+              vec4 mvPos = modelViewMatrix * localPos;
+              vNormalView = normalize(normalMatrix * normal);
+            #endif
+            vViewPos = -mvPos.xyz;
+            gl_Position = projectionMatrix * mvPos;
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          uniform vec3 uColor;
+          uniform vec3 uRimColor;
+          varying vec3 vNormalView;
+          varying vec3 vViewPos;
+          void main() {
+            vec3 n = normalize(vNormalView);
+            vec3 v = normalize(vViewPos);
+            float fresnel = pow(1.0 - clamp(abs(dot(n, v)), 0.0, 1.0), 1.8);
+            float alpha = mix(0.05, 0.92, smoothstep(0.06, 0.86, fresnel));
+            gl_FragColor = vec4(mix(uColor, uRimColor, fresnel * 0.45), alpha);
+          }
+        `,
+      })
+      const mesh = new THREE.InstancedMesh(geo, mat, n)
+      const m = new THREE.Matrix4()
+      for (let k = 0; k < n; k++) {
+        const i = indices[k]
+        const r = elementInfo(data.atoms.elements[i]).vdw * 1.1 + 0.16
+        m.makeScale(r, r, r)
+        m.setPosition(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2])
+        mesh.setMatrixAt(k, m)
+      }
+      mesh.instanceMatrix.needsUpdate = true
+      mesh.renderOrder = order
+      group.add(mesh)
+    }
+
+    // 3) 每个选中原子显示视角前移的高对比圆点（点径随选择规模自适应）
+    const ptsPos = new Float32Array(n * 3)
+    for (let k = 0; k < n; k++) {
+      const i = indices[k]
+      ptsPos[k * 3] = pos[i * 3]
+      ptsPos[k * 3 + 1] = pos[i * 3 + 1]
+      ptsPos[k * 3 + 2] = pos[i * 3 + 2]
+    }
+    const ptsGeo = new THREE.BufferGeometry()
+    ptsGeo.setAttribute('position', new THREE.BufferAttribute(ptsPos, 3))
+
+    const sizeScale = n <= 80 ? 420 : n <= 1500 ? 300 : 220
+    const minPx = n <= 80 ? 7.0 : n <= 1500 ? 5.0 : 3.6
+    const maxPx = n <= 80 ? 12.5 : n <= 1500 ? 8.8 : 6.2
+
+    const ptsMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+      uniforms: {
+        uColor: { value: new THREE.Color(primaryHex) },
+        uHaloColor: { value: new THREE.Color(rimHex) },
+        uEdgeColor: { value: new THREE.Color(outerEdgeHex) },
+        uZBias: { value: 1.6 },
+        uScale: { value: sizeScale * dpr },
+        uMinPx: { value: minPx * dpr },
+        uMaxPx: { value: maxPx * dpr },
+        uAlpha: { value: n <= 1500 ? 0.96 : 0.88 },
+      },
+      vertexShader: /* glsl */ `
+        uniform float uZBias;
+        uniform float uScale;
+        uniform float uMinPx;
+        uniform float uMaxPx;
+        void main() {
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          mvPos.z = min(mvPos.z + uZBias, -1.0);
+          float dist = max(1.0, -mvPos.z);
+          gl_PointSize = clamp(uScale / dist, uMinPx, uMaxPx);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uColor;
+        uniform vec3 uHaloColor;
+        uniform vec3 uEdgeColor;
+        uniform float uAlpha;
+        void main() {
+          vec2 uv = gl_PointCoord - vec2(0.5);
+          float d = length(uv);
+          if (d > 0.5) discard;
+          float alpha = 1.0 - smoothstep(0.43, 0.5, d);
+          float innerRing = smoothstep(0.25, 0.31, d) * (1.0 - smoothstep(0.37, 0.43, d));
+          float outerRing = smoothstep(0.37, 0.44, d);
+          vec3 col = mix(uColor, uHaloColor, innerRing * 0.90);
+          col = mix(col, uEdgeColor, outerRing * 0.85);
+          gl_FragColor = vec4(col, alpha * uAlpha);
+        }
+      `,
+    })
+    const pts = new THREE.Points(ptsGeo, ptsMat)
+    pts.renderOrder = order + 1
+    group.add(pts)
+
+    return group
+  }
+
+  /** r111-b：报告节 hover 瞬时预览——选择子原子以青色锐利脊线/点阵标亮（点击跳转前的
+   * 「先看一眼」）。与选择高亮（橙/金）分色；不写 store、不进 sync 派生链、不参与拾取
    * （挂 repContainer 直属）；原子数与 updateHighlight 同限（0 / >40000 不画）。
-   * r112-b：薄纱在场期间同步 dim 全部 rep（视口外原子退居幕后聚焦薄纱目标）；入口
+   * r112-b：薄纱在场期间同步 dim 全部 rep（视口外原子退居幕后聚焦目标）；入口
    * 先复位旧 dim——下方任何早退路径（原子数越界/view 缺失）都不留「全暗无焦点」态。 */
   previewHighlight(structureId: string, indices: number[]) {
     this.clearPreviewMeshes()
@@ -4922,29 +5496,11 @@ export class MolEngine {
     const view = this.views.get(structureId)
     const data = dataRegistry.get(structureId)
     if (!view || !data) return
-    const n = indices.length
-    const halo = n <= 32 ? { scale: 1.06, pad: 0.26, opacity: 0.5 }
-      : n <= 2000 ? { scale: 1.03, pad: 0.14, opacity: 0.3 }
-      : { scale: 1.01, pad: 0.07, opacity: 0.18 }
-    const geo = new THREE.SphereGeometry(1, 14, 10)
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0x14b8a6, transparent: true, opacity: halo.opacity, depthWrite: false,
-    })
-    const mesh = new THREE.InstancedMesh(geo, mat, n)
-    const m = new THREE.Matrix4()
-    const pos = data.atoms.positions
-    for (let k = 0; k < n; k++) {
-      const i = indices[k]
-      const r = elementInfo(data.atoms.elements[i]).vdw * halo.scale + halo.pad
-      m.makeScale(r, r, r)
-      m.setPosition(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2])
-      mesh.setMatrixAt(k, m)
-    }
-    mesh.instanceMatrix.needsUpdate = true
-    mesh.renderOrder = 7 // 预览叠加在选择光晕（6）之上仍可见
-    view.preview = mesh
-    view.repContainer.add(mesh)
-    this.setRepDim(true) // r112-b：视口外原子 dim 聚焦（青色薄纱目标成为唯一视觉焦点）
+    const isLight = isLightBackground(this.settings?.background ?? '#0b1017')
+    const overlay = this.buildSelectionOverlay(data, indices, isLight, true)
+    view.preview = overlay
+    view.repContainer.add(overlay)
+    this.setRepDim(true) // r112-b：视口外原子 dim 聚焦（青色目标成为唯一视觉焦点）
   }
 
   /** r111-b：清除 hover 预览（mouseleave/blur/点击跳转/组件卸载时）。
@@ -4957,35 +5513,14 @@ export class MolEngine {
   private updateHighlight(view: StructureView, data: StructureData, indices: number[]) {
     if (view.highlight) {
       view.repContainer.remove(view.highlight)
-      view.highlight.geometry.dispose()
-      ;(view.highlight.material as THREE.Material).dispose()
+      this.disposeSelectionOverlay(view.highlight)
       view.highlight = null
     }
     if (indices.length === 0 || indices.length > 40000) return
-    // 自适应高亮厚度：少量原子（点选/测量）用醒目光晕便于定位；
-    // 大选择集（残基/链/结构级）退化为轻薄薄纱——避免整个结构被「厚裹」包裹
-    const n = indices.length
-    const halo = n <= 32 ? { scale: 1.06, pad: 0.26, opacity: 0.5 }
-      : n <= 2000 ? { scale: 1.03, pad: 0.14, opacity: 0.3 }
-      : { scale: 1.01, pad: 0.07, opacity: 0.18 }
-    const geo = new THREE.SphereGeometry(1, 14, 10)
-    const mat = new THREE.MeshBasicMaterial({
-      color: AMBER, transparent: true, opacity: halo.opacity, depthWrite: false,
-    })
-    const mesh = new THREE.InstancedMesh(geo, mat, indices.length)
-    const m = new THREE.Matrix4()
-    const pos = data.atoms.positions
-    for (let k = 0; k < indices.length; k++) {
-      const i = indices[k]
-      const r = elementInfo(data.atoms.elements[i]).vdw * halo.scale + halo.pad
-      m.makeScale(r, r, r)
-      m.setPosition(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2])
-      mesh.setMatrixAt(k, m)
-    }
-    mesh.instanceMatrix.needsUpdate = true
-    mesh.renderOrder = 6
-    view.highlight = mesh
-    view.repContainer.add(mesh)
+    const isLight = isLightBackground(this.settings?.background ?? '#0b1017')
+    const overlay = this.buildSelectionOverlay(data, indices, isLight, false)
+    view.highlight = overlay
+    view.repContainer.add(overlay)
   }
 
   private updateLabels(labels: AtomLabel[]) {
@@ -5213,10 +5748,16 @@ export class MolEngine {
       // 已在正交：设置变更（fov 等）只重算 frustum 尺寸——zoom/位姿不碰
       this.updateOrthoFrustum()
     }
-    // 旋转
+    // 旋转：自由模式（orbitClamp=false，默认）由屏幕空间轨迹球接管左键旋转，
+    // 彻底消除俯视/带膜时球坐标 sin(φ) 水平衰减；限位模式回退 OrbitControls 转盘旋转
+    this.controls.enableRotate = settings.orbitClamp === true
     this.controls.autoRotate = settings.spin && !settings.rock
     this.controls.autoRotateSpeed = settings.spinSpeed
     if (!settings.rock) this.rockBase = null
+    // 背景深浅切换时刷新选中高亮配色（浅色底深橙 / 深色底亮金）
+    if (prev && isLightBackground(prev.background) !== isLightBackground(settings.background)) {
+      for (const view of this.views.values()) view.selectionRev = -1
+    }
     // slab
     if (!settings.slab) this.setClippingInfinite()
     // 画质（像素比统一入口：quality 上限 × 自动降级因子）
@@ -6300,6 +6841,7 @@ export class MolEngine {
     this.clearGroupChildren(this.poreGroup)
     this.clearGroupChildren(this.mutantGroup)
     this.clearGroupChildren(this.clashGroup)
+    this.clearGroupChildren(this.interactionNetGroup)
     this.clearGroupChildren(this.membraneGroup)
     this.membraneBox = null
     // r98：measureGroup 含 Sprite（值标签）——Sprite 几何是 three 模块级共享资源，

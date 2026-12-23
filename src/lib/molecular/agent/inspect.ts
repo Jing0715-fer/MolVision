@@ -951,7 +951,7 @@ export function simulateMutation(args: {
   }
 }
 
-/** V3-B / v5：出版级多面板复合图表合成（A: 3D视口 / B: Cryo-EM RSCC 或 PAE 热图或 2D 配体互作或 Apo 口袋 / C: 拉氏图 + MolProbity / D: 量化摘要） */
+/** V3-B / v5：出版级多面板复合图表合成（A: 3D视口 / B: 稳定化网络或 ΔCα/RMSF 曲线或 Cryo-EM RSCC 或 PAE 热图或 2D 配体互作或 Apo 口袋 / C: 拉氏图 + MolProbity / D: 量化摘要） */
 export function composeFigure(args: {
   model?: string
   title?: string
@@ -960,6 +960,8 @@ export function composeFigure(args: {
   ligandExpr?: string
   targetExpr?: string
   includeLigand2D?: boolean
+  stabilizingNet?: import('../stabilizing-net').StabilizingNetworkReport | null
+  rmsdReport?: import('../rmsd-profile').RmsdProfileReport | null
   mapFit?: import('../map-store').MapFitReport | null
   clashReport?: import('../clash').ClashReport | null
   pae?: import('../pae').PaeMatrix | null
@@ -975,7 +977,7 @@ export function composeFigure(args: {
   let targetIndices: number[] | undefined
   let ligandLabel: string | undefined
 
-  if (!args.mapFit && !args.pae && args.includeLigand2D !== false) {
+  if (!args.stabilizingNet && !args.rmsdReport && !args.mapFit && !args.pae && args.includeLigand2D !== false) {
     const named = buildNamedMasks(id, data)
     const ligExpr = args.ligandExpr?.trim()
     if (ligExpr) {
@@ -1021,6 +1023,8 @@ export function composeFigure(args: {
     ligandIndices,
     targetIndices,
     ligandLabel,
+    stabilizingNet: args.stabilizingNet,
+    rmsdReport: args.rmsdReport,
     mapFit: args.mapFit,
     clashReport: args.clashReport,
     pae: args.pae,
@@ -1042,6 +1046,16 @@ export function composeFigure(args: {
       severeClashCount: fig.severeClashCount,
       chainBreakCount: fig.chainBreakCount,
       cisNonProCount: fig.cisNonProCount,
+      ...(fig.netTotal !== undefined ? { netTotal: fig.netTotal } : {}),
+      ...(fig.netDisulfide !== undefined ? { netDisulfide: fig.netDisulfide } : {}),
+      ...(fig.netSaltBridge !== undefined ? { netSaltBridge: fig.netSaltBridge } : {}),
+      ...(fig.netPiStack !== undefined ? { netPiStack: fig.netPiStack } : {}),
+      ...(fig.netInter !== undefined ? { netInter: fig.netInter } : {}),
+      ...(fig.rmsdMode !== undefined ? { rmsdMode: fig.rmsdMode } : {}),
+      ...(fig.rmsdGlobal !== undefined ? { rmsdGlobal: fig.rmsdGlobal } : {}),
+      ...(fig.rmsdMean !== undefined ? { rmsdMean: fig.rmsdMean } : {}),
+      ...(fig.rmsdMax !== undefined ? { rmsdMax: fig.rmsdMax } : {}),
+      ...(fig.rmsdFlaggedCount !== undefined ? { rmsdFlaggedCount: fig.rmsdFlaggedCount } : {}),
       ...(fig.mapMeanRscc !== undefined ? { mapMeanRscc: fig.mapMeanRscc } : {}),
       ...(fig.mapMeanSigma !== undefined ? { mapMeanSigma: fig.mapMeanSigma } : {}),
       ...(fig.mapLowRsccCount !== undefined ? { mapLowRsccCount: fig.mapLowRsccCount } : {}),

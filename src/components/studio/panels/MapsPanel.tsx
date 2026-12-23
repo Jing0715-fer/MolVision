@@ -3,11 +3,13 @@
 // 密度图面板：电子密度 2Fo−Fc / Fo−Fc 差图合成（结构因子→FFT，Web Worker）+ CCP4/MRC 文件 + isomesh/isosurface 控制
 // 差图正/负峰 σ 独立滑块（对标 PyMOL 双 isolevel 对象工作流）
 import { useEffect, useRef, useState } from 'react'
-import { Activity, BarChart3, Box, Crosshair, Download, Grid3x3, Layers, LayoutGrid, Loader2, Palette, Scissors, Trash2, Upload, Zap, Eye, EyeOff, Plus, Minus } from 'lucide-react'
+import { Activity, BarChart3, Box, Crosshair, Download, Grid3x3, Layers, LayoutGrid, Loader2, Palette, RotateCcw, Scissors, Target, Trash2, Upload, Zap, Eye, EyeOff, Plus, Minus } from 'lucide-react'
 import { toast } from 'sonner'
 import { useMapStore } from '@/lib/molecular/map-store'
 import { useClashStore } from '@/lib/molecular/clash-store'
-import { fetchAndComputeMap, fetchAndLoadEmdbMap, removeMap, setMapLook, loadMapBuffer, setMapZoneFromIndices, clearMapZone, setMapColorZoneFromStructure, clearMapColorZone, evaluateMapModelFit, applyMapFitColoring, setMapFitColorMetric, clearMapFit, exportMapFitCsv } from '@/lib/molecular/map-load'
+import { runFitInMap, useFitInMapStore } from '@/lib/molecular/fit-in-map'
+import { useMapDiffStore } from '@/lib/molecular/map-diff'
+import { fetchAndComputeMap, fetchAndLoadEmdbMap, removeMap, setMapLook, loadMapBuffer, loadAndComputeMapDiff, restoreBaseMapFromDiff, setMapZoneFromIndices, clearMapZone, setMapColorZoneFromStructure, clearMapColorZone, evaluateMapModelFit, applyMapFitColoring, setMapFitColorMetric, clearMapFit, exportMapFitCsv } from '@/lib/molecular/map-load'
 import { buildCompositeFigureSvg } from '@/lib/molecular/figure-composer'
 import { downloadSvg } from '@/lib/molecular/svg-export'
 import { mapFitCssColor } from '@/lib/molecular/colors'
@@ -64,6 +66,11 @@ export function MapsPanel() {
   const computing = useMapStore(s => s.computing)
   const computeMsg = useMapStore(s => s.computeMsg)
   const fitReport = useMapStore(s => s.fitReport)
+  const fitInMapResult = useFitInMapStore(s => s.lastResult)
+  const activeDiff = useMapDiffStore(s => s.activeDiff)
+  const diffNormMode = useMapDiffStore(s => s.normMode)
+  const setDiffNormMode = useMapDiffStore(s => s.setNormMode)
+  const diffFileRef = useRef<HTMLInputElement>(null)
   const structures = useMolStore(s => s.structures)
   const activeId = useMolStore(s => s.activeId)
   const selection = useMolStore(s => s.selection)
@@ -840,6 +847,182 @@ export function MapsPanel() {
                 </button>
               </div>
             </div>
+
+            {/* 双 MRC/CCP4 密度图局部差分（Map Diff: A − B，正绿/负红双等值面） */}
+            <div className="space-y-2 rounded-md border border-border/80 bg-muted/25 p-2.5">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="flex items-center gap-1.5 text-[11px] font-semibold text-foreground">
+                  <Layers className="h-3.5 w-3.5 text-primary" />
+                  {t({ zh: '双图差分 (Map Diff)', en: 'Dual map diff (A − B)' })}
+                </span>
+                <div className="flex items-center gap-1">
+                  {(['zscore', 'raw'] as const).map(m => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setDiffNormMode(m)}
+                      className={cn(
+                        'rounded border px-1.5 py-0.5 font-mono text-[9px] transition',
+                        diffNormMode === m
+                          ? 'border-primary/60 bg-primary/12 font-semibold text-primary'
+                          : 'border-border bg-background text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {m === 'zscore' ? 'Z-σ' : 'Raw'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <input
+                ref={diffFileRef}
+                type="file"
+                accept=".mrc,.ccp4,.map,.rec"
+                className="hidden"
+                onChange={async e => {
+                  const file = e.target.files?.[0]
+                  e.target.value = ''
+                  if (!file) return
+                  const buf = await file.arrayBuffer()
+                  loadAndComputeMapDiff(buf, file.name, { normMode: diffNormMode, ...dsOpts })
+                }}
+              />
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => diffFileRef.current?.click()}
+                  className="flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-2 text-[10.5px] font-medium text-primary transition hover:bg-primary/20"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  {activeDiff
+                    ? t({ zh: '更换对比图 B', en: 'Replace map B' })
+                    : t({ zh: '上传对比图 B 做差', en: 'Upload map B to diff' })}
+                </button>
+                {activeDiff && (
+                  <button
+                    type="button"
+                    onClick={() => restoreBaseMapFromDiff()}
+                    className="flex h-7 shrink-0 items-center justify-center gap-1 rounded-md border border-border bg-background px-2 text-[10px] font-medium text-foreground transition hover:bg-accent"
+                    title={t({ zh: '还原差分前的原始密度图 A', en: 'Restore original base map A' })}
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    {t({ zh: '还原 A', en: 'Restore A' })}
+                  </button>
+                )}
+              </div>
+              {activeDiff && (
+                <div className="space-y-1 rounded border border-border/60 bg-background/80 p-1.5 text-[9px]">
+                  <div className="truncate font-mono font-medium text-foreground">
+                    {activeDiff.baseName} − {activeDiff.otherName}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-muted-foreground">
+                    <span>
+                      {activeDiff.normMode === 'zscore' ? 'Z-score σ' : 'Raw'}
+                      {activeDiff.resampled ? t({ zh: ' · 已重采样', en: ' · resampled' }) : ''}
+                      {` · ${t({ zh: '重合', en: 'overlap' })} ${activeDiff.overlapPct}%`}
+                    </span>
+                    <span className="font-mono">
+                      <span className="text-emerald-600 dark:text-emerald-400">+{activeDiff.posPeakVoxels.toLocaleString()}</span>
+                      {' / '}
+                      <span className="text-rose-600 dark:text-rose-400">−{activeDiff.negPeakVoxels.toLocaleString()}</span>
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 刚体 Fit-in-Map 自动对齐精修（6-DOF 最大化重原子平均 σ 密度） */}
+            {activeEntry && (
+              <div className="space-y-2 rounded-md border border-border/80 bg-muted/25 p-2.5">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="flex items-center gap-1.5 text-[11px] font-semibold text-foreground">
+                    <Target className="h-3.5 w-3.5 text-primary" />
+                    {t({ zh: '刚体自动对齐 (Fit-in-Map)', en: 'Rigid Fit-in-Map' })}
+                  </span>
+                  {activeEntry.transform && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = engineRef.current?.resetTransform(activeEntry.id)
+                        if (res?.ok) {
+                          useFitInMapStore.getState().setLastResult(null)
+                          if (useMapStore.getState().fitReport?.structureId === activeEntry.id) {
+                            evaluateMapModelFit(activeEntry.id, { applyColor: false })
+                          }
+                          toast.success(tt({ zh: '已撤销刚体变换并恢复原始位姿', en: 'Reverted rigid transform to original pose' }))
+                        }
+                      }}
+                      className="flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-[9.5px] font-medium text-muted-foreground transition hover:border-primary/40 hover:text-foreground"
+                    >
+                      <RotateCcw className="h-2.5 w-2.5" />
+                      {t({ zh: '撤销', en: 'Revert' })}
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = runFitInMap(activeEntry.id)
+                      if (!res.ok) {
+                        toast.error(res.error)
+                        return
+                      }
+                      const r = res.result
+                      const dSig = r.afterMeanSigma - r.beforeMeanSigma
+                      toast.success(tt({
+                        zh: `Fit-in-Map 完成（${r.ms}ms）：均 σ ${r.beforeMeanSigma.toFixed(2)} → ${r.afterMeanSigma.toFixed(2)}（${dSig >= 0 ? '+' : ''}${dSig.toFixed(2)}σ）· 位移 ${r.deltaTranslation.toFixed(1)}Å · 旋转 ${r.deltaAngleDeg.toFixed(1)}°`,
+                        en: `Fit-in-Map (${r.ms}ms): mean σ ${r.beforeMeanSigma.toFixed(2)} → ${r.afterMeanSigma.toFixed(2)} (${dSig >= 0 ? '+' : ''}${dSig.toFixed(2)}σ) · Δt ${r.deltaTranslation.toFixed(1)}Å · Δθ ${r.deltaAngleDeg.toFixed(1)}°`,
+                      }))
+                    }}
+                    className="flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-2 text-[10.5px] font-medium text-primary transition hover:bg-primary/20"
+                  >
+                    <Target className="h-3.5 w-3.5" />
+                    {t({ zh: '自动精修', en: 'Auto refine' })}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = runFitInMap(activeEntry.id, { centerFirst: true })
+                      if (!res.ok) {
+                        toast.error(res.error)
+                        return
+                      }
+                      const r = res.result
+                      toast.success(tt({
+                        zh: `质心居中并精修完成（${r.ms}ms）：均 σ ${r.afterMeanSigma.toFixed(2)} · 位移 ${r.deltaTranslation.toFixed(1)}Å`,
+                        en: `Centered & fitted (${r.ms}ms): mean σ ${r.afterMeanSigma.toFixed(2)} · Δt ${r.deltaTranslation.toFixed(1)}Å`,
+                      }))
+                    }}
+                    className="flex h-7 shrink-0 items-center justify-center rounded-md border border-border bg-background px-2 text-[10px] font-medium text-foreground transition hover:bg-accent"
+                    title={t({ zh: '先将原子模型质心移至密度图正密度质心，再执行 6-DOF 刚体精修', en: 'Move model centroid to map positive-density centroid, then run 6-DOF refinement' })}
+                  >
+                    {t({ zh: '居中精修', en: 'Center & fit' })}
+                  </button>
+                </div>
+                {fitInMapResult && fitInMapResult.structureId === activeEntry.id && (
+                  <div className="grid grid-cols-3 gap-1 rounded border border-border/60 bg-background/80 p-1.5 text-center text-[9px]">
+                    <div>
+                      <div className="text-muted-foreground">{t({ zh: '平均 σ', en: 'Mean σ' })}</div>
+                      <div className="font-mono font-bold text-foreground">
+                        {fitInMapResult.beforeMeanSigma.toFixed(2)}→<span className="text-emerald-600 dark:text-emerald-400">{fitInMapResult.afterMeanSigma.toFixed(2)}</span>
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-muted-foreground">{t({ zh: '等值面内', en: 'In contour' })}</div>
+                      <div className="font-mono font-bold text-foreground">
+                        {fitInMapResult.beforeInContourPct.toFixed(0)}→{fitInMapResult.afterInContourPct.toFixed(0)}%
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-muted-foreground">{t({ zh: 'Δt / Δθ', en: 'Δt / Δθ' })}</div>
+                      <div className="font-mono font-bold text-foreground">
+                        {fitInMapResult.deltaTranslation.toFixed(1)}Å/{fitInMapResult.deltaAngleDeg.toFixed(1)}°
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* 残基级 Map-to-Model 电子密度拟合打分与弱密度定位 */}
             {activeEntry && (

@@ -94,6 +94,12 @@ export interface StructureData {
   mapFit?: Float32Array
   /** mapFit 当前存储的指标类型：'sigma'（平均 σ）或 'rscc'（局部实空间相关系数） */
   mapFitMode?: 'sigma' | 'rscc'
+  /** 逐原子构象位移 ΔCα 或多态/系综 RMSF（Å；未对齐或非聚合物为 NaN）。用于 color rmsd 着色与构象变化定位 */
+  rmsdValues?: Float32Array
+  /** rmsdValues 当前模式：'dca'（双结构 ΔCα 位移）或 'rmsf'（多结构/系综 Cα RMSF） */
+  rmsdMode?: 'dca' | 'rmsf'
+  /** rmsdValues 色阶上限（Å，默认 5.0 或按 P95 自适应） */
+  rmsdMax?: number
   /** NMR ensemble：多构象坐标帧（frames[0] 即初始坐标副本，长度与 atoms.positions 相同） */
   ensemble?: { frames: Float32Array[] }
   /** ensemble 来源标记：NMR 多模型（默认）/ morph 双构象插值 / multimorph 多态样条插值（UI 徽章区分显示） */

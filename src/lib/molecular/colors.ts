@@ -6,7 +6,7 @@ import { maxAtomSasa } from './sasa'
 import { computeSurfacePotentialField } from './surface-potential'
 import type { DualText } from '@/i18n'
 
-export type ColorScheme = 'element' | 'chain' | 'spectrum' | 'residue' | 'ss' | 'bfactor' | 'sasa' | 'hydrophobicity' | 'esp' | 'mlp' | 'uniform' | 'pocket' | 'mapfit'
+export type ColorScheme = 'element' | 'chain' | 'spectrum' | 'residue' | 'ss' | 'bfactor' | 'sasa' | 'hydrophobicity' | 'esp' | 'mlp' | 'uniform' | 'pocket' | 'mapfit' | 'rmsd'
 
 export const COLOR_SCHEME_LABELS: Record<ColorScheme, DualText> = {
   element: { zh: '元素 (CPK)', en: 'Element (CPK)' },
@@ -22,6 +22,7 @@ export const COLOR_SCHEME_LABELS: Record<ColorScheme, DualText> = {
   uniform: { zh: '统一颜色', en: 'Uniform color' },
   pocket: { zh: '口袋 (配体距离)', en: 'Pocket (ligand distance)' },
   mapfit: { zh: '密度拟合 (Map Fit)', en: 'Density fit (Map Fit)' },
+  rmsd: { zh: '构象位移 (ΔCα/RMSF)', en: 'Conformational shift (ΔCα/RMSF)' },
 }
 
 /** 链调色板：黄金角 HSL，稳定可复现 */
@@ -131,6 +132,33 @@ export function mapFitColor(val: number, mode: 'sigma' | 'rscc' = 'sigma'): THRE
 /** 残基密度拟合值（σ 或 RSCC）→ CSS #rrggbb（供 SequenceBar 与列表徽章共用） */
 export function mapFitCssColor(val: number, mode: 'sigma' | 'rscc' = 'sigma'): string {
   return '#' + mapFitColor(val, mode).getHexString()
+}
+
+/** 构象位移 ΔCα / RMSF 渐变停靠点（0 Å 刚性浅灰白 → 温和天蓝 → 中等琥珀 → 高位移深红） */
+export const RMSD_STOPS: [number, string][] = [
+  [0.0, '#e2e8f0'], [0.25, '#38bdf8'], [0.6, '#f59e0b'], [1.0, '#dc2626'],
+]
+export const RMSD_DEFAULT_MAX = 5.0
+
+/** 残基/原子构象位移 ΔCα 或 RMSF（Å）→ THREE.Color（NaN 表示未对齐，返回中性灰） */
+export function rmsdColor(val: number, maxVal = RMSD_DEFAULT_MAX): THREE.Color {
+  if (!Number.isFinite(val)) return new THREE.Color('#cbd5e1')
+  const hi = Math.max(0.5, maxVal)
+  const t = Math.max(0, Math.min(1, val / hi))
+  const c = new THREE.Color()
+  for (let i = 0; i < RMSD_STOPS.length - 1; i++) {
+    const [t0, c0] = RMSD_STOPS[i]
+    const [t1, c1] = RMSD_STOPS[i + 1]
+    if (t >= t0 && t <= t1) {
+      return c.set(c0).lerp(new THREE.Color(c1), (t - t0) / (t1 - t0))
+    }
+  }
+  return c.set(RMSD_STOPS[RMSD_STOPS.length - 1][1])
+}
+
+/** 残基构象位移（Å）→ CSS #rrggbb */
+export function rmsdCssColor(val: number, maxVal = RMSD_DEFAULT_MAX): string {
+  return '#' + rmsdColor(val, maxVal).getHexString()
 }
 
 /** 口袋方案里配体碳的专属色（鲜绿）——与距离渐变紫粉、杂原子黄蓝红、铁锈橙全部拉开 */
@@ -384,6 +412,18 @@ export function computeAtomColors(
     const mode = structure.mapFitMode ?? 'sigma'
     for (let i = 0; i < n; i++) {
       const c = fit ? mapFitColor(fit[i], mode) : fallback
+      out[i * 3] = c.r; out[i * 3 + 1] = c.g; out[i * 3 + 2] = c.b
+    }
+    return out
+  }
+
+  if (scheme === 'rmsd') {
+    // 构象位移 ΔCα / RMSF：刚性浅灰白 → 天蓝 → 琥珀 → 高位移深红（需先运行 ΔCα/RMSF 分析，否则中性灰）
+    const fallback = new THREE.Color('#cbd5e1')
+    const vals = structure.rmsdValues
+    const maxVal = structure.rmsdMax ?? RMSD_DEFAULT_MAX
+    for (let i = 0; i < n; i++) {
+      const c = vals ? rmsdColor(vals[i], maxVal) : fallback
       out[i * 3] = c.r; out[i * 3 + 1] = c.g; out[i * 3 + 2] = c.b
     }
     return out

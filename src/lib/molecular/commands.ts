@@ -19,12 +19,16 @@ import { computeClashReport, exportClashCsv } from './clash'
 import { useClashStore } from './clash-store'
 import { computeRama } from './rama'
 import { computeBfactorProfile, exportBfactorCsv, residuesToAtomIndices } from './bfactor-profile'
+import { computeEnsembleRmsf, computeMultiStructureRmsf, computePairwiseDca, exportRmsdCsv, useRmsdStore, writeRmsdToStructure } from './rmsd-profile'
+import { computeStabilizingNetwork, exportStabilizingNetCsv, filterStabilizingInteractions, getInteractionAtomIndices, useStabilizingNetStore } from './stabilizing-net'
+import { runFitInMap, useFitInMapStore } from './fit-in-map'
 import { subsetStructure } from './parser'
 import type { StructureData } from './parser'
 import { structureToPdbText } from './pdbwriter'
 import { textRegistry } from './text-registry'
 import { evaluateSelection, maskToIndices } from './selection'
-import { fetchAndComputeMap, fetchAndLoadEmdbMap, removeMap, setMapLook, setMapZoneFromIndices, clearMapZone, setMapColorZoneFromStructure, clearMapColorZone, evaluateMapModelFit, setMapFitColorMetric, clearMapFit, exportMapFitCsv } from './map-load'
+import { fetchAndComputeMap, fetchAndLoadEmdbMap, removeMap, setMapLook, setMapZoneFromIndices, clearMapZone, setMapColorZoneFromStructure, clearMapColorZone, evaluateMapModelFit, setMapFitColorMetric, clearMapFit, exportMapFitCsv, restoreBaseMapFromDiff, recomputeMapDiffNorm } from './map-load'
+import { useMapDiffStore } from './map-diff'
 import { useMapStore } from './map-store'
 import { MAX_BOOKMARKS, useViewsStore } from './views-store'
 import { useSceneStore } from './scene-store'
@@ -96,6 +100,7 @@ const SCHEME_ALIASES: Record<string, ColorScheme> = {
   uniform: 'uniform',
   pocket: 'pocket', liganddist: 'pocket',
   mapfit: 'mapfit', map_fit: 'mapfit', densityfit: 'mapfit', bymapfit: 'mapfit',
+  rmsd: 'rmsd', dca: 'rmsd', rmsf: 'rmsd', shift: 'rmsd',
 }
 
 /** 按残基实例分组（同一残基编号的原子归为一实例——如 4 个 HEM 各为一实例）*/
@@ -172,6 +177,10 @@ export const COMMAND_HELP: { cmd: string; cmdEn?: string; desc: DualText; exampl
   { cmd: 'dssp', desc: { zh: 'DSSP 重算二级结构（含无记录结构）', en: 'DSSP secondary-structure reassignment (incl. structures without records)' }, example: 'dssp' },
   { cmd: 'clash [off|hide|show|csv|<Å>] / validate [<Å>]', desc: { zh: '全模型空间碰撞（Clashscore）+ 断链/cis肽键/拉氏图 MolProbity 3D 质检', en: 'Full-model steric clash (Clashscore) + chain breaks / cis-peptide / Ramachandran MolProbity 3D validation' }, example: 'validate · clash 0.4 · clash csv · clash off' },
   { cmd: 'plddt / bfactor [select|hide|show|putty|csv|<阈值>]', desc: { zh: '残基级 AlphaFold pLDDT / B-factor 分布统计、阈值筛选、一键隐藏无序/高柔性区与 CSV 导出', en: 'Residue-level AlphaFold pLDDT / B-factor profile, threshold selection, 1-click hide disordered regions & CSV export' }, example: 'plddt · plddt hide 70 · plddt show · bfactor select 60' },
+  { cmd: 'dca [<结构名>] / rmsf [select|color|csv|clear|<阈值Å>]', desc: { zh: '双结构逐残基 ΔCα 位移 / 多结构与 NMR·Morph 系综 Cα RMSF 曲线及 color rmsd 3D 构象变化着色', en: 'Pairwise per-residue ΔCα shift / multi-structure & ensemble Cα RMSF profile with color rmsd 3D mapping' }, example: 'dca 2hhb · rmsf · rmsf select 2.5 · color rmsd · rmsf csv' },
+  { cmd: 'net [scan|ss|salt|pipi|intra|inter|all|sticks|csv|off]', desc: { zh: '全蛋白分子内/界面二硫键、盐桥与 π-π 堆积网络 3D 可视化、筛选与 CSV 导出（别名 disulfide/saltbridge/pipi）', en: 'Whole-protein intra/inter-chain disulfide, salt-bridge & π-π stacking 3D network, filter & CSV export' }, example: 'net · net inter · net ss · net sticks · net csv' },
+  { cmd: 'fitinmap [center|reset] / map fitinmap [center|reset]', desc: { zh: 'Cryo-EM 刚体 Fit-in-Map 自动对齐精修（6-DOF 最大化平均 σ 密度，支持质心居中与一键撤销）', en: 'Cryo-EM rigid-body Fit-in-Map auto-alignment (6-DOF max mean σ, center-first & revert)' }, example: 'fitinmap · fitinmap center · fitinmap reset' },
+  { cmd: 'map diff [zscore|raw|reset|status] / mapdiff', desc: { zh: '双 MRC/CCP4 密度图局部差分控制：切换 Z-score σ / Raw 模式并重算、查看状态或一键还原基础图 A', en: 'Dual MRC/CCP4 Map Diff control: switch Z-score σ / Raw mode & recompute, check status, or restore map A' }, example: 'map diff · map diff raw · map diff zscore · map diff reset' },
   { cmd: 'contacts <exprA> | <exprB> [n]', desc: { zh: '界面接触检测（残基对+连线）', en: 'Interface contact detection (residue pairs + lines)' }, example: 'contacts chain A | chain B 4.0' },
   { cmd: 'interface <链A> <链B> [n]', cmdEn: 'interface <chainA> <chainB> [n]', desc: { zh: '链间界面快捷命令', en: 'Inter-chain interface shortcut' }, example: 'interface A B' },
   { cmd: 'xcontacts <A>:<expr> | <B>:<expr> [n]', desc: { zh: '跨结构接触（复合物界面，建议先 superpose）', en: 'Cross-structure contacts (complex interface; superpose first recommended)' }, example: 'xcontacts 1UBQ:chain A | 1D3Z:chain A 5.0' },
@@ -2430,6 +2439,56 @@ export function runCommand(raw: string): void {
         en: `Colored density vertices within ${r.radius.toFixed(1)} Å of "${r.label}" (${r.atomCount.toLocaleString(loc())} atoms; "map colorzone off" to reset)`,
       }))
     }
+    if (sub === 'diff' || sub === 'mapdiff') {
+      const arg1 = (parts[2] ?? '').toLowerCase()
+      const ds = useMapDiffStore.getState()
+      if (arg1 === 'reset' || arg1 === 'restore' || arg1 === 'off' || arg1 === 'clear') {
+        if (!restoreBaseMapFromDiff()) {
+          return err(tt({ zh: '当前未处于双图差分（Map Diff）模式', en: 'Not currently in dual Map Diff mode' }))
+        }
+        return ok(tt({ zh: '已还原基础密度图 A', en: 'Restored base density map A' }))
+      }
+      if (arg1 === 'zscore' || arg1 === 'z' || arg1 === 'z-score' || arg1 === 'sigma') {
+        const res = recomputeMapDiffNorm('zscore')
+        return res.ok ? ok(res.message) : err(res.error)
+      }
+      if (arg1 === 'raw' || arg1 === 'abs') {
+        const res = recomputeMapDiffNorm('raw')
+        return res.ok ? ok(res.message) : err(res.error)
+      }
+      if (ds.activeDiff) {
+        const d = ds.activeDiff
+        return ok(tt({
+          zh: `Map Diff：${d.baseName} − ${d.otherName}（${d.normMode === 'zscore' ? 'Z-score σ' : 'Raw'}${d.resampled ? '·重采样' : ''}·重合 ${d.overlapPct}% · +3σ ${d.posPeakVoxels.toLocaleString()} / −3σ ${d.negPeakVoxels.toLocaleString()} 体素）`,
+          en: `Map Diff: ${d.baseName} − ${d.otherName} (${d.normMode === 'zscore' ? 'Z-score σ' : 'Raw'}${d.resampled ? '·resampled' : ''}·overlap ${d.overlapPct}% · +3σ ${d.posPeakVoxels.toLocaleString()} / −3σ ${d.negPeakVoxels.toLocaleString()} vox)`,
+        }))
+      }
+      return ok(tt({
+        zh: `Map Diff 当前模式：${ds.normMode === 'zscore' ? 'Z-score σ' : 'Raw'}（在 Maps 面板上传对比图 B 开始做差；支持 map diff zscore|raw|reset）`,
+        en: `Map Diff mode: ${ds.normMode === 'zscore' ? 'Z-score σ' : 'Raw'} (upload map B in Maps panel; supports "map diff zscore|raw|reset")`,
+      }))
+    }
+    if (sub === 'fitinmap' || sub === 'align' || sub === 'dock') {
+      const s = useMolStore.getState()
+      const sid = s.activeId
+      if (!sid) return err(tt({ zh: '没有加载原子模型，请先加载 PDB 结构', en: 'No atomic model loaded; load a PDB structure first' }))
+      const arg1 = (parts[2] ?? '').toLowerCase()
+      if (arg1 === 'reset' || arg1 === 'undo') {
+        const res = engineRef.current?.resetTransform(sid)
+        if (!res?.ok) return err(res?.message || 'Reset failed')
+        useFitInMapStore.getState().setLastResult(null)
+        return ok(tt({ zh: '已撤销 Fit-in-Map 刚体变换并恢复原始位姿', en: 'Reverted Fit-in-Map rigid transform to original pose' }))
+      }
+      const centerFirst = arg1 === 'center'
+      const res = runFitInMap(sid, { centerFirst })
+      if (!res.ok) return err(res.error)
+      const r = res.result
+      const dSig = r.afterMeanSigma - r.beforeMeanSigma
+      return ok(tt({
+        zh: `Fit-in-Map 完成（${r.ms}ms，${r.iterations} 次评估）：均 σ ${r.beforeMeanSigma.toFixed(2)} → ${r.afterMeanSigma.toFixed(2)}（${dSig >= 0 ? '+' : ''}${dSig.toFixed(2)}σ）· 等值面内 ${r.beforeInContourPct.toFixed(0)}% → ${r.afterInContourPct.toFixed(0)}% · Δt ${r.deltaTranslation.toFixed(2)}Å / Δθ ${r.deltaAngleDeg.toFixed(2)}°（map fitinmap reset 撤销）`,
+        en: `Fit-in-Map (${r.ms}ms, ${r.iterations} evals): mean σ ${r.beforeMeanSigma.toFixed(2)} → ${r.afterMeanSigma.toFixed(2)} (${dSig >= 0 ? '+' : ''}${dSig.toFixed(2)}σ) · in-contour ${r.beforeInContourPct.toFixed(0)}% → ${r.afterInContourPct.toFixed(0)}% · Δt ${r.deltaTranslation.toFixed(2)}Å / Δθ ${r.deltaAngleDeg.toFixed(2)}°`,
+      }))
+    }
     if (sub === 'fit' || sub === 'cc' || sub === 'rscc' || sub === 'score' || sub === 'qscore') {
       const arg1 = (parts[2] ?? '').toLowerCase()
       if (arg1 === 'off' || arg1 === 'clear' || arg1 === 'reset') {
@@ -3330,6 +3389,200 @@ export function runCommand(raw: string): void {
     }))
     if (segSummary) ok(tt({ zh: `主要连续区段：${segSummary}`, en: `Top contiguous segments: ${segSummary}` }))
     return
+  }
+
+  if (cmd === 'dca' || cmd === 'rmsf') {
+    const s = useMolStore.getState()
+    const rStore = useRmsdStore.getState()
+    const sub = (parts[1] ?? '').toLowerCase()
+    if (sub === 'clear' || sub === 'off') {
+      rStore.clear()
+      return ok(tt({ zh: '构象位移 ΔCα / RMSF 分析结果已清除', en: 'Conformational shift ΔCα / RMSF results cleared' }))
+    }
+    if (!s.activeId) return err(tt({ zh: '没有活动结构', en: 'No active structure' }))
+    const refData = dataRegistry.get(s.activeId)
+    if (!refData) return err(tt({ zh: '结构数据未就绪', en: 'Structure data not ready' }))
+    if (sub === 'csv' || sub === 'export') {
+      if (!rStore.report || rStore.report.refStructureId !== s.activeId) {
+        return err(tt({ zh: '请先运行 dca 或 rmsf 计算构象位移', en: 'Run dca or rmsf first before exporting CSV' }))
+      }
+      const out = exportRmsdCsv(rStore.report)
+      return ok(tt({ zh: `已导出构象位移表：${out.filename}（${out.rows} 残基）`, en: `Exported shift CSV: ${out.filename} (${out.rows} residues)` }))
+    }
+    if (sub === 'select') {
+      const rep = rStore.report
+      if (!rep || rep.refStructureId !== s.activeId) {
+        return err(tt({ zh: '请先运行 dca 或 rmsf 计算构象位移', en: 'Run dca or rmsf first before selecting hotspots' }))
+      }
+      const th = parseFloat(parts[2] ?? '')
+      const cutoff = !isNaN(th) ? th : rep.threshold
+      const resIdxs = rep.points.filter(p => p.value >= cutoff).map(p => p.resIdx)
+      if (resIdxs.length === 0) return ok(tt({ zh: `没有位移 ≥ ${cutoff.toFixed(1)} Å 的残基`, en: `No residues with shift ≥ ${cutoff.toFixed(1)} Å` }))
+      const atomIdxs = residuesToAtomIndices(refData, resIdxs)
+      s.setSelection(s.activeId, atomIdxs)
+      engineRef.current?.fitView([{ structureId: s.activeId, indices: atomIdxs }], { buffer: 6 })
+      return ok(tt({ zh: `已选中并聚焦 ${resIdxs.length} 个高位移残基（≥ ${cutoff.toFixed(1)} Å）`, en: `Selected & focused ${resIdxs.length} high-shift residues (≥ ${cutoff.toFixed(1)} Å)` }))
+    }
+    if (sub === 'color') {
+      if (!rStore.report || rStore.report.refStructureId !== s.activeId) {
+        return err(tt({ zh: '请先运行 dca 或 rmsf 计算构象位移', en: 'Run dca or rmsf first before coloring' }))
+      }
+      writeRmsdToStructure(refData, rStore.report)
+      s.applyColor(s.activeId, 'rmsd')
+      return ok(tt({ zh: '已按构象位移（color rmsd）给活动结构着色', en: 'Colored active structure by conformational shift (color rmsd)' }))
+    }
+    const others = s.structures.filter(x => x.id !== s.activeId)
+    let res: ReturnType<typeof computePairwiseDca>
+    if (cmd === 'dca') {
+      if (others.length === 0) return err(tt({ zh: 'ΔCα 位移需要至少加载 2 个结构', en: 'ΔCα shift requires at least 2 loaded structures' }))
+      const targetArg = parts[1]?.trim()
+      const targetNum = parseFloat(targetArg ?? '')
+      const mobEntry = (targetArg && isNaN(targetNum))
+        ? others.find(o => o.name.toLowerCase() === targetArg.toLowerCase() || o.name.toLowerCase().includes(targetArg.toLowerCase())) ?? others[0]
+        : others[0]
+      const mobData = dataRegistry.get(mobEntry.id)
+      if (!mobData) return err(tt({ zh: '对比结构数据未就绪', en: 'Comparison structure data not ready' }))
+      const thArg = parseFloat(parts[2] ?? parts[1] ?? '')
+      res = computePairwiseDca(refData, mobData, { threshold: !isNaN(thArg) ? thArg : undefined })
+      if (res.ok) engineRef.current?.superpose(mobEntry.id, s.activeId)
+    } else {
+      const thArg = parseFloat(parts[1] ?? '')
+      if (refData.ensemble && refData.ensemble.frames.length >= 2) {
+        res = computeEnsembleRmsf(refData, { threshold: !isNaN(thArg) ? thArg : undefined })
+      } else if (others.length > 0) {
+        const otherDatas = others.map(o => dataRegistry.get(o.id)).filter((d): d is StructureData => Boolean(d))
+        res = computeMultiStructureRmsf(refData, otherDatas, { threshold: !isNaN(thArg) ? thArg : undefined })
+      } else {
+        return err(tt({ zh: 'RMSF 需要多构象系综（NMR/Morph）或至少加载 2 个结构', en: 'RMSF requires a multi-model ensemble (NMR/Morph) or at least 2 loaded structures' }))
+      }
+    }
+    if (!res.ok) return err(res.error)
+    writeRmsdToStructure(refData, res.report)
+    rStore.setReport(res.report)
+    s.applyColor(s.activeId, 'rmsd')
+    const topSegs = res.report.segments.slice(0, 4).map(seg => `${seg.chainId}:${seg.startSeq}-${seg.endSeq}(max ${seg.maxValue.toFixed(1)}Å)`).join(' · ')
+    ok(tt({
+      zh: `${res.report.mode === 'dca' ? 'ΔCα 位移' : 'Cα RMSF'}分析完成（${res.report.compareLabel}）：全局 RMSD ${res.report.globalRmsd.toFixed(2)} Å · 均值 ${res.report.mean.toFixed(2)} Å · 最大 ${res.report.max.toFixed(2)} Å · ≥${res.report.threshold.toFixed(1)}Å 共 ${res.report.flaggedCount} 残基（已自动应用 color rmsd）`,
+      en: `${res.report.mode === 'dca' ? 'ΔCα shift' : 'Cα RMSF'} (${res.report.compareLabel}): global RMSD ${res.report.globalRmsd.toFixed(2)} Å · mean ${res.report.mean.toFixed(2)} Å · max ${res.report.max.toFixed(2)} Å · ≥${res.report.threshold.toFixed(1)}Å: ${res.report.flaggedCount} res (color rmsd applied)`,
+    }))
+    if (topSegs) ok(tt({ zh: `主要高位移开关区段：${topSegs}`, en: `Top high-shift segments: ${topSegs}` }))
+    return
+  }
+
+  if (cmd === 'net' || cmd === 'stabilize' || cmd === 'disulfide' || cmd === 'saltbridge' || cmd === 'pipi') {
+    const netStore = useStabilizingNetStore.getState()
+    const sub = (parts[1] ?? '').toLowerCase()
+    if (sub === 'off' || sub === 'clear') {
+      netStore.clear()
+      engineRef.current?.setInteractionNetOverlay(null)
+      return ok(tt({ zh: '稳定化相互作用网络已清除', en: 'Stabilizing interaction network cleared' }))
+    }
+    if (!s.activeId) return err(tt({ zh: '请先加载结构', en: 'Load a structure first' }))
+    const data = dataRegistry.get(s.activeId)
+    if (!data) return err(tt({ zh: '当前结构数据不可用', en: 'Structure data unavailable' }))
+
+    if (sub === 'csv') {
+      const rep = netStore.report?.structureId === s.activeId ? netStore.report : computeStabilizingNetwork(data)
+      if (!netStore.report || netStore.report.structureId !== s.activeId) netStore.setReport(rep, true)
+      const items = filterStabilizingInteractions(rep, netStore.typeFilter, netStore.scopeFilter)
+      const exp = exportStabilizingNetCsv(rep, items)
+      return ok(tt({ zh: `已导出 ${exp.rows} 组相互作用：${exp.filename}`, en: `Exported ${exp.rows} interactions: ${exp.filename}` }))
+    }
+
+    if (sub === 'sticks') {
+      const rep = netStore.report?.structureId === s.activeId ? netStore.report : computeStabilizingNetwork(data)
+      if (!netStore.report || netStore.report.structureId !== s.activeId) netStore.setReport(rep, true)
+      const items = filterStabilizingInteractions(rep, netStore.typeFilter, netStore.scopeFilter)
+      const idxs = getInteractionAtomIndices(data, items)
+      if (!idxs.length) return err(tt({ zh: '当前筛选无匹配相互作用', en: 'No interactions match current filter' }))
+      s.setSelection(s.activeId, idxs)
+      s.addRep(s.activeId, 'sticks', idxs)
+      s.applyColor(s.activeId, 'element', idxs)
+      engineRef.current?.fitView([{ structureId: s.activeId, indices: idxs }], { buffer: 6 })
+      return ok(tt({ zh: `已为筛选的 ${items.length} 组相互作用显示棍状侧链`, en: `Displayed sticks for ${items.length} filtered interactions` }))
+    }
+
+    const rep = netStore.report?.structureId === s.activeId && sub !== 'scan' && sub !== 'rescan'
+      ? netStore.report
+      : computeStabilizingNetwork(data)
+    let nextType = netStore.typeFilter
+    let nextScope = netStore.scopeFilter
+
+    if (cmd === 'disulfide' || sub === 'ss' || sub === 'disulfide') {
+      nextType = { disulfide: true, salt_bridge: false, pi_stack: false }
+    } else if (cmd === 'saltbridge' || sub === 'salt' || sub === 'sb' || sub === 'saltbridge') {
+      nextType = { disulfide: false, salt_bridge: true, pi_stack: false }
+    } else if (cmd === 'pipi' || sub === 'pi' || sub === 'pipi') {
+      nextType = { disulfide: false, salt_bridge: false, pi_stack: true }
+    } else if (sub === 'all') {
+      nextType = { disulfide: true, salt_bridge: true, pi_stack: true }
+      nextScope = 'all'
+    } else if (sub === 'intra') {
+      nextScope = 'intra'
+    } else if (sub === 'inter' || sub === 'interface') {
+      nextScope = 'inter'
+    } else if (cmd === 'net' && (!sub || sub === 'scan' || sub === 'rescan')) {
+      nextType = { disulfide: true, salt_bridge: true, pi_stack: true }
+      nextScope = 'all'
+    }
+
+    useStabilizingNetStore.setState({ report: rep, visible3D: true, typeFilter: nextType, scopeFilter: nextScope })
+    const items = filterStabilizingInteractions(rep, nextType, nextScope)
+    engineRef.current?.setInteractionNetOverlay(items)
+    return ok(tt({
+      zh: `稳定化网络（${rep.ms}ms）：总计 ${rep.counts.total}（S–S ${rep.counts.disulfide} · 盐桥 ${rep.counts.salt_bridge} · π-π ${rep.counts.pi_stack} · 链内 ${rep.counts.intra} · 界面 ${rep.counts.inter}），当前显示 ${items.length} 组`,
+      en: `Stabilizing network (${rep.ms}ms): total ${rep.counts.total} (S–S ${rep.counts.disulfide} · Salt ${rep.counts.salt_bridge} · π-π ${rep.counts.pi_stack} · Intra ${rep.counts.intra} · Inter ${rep.counts.inter}), showing ${items.length}`,
+    }))
+  }
+
+  if (cmd === 'fitinmap') {
+    const sid = s.activeId
+    if (!sid) return err(tt({ zh: '没有加载原子模型，请先加载 PDB 结构', en: 'No atomic model loaded; load a PDB structure first' }))
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    if (arg1 === 'reset' || arg1 === 'undo') {
+      const res = engineRef.current?.resetTransform(sid)
+      if (!res?.ok) return err(res?.message || 'Reset failed')
+      useFitInMapStore.getState().setLastResult(null)
+      return ok(tt({ zh: '已撤销 Fit-in-Map 刚体变换并恢复原始位姿', en: 'Reverted Fit-in-Map rigid transform to original pose' }))
+    }
+    const res = runFitInMap(sid, { centerFirst: arg1 === 'center' })
+    if (!res.ok) return err(res.error)
+    const r = res.result
+    const dSig = r.afterMeanSigma - r.beforeMeanSigma
+    return ok(tt({
+      zh: `Fit-in-Map 完成（${r.ms}ms，${r.iterations} 次评估）：均 σ ${r.beforeMeanSigma.toFixed(2)} → ${r.afterMeanSigma.toFixed(2)}（${dSig >= 0 ? '+' : ''}${dSig.toFixed(2)}σ）· 等值面内 ${r.beforeInContourPct.toFixed(0)}% → ${r.afterInContourPct.toFixed(0)}% · Δt ${r.deltaTranslation.toFixed(2)}Å / Δθ ${r.deltaAngleDeg.toFixed(2)}°（fitinmap reset 撤销）`,
+      en: `Fit-in-Map (${r.ms}ms, ${r.iterations} evals): mean σ ${r.beforeMeanSigma.toFixed(2)} → ${r.afterMeanSigma.toFixed(2)} (${dSig >= 0 ? '+' : ''}${dSig.toFixed(2)}σ) · in-contour ${r.beforeInContourPct.toFixed(0)}% → ${r.afterInContourPct.toFixed(0)}% · Δt ${r.deltaTranslation.toFixed(2)}Å / Δθ ${r.deltaAngleDeg.toFixed(2)}°`,
+    }))
+  }
+
+  if (cmd === 'mapdiff') {
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    const ds = useMapDiffStore.getState()
+    if (arg1 === 'reset' || arg1 === 'restore' || arg1 === 'off' || arg1 === 'clear') {
+      if (!restoreBaseMapFromDiff()) {
+        return err(tt({ zh: '当前未处于双图差分（Map Diff）模式', en: 'Not currently in dual Map Diff mode' }))
+      }
+      return ok(tt({ zh: '已还原基础密度图 A', en: 'Restored base density map A' }))
+    }
+    if (arg1 === 'zscore' || arg1 === 'z' || arg1 === 'z-score' || arg1 === 'sigma') {
+      const res = recomputeMapDiffNorm('zscore')
+      return res.ok ? ok(res.message) : err(res.error)
+    }
+    if (arg1 === 'raw' || arg1 === 'abs') {
+      const res = recomputeMapDiffNorm('raw')
+      return res.ok ? ok(res.message) : err(res.error)
+    }
+    if (ds.activeDiff) {
+      const d = ds.activeDiff
+      return ok(tt({
+        zh: `Map Diff：${d.baseName} − ${d.otherName}（${d.normMode === 'zscore' ? 'Z-score σ' : 'Raw'}${d.resampled ? '·重采样' : ''}·重合 ${d.overlapPct}% · +3σ ${d.posPeakVoxels.toLocaleString()} / −3σ ${d.negPeakVoxels.toLocaleString()} 体素）`,
+        en: `Map Diff: ${d.baseName} − ${d.otherName} (${d.normMode === 'zscore' ? 'Z-score σ' : 'Raw'}${d.resampled ? '·resampled' : ''}·overlap ${d.overlapPct}% · +3σ ${d.posPeakVoxels.toLocaleString()} / −3σ ${d.negPeakVoxels.toLocaleString()} vox)`,
+      }))
+    }
+    return ok(tt({
+      zh: `Map Diff 当前模式：${ds.normMode === 'zscore' ? 'Z-score σ' : 'Raw'}（在 Maps 面板上传对比图 B 开始做差；支持 mapdiff zscore|raw|reset）`,
+      en: `Map Diff mode: ${ds.normMode === 'zscore' ? 'Z-score σ' : 'Raw'} (upload map B in Maps panel; supports "mapdiff zscore|raw|reset")`,
+    }))
   }
 
   if (cmd === 'contacts' || cmd === 'contact' || cmd === 'clash') {
