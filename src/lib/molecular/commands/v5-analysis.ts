@@ -26,6 +26,14 @@ import { useRevisionDiffStore } from '../revision-diff'
 import { useEmbedStore } from '../embed-mode'
 import { buildEmbedCardUrl, buildEmbedIframeSnippet } from '../bridge-client'
 import { buildTrajectoryCsv, buildTrajectorySvg, useTrajectoryStore } from '../trajectory-analysis'
+import {
+  buildFigureGridSvg,
+  exportFigureGridPng,
+  FIGURE_GRID_LAYOUTS,
+  useFigureGridStore,
+  type FigureChartKind,
+  type FigureGridLayoutId,
+} from '../figure-grid'
 import { useLocResStore, type LocResPalette } from '../locres'
 import {
   computeConservationReport,
@@ -804,6 +812,106 @@ export function tryRunV5AnalysisCommand(ctx: CommandContext): boolean {
     ok(tt({
       zh: `3DVA 构象时间序列分析完成（${rep.frameCount} 帧，${rep.computedMs} ms）：峰值 RMSD ${rep.maxRmsd.toFixed(2)} Å（F${rep.maxRmsdFrame + 1}）· ΔRg ${rep.rgDelta.toFixed(2)} Å${topGate ? ` · 自动门控 ${topGate.label} Δ${topGate.amplitude.toFixed(2)} Å` : ''}`,
       en: `3DVA trajectory ready (${rep.frameCount} frames, ${rep.computedMs} ms): Peak RMSD ${rep.maxRmsd.toFixed(2)} Å (F${rep.maxRmsdFrame + 1}) · ΔRg ${rep.rgDelta.toFixed(2)} Å${topGate ? ` · Top gate ${topGate.label} Δ${topGate.amplitude.toFixed(2)} Å` : ''}`,
+    }))
+    return true
+  }
+
+  if (cmd === 'fig') {
+    const sub = (parts[1] ?? 'status').toLowerCase()
+    const fg = useFigureGridStore.getState()
+    const parseSlotIdx = (token?: string): number => {
+      const k = (token ?? 'A').trim().toUpperCase()
+      if (k === 'A' || k === '1') return 0
+      if (k === 'B' || k === '2') return 1
+      if (k === 'C' || k === '3') return 2
+      if (k === 'D' || k === '4') return 3
+      return -1
+    }
+
+    if (sub === 'layout') {
+      const id = (parts[2] ?? '').toLowerCase() as FigureGridLayoutId
+      if (!FIGURE_GRID_LAYOUTS[id]) {
+        err(tt({ zh: '用法：fig layout 2x2 | 1+2 | 1x3 | 2x1', en: 'Usage: fig layout 2x2 | 1+2 | 1x3 | 2x1' }))
+        return true
+      }
+      fg.setLayout(id)
+      ok(tt({ zh: `已切换多面板组图网格为 ${FIGURE_GRID_LAYOUTS[id].labelZh}`, en: `Figure Composer layout set to ${FIGURE_GRID_LAYOUTS[id].labelEn}` }))
+      return true
+    }
+
+    if (sub === 'snap') {
+      const idx = parseSlotIdx(parts[2])
+      if (idx < 0) {
+        err(tt({ zh: '用法：fig snap A|B|C|D [标题]', en: 'Usage: fig snap A|B|C|D [caption]' }))
+        return true
+      }
+      const caption = parts.slice(3).join(' ').trim() || undefined
+      const res = fg.captureViewportToSlot(idx, caption)
+      if (!res.ok) {
+        err(res.error ?? tt({ zh: '3D 视口抓图失败', en: 'Failed to snap 3D viewport' }))
+        return true
+      }
+      ok(tt({ zh: `已抓取当前 3D 视口（2×）装入面板 ${['A', 'B', 'C', 'D'][idx]}`, en: `Captured 2× 3D viewport into Panel ${['A', 'B', 'C', 'D'][idx]}` }))
+      return true
+    }
+
+    if (sub === 'chart') {
+      const idx = parseSlotIdx(parts[2])
+      const kind = (parts[3] ?? 'traj').toLowerCase() as FigureChartKind
+      if (idx < 0 || !['traj', 'ligplot', 'pae'].includes(kind)) {
+        err(tt({ zh: '用法：fig chart A|B|C|D traj|ligplot|pae', en: 'Usage: fig chart A|B|C|D traj|ligplot|pae' }))
+        return true
+      }
+      const res = fg.attachChartToSlot(idx, kind)
+      if (!res.ok) {
+        err(res.error ?? tt({ zh: '装入图谱失败', en: 'Failed to attach chart' }))
+        return true
+      }
+      ok(tt({ zh: `已将 ${kind.toUpperCase()} 图谱装入面板 ${['A', 'B', 'C', 'D'][idx]}`, en: `Attached ${kind.toUpperCase()} chart to Panel ${['A', 'B', 'C', 'D'][idx]}` }))
+      return true
+    }
+
+    if (sub === 'clear') {
+      fg.clearAll()
+      ok(tt({ zh: '已清空多面板组图器全部槽位', en: 'Cleared all Figure Composer panel slots' }))
+      return true
+    }
+
+    if (sub === 'export') {
+      const fmt = (parts[2] ?? 'png').toLowerCase()
+      const doc = {
+        layout: fg.layout,
+        title: fg.title,
+        footnote: fg.footnote,
+        theme: fg.theme,
+        labelStyle: fg.labelStyle,
+        slots: fg.slots,
+      }
+      if (fmt === 'svg') {
+        const svg = buildFigureGridSvg(doc, { hideEmptyPlaceholders: true })
+        if (typeof document !== 'undefined') {
+          const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' })
+          const url = URL.createObjectURL(blob)
+          const a = document.createElement('a')
+          a.href = url
+          a.download = `molvision-figure-${fg.layout}.svg`
+          a.click()
+          setTimeout(() => URL.revokeObjectURL(url), 4000)
+        }
+        ok(tt({ zh: `已导出多面板矢量 SVG（${fg.layout}）`, en: `Exported multi-panel vector SVG (${fg.layout})` }))
+        return true
+      }
+      const dpi = Number(parts[3]) === 150 ? 150 : 300
+      void exportFigureGridPng(doc, { dpi, widthMm: 180 })
+      ok(tt({ zh: `正在导出 ${dpi} DPI 多面板出版 PNG（${fg.layout}，双栏 180 mm）`, en: `Exporting ${dpi} DPI multi-panel PNG (${fg.layout}, 180 mm double-column)` }))
+      return true
+    }
+
+    const spec = FIGURE_GRID_LAYOUTS[fg.layout]
+    const filled = fg.slots.slice(0, spec.slotCount).filter((s) => s.kind !== 'empty').length
+    ok(tt({
+      zh: `多面板组图器：${spec.labelZh}（已填 ${filled}/${spec.slotCount} 格）· 可用 fig layout|snap|chart|export|clear`,
+      en: `Figure Composer: ${spec.labelEn} (${filled}/${spec.slotCount} filled) · use fig layout|snap|chart|export|clear`,
     }))
     return true
   }

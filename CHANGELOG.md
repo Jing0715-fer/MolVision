@@ -2,6 +2,17 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [6.6.0] — 2026-12-24
+
+Adds **Figure Composer 2.0 (`fig`)**, a lightweight multi-panel scientific figure grid builder supporting 4 journal-ready presets (`2x2`, `1+2`, `1x3`, `2x1`), multi-viewport 2× 3D snapshots, direct chart ingestion (3DVA trajectory / 2D LigPlot / AF3 PAE), unified `A/B/C/D` panel labels, and **300 DPI PNG / vector SVG** export — still with zero extra npm dependencies.
+
+### Multi-Panel Figure Grid Engine & Composer Panel (v6.6-A)
+- **Journal Grid Layout & 300 DPI Export Engine (`figure-grid.ts`, `figure-grid.test.ts`)**: defines 4 non-overlapping publication layouts (`2x2`, `1+2`, `1x3`, `2x1`), computes exact double-column (180 mm → 2126 px) and single-column (89 mm) 300 DPI dimensions (`computeDpiPixelSize`), renders unified `A/B/C/D` corner/badge labels, optional scale bar pills, and wrapped footnotes in `buildFigureGridSvg`, rasterizes 300 DPI PNGs via native Canvas (`exportFigureGridPng`), and exposes `useFigureGridStore` with 2× viewport capture, chart attachment, slot swapping, and 1-click **3DVA Auto-Fill**.
+- **Composer Panel & Presets (`FigureGridSection.tsx`, `AnalysisPanel.tsx`, `workspace-preset.ts`)**: registers module #20 (`figureGrid`) across all 4 workspace presets (`Full Studio`, `Cryo-EM QC`, `MedChem SAR`, `Antibody`) with per-slot thumbnail previews, inline captions, Snap 3D / 3DVA / LigPlot / PAE triggers, slot swap/clear controls, and 1-click **300 DPI PNG** & **Vector SVG** export.
+
+### `fig` CLI, Cross-Module Push & Smoke Guard (v6.6-B)
+- **`fig` CLI & Cross-Module Integration (`commands/v5-analysis.ts`, `route.ts`, `TrajectorySection.tsx`, `RevisionDiffSection.tsx`, `smoke-v5.mjs`)**: registers `fig [layout|snap|chart|export|clear]` in CLI & Agent whitelist, adds 1-click **Send to Figure** (`入组图`) buttons to both `TrajectorySection` (3DVA curves) and `RevisionDiffSection` (live 2× Diff/Swipe viewport snapshots), and extends `smoke-v5.mjs` to guard `figure-grid.ts`, `FigureGridSection.tsx`, `AnalysisPanel` mount, and `fig` command head.
+
 ## [6.5.0] — 2026-12-24
 
 Adds a **3DVA / Conformational Ensemble Time-Series Workbench (`traj`)** with synchronized interactive curves, automatic gate/hinge discovery, inter-chain contact tracking, 1-click keyframe 3D Review pins, and publication SVG/CSV export — still with zero extra npm dependencies.

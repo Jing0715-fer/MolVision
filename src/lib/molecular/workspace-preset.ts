@@ -25,6 +25,7 @@ export type AnalysisSectionId =
   | 'multiCompare'
   | 'revisionDiff'
   | 'trajectory'
+  | 'figureGrid'
   | 'review'
 
 export interface WorkspacePresetDef {
@@ -39,7 +40,7 @@ export interface WorkspacePresetDef {
 const ALL_SECTIONS: readonly AnalysisSectionId[] = [
   'sar', 'ligand2d', 'pae', 'rama', 'clash', 'bfactor', 'rmsd',
   'stabilizing', 'mutagenesis', 'conservation', 'membrane',
-  'antibody', 'waterMetal', 'docking', 'glycan', 'multiCompare', 'revisionDiff', 'trajectory', 'review',
+  'antibody', 'waterMetal', 'docking', 'glycan', 'multiCompare', 'revisionDiff', 'trajectory', 'figureGrid', 'review',
 ]
 
 export const WORKSPACE_PRESETS: readonly WorkspacePresetDef[] = [
@@ -47,7 +48,7 @@ export const WORKSPACE_PRESETS: readonly WorkspacePresetDef[] = [
     id: 'all',
     shortLabel: { zh: '全部', en: 'All' },
     label: { zh: '完整工作台', en: 'Full Studio' },
-    desc: { zh: '展开全部 19 个分析模块与密度图工具', en: 'Show all 19 analysis modules and map tools' },
+    desc: { zh: '展开全部 20 个分析模块与密度图工具', en: 'Show all 20 analysis modules and map tools' },
     defaultPanel: 'analysis',
     sections: ALL_SECTIONS,
   },
@@ -55,25 +56,25 @@ export const WORKSPACE_PRESETS: readonly WorkspacePresetDef[] = [
     id: 'cryoem',
     shortLabel: { zh: '电镜', en: 'Cryo-EM' },
     label: { zh: 'Cryo-EM 验收', en: 'Cryo-EM QC' },
-    desc: { zh: '聚焦密度图 Q-score / 正交切片 / 碰撞与 Ramachandran 验证 / 版本 Diff / 3DVA 构象时间序列 / 3D 评审', en: 'Focus on map Q-score, ortho-slices, clash & Ramachandran QC, Revision Diff, 3DVA trajectory & 3D review' },
+    desc: { zh: '聚焦密度图 Q-score / 正交切片 / 碰撞与 Ramachandran 验证 / 版本 Diff / 3DVA 时间序列 / 科研组图 / 3D 评审', en: 'Focus on map Q-score, ortho-slices, clash & Ramachandran QC, Revision Diff, 3DVA, Figure Composer & 3D review' },
     defaultPanel: 'maps',
-    sections: ['clash', 'rama', 'bfactor', 'pae', 'membrane', 'rmsd', 'revisionDiff', 'trajectory', 'review'],
+    sections: ['clash', 'rama', 'bfactor', 'pae', 'membrane', 'rmsd', 'revisionDiff', 'trajectory', 'figureGrid', 'review'],
   },
   {
     id: 'medchem',
     shortLabel: { zh: '药化', en: 'MedChem' },
     label: { zh: '药化 SAR', en: 'MedChem SAR' },
-    desc: { zh: '聚焦多配体 SAR IFP 矩阵、2D-3D 配体互作、对接 Pose、水/金属配位与版本 Diff', en: 'Focus on multi-ligand SAR IFP matrix, 2D-3D LigPlot, docking poses, water/metal & Revision Diff' },
+    desc: { zh: '聚焦多配体 SAR IFP 矩阵、2D-3D 配体互作、对接 Pose、水/金属配位、版本 Diff 与科研组图', en: 'Focus on multi-ligand SAR IFP matrix, 2D-3D LigPlot, docking poses, water/metal, Revision Diff & Figure Composer' },
     defaultPanel: 'analysis',
-    sections: ['sar', 'ligand2d', 'docking', 'waterMetal', 'multiCompare', 'mutagenesis', 'stabilizing', 'revisionDiff', 'review'],
+    sections: ['sar', 'ligand2d', 'docking', 'waterMetal', 'multiCompare', 'mutagenesis', 'stabilizing', 'revisionDiff', 'figureGrid', 'review'],
   },
   {
     id: 'antibody',
     shortLabel: { zh: '抗体', en: 'Antibody' },
     label: { zh: '抗体评估', en: 'Antibody' },
-    desc: { zh: '聚焦 CDR/表位注释、糖链 SNFG、AF3 PAE 置信度、保守性与突变设计', en: 'Focus on CDR/epitope annotation, SNFG glycans, AF3 PAE, conservation & mutagenesis' },
+    desc: { zh: '聚焦 CDR/表位注释、糖链 SNFG、AF3 PAE 置信度、保守性、突变设计与科研组图', en: 'Focus on CDR/epitope annotation, SNFG glycans, AF3 PAE, conservation, mutagenesis & Figure Composer' },
     defaultPanel: 'analysis',
-    sections: ['antibody', 'glycan', 'pae', 'conservation', 'mutagenesis', 'rmsd', 'review'],
+    sections: ['antibody', 'glycan', 'pae', 'conservation', 'mutagenesis', 'rmsd', 'figureGrid', 'review'],
   },
 ]
 

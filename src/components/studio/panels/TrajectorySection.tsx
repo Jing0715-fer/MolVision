@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  LayoutGrid,
   Pin,
   Plus,
   RefreshCw,
@@ -21,6 +22,7 @@ import {
   useTrajectoryStore,
   type TrajectoryChartMode,
 } from '@/lib/molecular/trajectory-analysis'
+import { svgToDataUrl, useFigureGridStore } from '@/lib/molecular/figure-grid'
 import { downloadTextFile } from '@/lib/molecular/agent/workflow-export'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
@@ -562,23 +564,47 @@ export function TrajectorySection() {
                 </div>
               </div>
 
-              {/* 导出按钮 */}
-              <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+              {/* 导出与推入组图器按钮 */}
+              <div className="grid grid-cols-3 gap-1.5 pt-0.5">
                 <button
                   type="button"
                   onClick={handleExportSvg}
-                  className="flex items-center justify-center gap-1 rounded border border-border/70 bg-background/70 px-2 py-1 text-[10px] font-medium hover:border-emerald-500/40 hover:text-emerald-600 dark:hover:text-emerald-400"
+                  className="flex items-center justify-center gap-1 rounded border border-border/70 bg-background/70 px-1.5 py-1 text-[10px] font-medium hover:border-emerald-500/40 hover:text-emerald-600 dark:hover:text-emerald-400"
                 >
                   <Download className="h-3 w-3" />
-                  <span>{t({ zh: '导出 SVG', en: 'Export SVG' })}</span>
+                  <span>SVG</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleExportCsv}
-                  className="flex items-center justify-center gap-1 rounded border border-border/70 bg-background/70 px-2 py-1 text-[10px] font-medium hover:border-emerald-500/40 hover:text-emerald-600 dark:hover:text-emerald-400"
+                  className="flex items-center justify-center gap-1 rounded border border-border/70 bg-background/70 px-1.5 py-1 text-[10px] font-medium hover:border-emerald-500/40 hover:text-emerald-600 dark:hover:text-emerald-400"
                 >
                   <Download className="h-3 w-3" />
-                  <span>{t({ zh: '导出 CSV', en: 'Export CSV' })}</span>
+                  <span>CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const figTheme = useFigureGridStore.getState().theme
+                    const svg = buildTrajectorySvg(report, { mode: chartMode, theme: figTheme, activeFrame: currentFrame })
+                    const pushed = useFigureGridStore.getState().pushDataUrlToNextSlot({
+                      kind: 'chart',
+                      sourceKind: 'traj',
+                      title: `3DVA ${chartMode.toUpperCase()} (${report.frameCount}F)`,
+                      subtitle: `Peak RMSD ${report.maxRmsd.toFixed(2)} Å`,
+                      dataUrl: svgToDataUrl(svg),
+                    })
+                    setMsg(
+                      t({
+                        zh: `已将 3DVA 曲线推入组图器面板 ${pushed.slotId ?? ''}`,
+                        en: `Sent 3DVA chart to Figure Composer Panel ${pushed.slotId ?? ''}`,
+                      }),
+                    )
+                  }}
+                  className="flex items-center justify-center gap-1 rounded border border-violet-500/40 bg-violet-500/10 px-1.5 py-1 text-[10px] font-medium text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
+                >
+                  <LayoutGrid className="h-3 w-3" />
+                  <span>{t({ zh: '入组图', en: 'To Fig' })}</span>
                 </button>
               </div>
             </>

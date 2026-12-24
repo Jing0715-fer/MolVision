@@ -2,10 +2,11 @@
 
 // MolVision v6.2-A 3D Revision Diff（双版本结构 PR 风格审阅面板）
 import { useEffect, useState } from 'react'
-import { Check, ChevronDown, ChevronRight, Code2, Download, GitCompareArrows, Pin, Play, RotateCcw } from 'lucide-react'
-import { useMolStore } from '@/lib/molecular/store'
+import { Check, ChevronDown, ChevronRight, Code2, Download, GitCompareArrows, LayoutGrid, Pin, Play, RotateCcw } from 'lucide-react'
+import { engineRef, useMolStore } from '@/lib/molecular/store'
 import { useRevisionDiffStore, type DiffHunkKind } from '@/lib/molecular/revision-diff'
 import { buildEmbedCardUrl, buildEmbedIframeSnippet } from '@/lib/molecular/bridge-client'
+import { useFigureGridStore } from '@/lib/molecular/figure-grid'
 import { downloadTextFile } from '@/lib/molecular/agent/workflow-export'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
@@ -82,6 +83,33 @@ export function RevisionDiffSection() {
         <div className="flex items-center gap-1">
           {report && (
             <>
+              <button
+                type="button"
+                onClick={() => {
+                  const dataUrl = engineRef.current?.capture({ scale: 2 })
+                  if (!dataUrl) {
+                    setMsg(t({ zh: '3D 视口尚未就绪，无法抓取', en: '3D viewport not ready for snapshot' }))
+                    return
+                  }
+                  const pushed = useFigureGridStore.getState().pushDataUrlToNextSlot({
+                    kind: 'viewport',
+                    sourceKind: 'viewport',
+                    title: `Diff: ${report.baseName} → ${report.headName}`,
+                    subtitle: `RMSD ${report.globalCaRmsd.toFixed(2)} Å`,
+                    dataUrl,
+                  })
+                  setMsg(
+                    t({
+                      zh: `已将当前 Diff 3D 视口抓入组图器面板 ${pushed.slotId ?? ''}`,
+                      en: `Captured Diff 3D view into Figure Composer Panel ${pushed.slotId ?? ''}`,
+                    }),
+                  )
+                }}
+                title={t({ zh: '抓取当前 Diff 3D 视口到多面板组图器', en: 'Send Diff 3D snapshot to Figure Composer' })}
+                className="rounded border border-violet-500/35 bg-violet-500/10 p-1 text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
+              >
+                <LayoutGrid className="h-3 w-3" />
+              </button>
               <button
                 type="button"
                 onClick={async () => {

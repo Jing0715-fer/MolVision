@@ -32,6 +32,7 @@ import { DockingSection } from './DockingSection'
 import { GlycanSection } from './GlycanSection'
 import { RevisionDiffSection } from './RevisionDiffSection'
 import { TrajectorySection } from './TrajectorySection'
+import { FigureGridSection } from './FigureGridSection'
 import { ReviewSection } from './ReviewSection'
 import { getWorkspacePresetDef, isAnalysisSectionVisible, useWorkspacePresetStore, type AnalysisSectionId } from '@/lib/molecular/workspace-preset'
 import { buildStructuralAssessmentHtml } from '@/lib/molecular/assessment-report'
@@ -1008,6 +1009,7 @@ export function AnalysisPanel() {
           {showSection('multiCompare') && <MultiCompareSection />}
           {showSection('revisionDiff') && <RevisionDiffSection />}
           {showSection('trajectory') && <TrajectorySection />}
+          {showSection('figureGrid') && <FigureGridSection />}
           {showSection('review') && <ReviewSection />}
           <div className="border-t border-border/50 pt-3">
             <div className="grid grid-cols-2 gap-1.5">
