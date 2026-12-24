@@ -1,5 +1,6 @@
 // PyMOL 风格命令行：select / show / hide / color / bg / zoom / spin / slab / label / create / map / symmetry / stereo ...
 import { PRESETS, useMolStore, engineRef, dataRegistry, buildNamedMasks } from './store'
+import { buildBenchmarkMarkdown, runLiveWebglBenchmark, useBenchmarkStore, type BenchmarkTier } from './perf-benchmark'
 import { FIGURE_TEMPLATES, runTemplateCommands, adaptTemplateCommands, logAdaptNotes } from './figure-templates'
 import { saveSession, clearSession, sessionInfo, exportSessionFile, newSession } from './session'
 import { buildShareLink } from './share-link'
@@ -1159,6 +1160,41 @@ export function runCommand(raw: string): void {
           : 'Interactive LOD disabled: full post-processing and native pixel ratio kept during camera drag',
       }))
     }
+    if (arg === 'bench') {
+      const sub = (parts[2] ?? '50k').toLowerCase()
+      if (sub === 'export') {
+        const latest = useBenchmarkStore.getState().latest
+        if (!latest) return err(tt({ zh: '尚无压测记录，请先运行 perf bench 50k', en: 'No benchmark report yet — run perf bench 50k first' }))
+        const md = buildBenchmarkMarkdown(latest)
+        if (typeof document !== 'undefined') {
+          const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' })
+          const url = URL.createObjectURL(blob)
+          const a = document.createElement('a')
+          a.href = url
+          a.download = `molvision-bench-${latest.tier}.md`
+          a.click()
+          setTimeout(() => URL.revokeObjectURL(url), 4000)
+        }
+        return ok(tt({ zh: `已导出 ${latest.tier} WebGL 压测 Markdown 报告（${latest.gate.verdict}）`, en: `Exported ${latest.tier} WebGL benchmark report (${latest.gate.verdict})` }))
+      }
+      const tier: BenchmarkTier = sub === '10k' || sub === '100k' ? sub : '50k'
+      const bStore = useBenchmarkStore.getState()
+      if (bStore.running) return err(tt({ zh: '压测正在运行中，请稍候…', en: 'Benchmark already running…' }))
+      bStore.setRunning(true)
+      void runLiveWebglBenchmark(tier).then((rep) => {
+        useBenchmarkStore.getState().setRunning(false)
+        useMolStore.getState().appendLog(
+          rep.gate.pass ? 'out' : 'err',
+          tt({
+            zh: `WebGL 压测完成（${rep.actualAtoms.toLocaleString()} 原子 / ${rep.chainCount} 链）：LOD 开 ${rep.lodOn.meanFps.toFixed(1)} fps（P95 ${rep.lodOn.p95FrameMs.toFixed(1)} ms）${rep.lodOff ? ` vs LOD 关 ${rep.lodOff.meanFps.toFixed(1)} fps` : ''} · ${rep.gate.verdict}（perf bench export 可导出报告）`,
+            en: `WebGL bench done (${rep.actualAtoms.toLocaleString()} atoms / ${rep.chainCount} chains): LOD ON ${rep.lodOn.meanFps.toFixed(1)} fps (P95 ${rep.lodOn.p95FrameMs.toFixed(1)} ms)${rep.lodOff ? ` vs LOD OFF ${rep.lodOff.meanFps.toFixed(1)} fps` : ''} · ${rep.gate.verdict}`,
+          }),
+        )
+      }).catch(() => {
+        useBenchmarkStore.getState().setRunning(false)
+      })
+      return ok(tt({ zh: `正在启动 ${tier.toUpperCase()} 合成大复合物 WebGL 压测（LOD 开/关对比，约 5 秒）…`, en: `Starting ${tier.toUpperCase()} synthetic complex WebGL benchmark (LOD ON vs OFF, ~5s)…` }))
+    }
     if (arg === 'status') {
       const st = engineRef.current?.perfStatus()
       if (!st) return err(tt({ zh: '引擎未初始化', en: 'Engine not initialized' }))
@@ -1167,7 +1203,7 @@ export function runCommand(raw: string): void {
         en: `Auto perf: ${st.autoPerf ? 'on' : 'off'} · Interactive LOD: ${st.lodEnabled ? 'on' : 'off'}${st.lodActive ? ' (active)' : ''} · ${st.fps ? st.fps.toFixed(1) : '—'} fps · ${st.totalAtoms.toLocaleString()} atoms · GPU geo ${st.geometries} / tex ${st.textures} (load ${st.pressure}) · ${st.degraded ? 'degraded' : 'normal'}`,
       }))
     }
-    return err(tt({ zh: '用法：perf on|off|status|restore|lod [on|off]', en: 'Usage: perf on|off|status|restore|lod [on|off]' }))
+    return err(tt({ zh: '用法：perf on|off|status|restore|lod [on|off]|bench [10k|50k|100k|export]', en: 'Usage: perf on|off|status|restore|lod [on|off]|bench [10k|50k|100k|export]' }))
   }
 
   if (cmd === 'label') {

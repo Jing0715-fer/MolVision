@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MolVision WebGL2 大体系压测基准舱（10k / 50k / 100k）</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1120;
+      --card: #111827;
+      --border: #1e293b;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #10b981;
+      --sky: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    .wrap { max-width: 1200px; margin: 0 auto; display: grid; gap: 16px; }
+    .header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 12px; padding: 14px 18px; border: 1px solid var(--border);
+      border-radius: 12px; background: var(--card);
+    }
+    .header h1 { margin: 0; font-size: 18px; }
+    .header p { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
+    .btns { display: flex; flex-wrap: wrap; gap: 8px; }
+    button {
+      cursor: pointer; border: 1px solid var(--border); background: #1e293b;
+      color: var(--text); border-radius: 8px; padding: 7px 12px;
+      font-size: 12.5px; font-weight: 600; transition: 0.15s;
+    }
+    button:hover { border-color: var(--accent); color: #fff; }
+    button.primary { background: rgba(16, 185, 129, 0.18); border-color: rgba(16, 185, 129, 0.5); color: #6ee7b7; }
+    .grid { display: grid; grid-template-columns: 1.5fr 1fr; gap: 16px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+    .panel {
+      border: 1px solid var(--border); border-radius: 12px; background: var(--card);
+      overflow: hidden; display: flex; flex-direction: column;
+    }
+    .panel-head {
+      padding: 10px 14px; border-bottom: 1px solid var(--border);
+      font-size: 12.5px; font-weight: 600; display: flex; justify-content: space-between;
+    }
+    iframe { width: 100%; height: 540px; border: 0; background: #020617; }
+    .log {
+      padding: 14px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px; line-height: 1.6; color: #cbd5e1; white-space: pre-wrap;
+    }
+    .badge {
+      display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px;
+      background: rgba(56, 189, 248, 0.15); color: var(--sky);
+    }
+    code { background: #1e293b; padding: 2px 6px; border-radius: 4px; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <div>
+        <h1>MolVision WebGL2 大体系性能压测基准舱 <span class="badge">v6.7-A</span></h1>
+        <p>离线确定性合成 10k / 50k / 100k 原子多亚基复合物，对比交互动态 LOD 开/关帧率、P95 帧耗时与 GPU 几何体水位。</p>
+      </div>
+      <div class="btns">
+        <button class="primary" onclick="copyCmd('perf bench 10k')">复制 10k 压测命令</button>
+        <button class="primary" onclick="copyCmd('perf bench 50k')">复制 50k 压测命令</button>
+        <button class="primary" onclick="copyCmd('perf bench 100k')">复制 100k 压测命令</button>
+        <button onclick="copyCmd('perf bench export')">复制导出报告命令</button>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="panel">
+        <div class="panel-head">
+          <span>MolVision 实时 WebGL2 视口（本地 http://localhost:3014）</span>
+          <span id="statusText" style="color: var(--muted)">在下方控制台输入 perf bench 50k 即可启动</span>
+        </div>
+        <iframe id="mvFrame" src="/" title="MolVision WebGL Benchmark Viewport"></iframe>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <span>验收门禁与操作指引</span>
+          <span style="color: var(--accent)">Offline Deterministic</span>
+        </div>
+        <div class="log" id="guideBox">验收门禁（LOD ON 交互旋转 2.4s 连续采样）：
+• 10k 原子（10 链）：Mean FPS ≥ 45.0 FPS → PASS
+• 50k 原子（50 链）：Mean FPS ≥ 30.0 FPS → PASS
+• 100k 原子（100 链）：Mean FPS ≥ 20.0 FPS → PASS
+
+快速步骤：
+1. 点击顶部按钮复制命令（如 perf bench 50k）
+2. 粘贴到左侧 MolVision 底部命令行并回车
+3. 自动合成大复合物并对比 LOD ON vs LOD OFF
+4. 运行 perf bench export 下载 Markdown 成绩单
+5. 运行 perf status 查看实时 GPU 几何体/纹理负载</div>
+      </div>
+    </div>
+  </div>
+  <script>
+    function copyCmd(cmd) {
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(cmd).then(function () {
+          document.getElementById('statusText').textContent = '已复制命令：' + cmd + '（粘贴至 MolVision 命令行运行）';
+        });
+      }
+    }
+  </script>
+</body>
+</html>

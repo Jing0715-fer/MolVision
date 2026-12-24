@@ -2,6 +2,16 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [6.7.0] — 2026-12-24
+
+Adds an **offline deterministic 50k–100k atom WebGL2 performance benchmark harness (`perf bench`)** with automated LOD ON vs. LOD OFF telemetry and pass/fail gates, plus a **zero-dependency drop-in host SDK (`public/molvision-embed-sdk.js`)** and **upstream platform integration guide** for Target-Eval-Web, VS-Platform, and SMART-L4.
+
+### Large-Complex 50k–100k Atom WebGL2 Benchmark Harness (v6.7-A)
+- **Synthetic Complex Generator & Live Benchmark Runner (`perf-benchmark.ts`, `perf-benchmark.test.ts`, `commands.ts`, `public/perf-bench.html`, `smoke-v5.mjs`)**: deterministically synthesizes 10k / 50k / 100k-atom multi-chain α-helical assemblies (`generateSyntheticComplex`) with valid covalent/peptide bonds for offline stress testing; runs automated orbital-rotation sampling comparing interactive LOD ON vs. OFF (`meanFps`, `minFps`, `p95FrameMs`, `drawCalls`, `triangles`, `geometries`, `textures`, `jsHeapMB`, and `lodSpeedup`) against tier gates (10k ≥ 45 / 50k ≥ 30 / 100k ≥ 20 FPS); adds `perf bench [10k|50k|100k|export]` CLI with Markdown scorecard export and ships `public/perf-bench.html`.
+
+### Zero-Dep Drop-In Host SDK & Upstream Integration Guide (v6.7-B)
+- **Standalone UMD/CommonJS Host SDK & Guide (`public/molvision-embed-sdk.js`, `docs/upstream-integration-guide.md`, `embed-sdk.test.ts`, `smoke-v5.mjs`)**: ships a zero-dep drop-in browser/CommonJS script (`window.MolVisionSDK`) exposing `buildEmbedCardUrl`, `buildEmbedIframeSnippet`, `buildBridgeLaunchUrl`, 1-line DOM `mountEmbedCard`, and strict-origin `createMolVisionBridge`; documents Target-Eval-Web `?embed=card` embedding, VS-Platform / SMART-L4 bidirectional `molvision-bridge/v1` receipt wiring, security/CSP checklist, and benchmark acceptance thresholds.
+
 ## [6.6.0] — 2026-12-24
 
 Adds **Figure Composer 2.0 (`fig`)**, a lightweight multi-panel scientific figure grid builder supporting 4 journal-ready presets (`2x2`, `1+2`, `1x3`, `2x1`), multi-viewport 2× 3D snapshots, direct chart ingestion (3DVA trajectory / 2D LigPlot / AF3 PAE), unified `A/B/C/D` panel labels, and **300 DPI PNG / vector SVG** export — still with zero extra npm dependencies.
