@@ -94,6 +94,8 @@ export interface MolState {
    *  engine.previewHighlight 直接渲染。 */
   previewExpr: (expr: string) => { count: number; indices: number[]; structureId: string | null; error?: string }
   invertSelection: () => void
+  /** 聚焦当前选中原子（无选中时回退聚焦当前激活结构） */
+  focusSelection: () => void
   /** 氢键范围烘焙设置（hbonds in <表达式>）；null 清除 */
   setHBondScope: (scope: { structureId: string; indices: number[] } | null) => void
   /** 保存命名选择；默认取当前选择，也可传入 indices 快照（序列条拖框选保存） */
@@ -869,6 +871,14 @@ export const useMolStore = create<MolState>()((set, get) => ({
   },
 
   setUi: (patch) => set(s => ({ ui: { ...s.ui, ...patch } })),
+  focusSelection: () => {
+    const s = get()
+    if (s.selection.structureId && s.selection.indices.length > 0) {
+      engineRef.current?.fitView([{ structureId: s.selection.structureId, indices: s.selection.indices }], { animate: true })
+    } else if (s.activeId) {
+      engineRef.current?.fitView([{ structureId: s.activeId }], { animate: true })
+    }
+  },
 
   appendLog: (type, text) => {
     const now = new Date()

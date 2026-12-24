@@ -163,17 +163,20 @@ function PublicationExportForm({
   // 实时低分辨率预览图（随透明开关刷新）
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   useEffect(() => {
-    const eng = engineRef.current
-    if (!eng || !eng.hasStructures) {
-      setPreviewUrl(null)
-      return
-    }
-    try {
-      const url = eng.capture({ scale: 0.45, transparent: opts.transparent })
-      setPreviewUrl(url || null)
-    } catch {
-      setPreviewUrl(null)
-    }
+    const rafId = window.requestAnimationFrame(() => {
+      const eng = engineRef.current
+      if (!eng || !eng.hasStructures) {
+        setPreviewUrl(null)
+        return
+      }
+      try {
+        const url = eng.capture({ scale: 0.45, transparent: opts.transparent })
+        setPreviewUrl(url || null)
+      } catch {
+        setPreviewUrl(null)
+      }
+    })
+    return () => window.cancelAnimationFrame(rafId)
   }, [opts.transparent, structures.length])
 
   // 每次变更即持久化
@@ -270,7 +273,6 @@ function PublicationExportForm({
             style={opts.transparent ? CHECKERBOARD_STYLE : { backgroundColor: sceneBg }}
           >
             {previewUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={previewUrl}
                 alt={t({ zh: '当前视口导出预览', en: 'Viewport export preview' })}

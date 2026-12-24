@@ -181,5 +181,38 @@ console.log('=== MolVision v5.9 Golden Science Numerical Validation ===')
   assert(domains[0].start === 0 && domains[0].end >= 25 && domains[1].start >= 28, 'PAE domain boundaries align with 30|30 split')
 }
 
+// ---------- 4. MedChem SAR IFP & Conserved Water Displacement ----------
+{
+  const out = invokeKernel('sar-ifp', {
+    ligands: [
+      {
+        // Lig 0: O at (0,0,0) -> H-bond & Salt to ASP O at (2.8,0,0), Covalent to CYS SG at (0,3.1,0), Displaces Water 0 at (1.0,0,0)
+        //        CL at (0,0,3.4) -> Halogen to backbone O at (0,0,6.8), Hydrophobic C at (10,0,0) -> LEU C at (13.6,0,0)
+        coords: new Float32Array([0, 0, 0, 0, 0, 3.4, 10, 0, 0]),
+        elements: ['O', 'CL', 'C'],
+      },
+      {
+        // Lig 1: Far away control (no interactions, no displaced water)
+        coords: new Float32Array([50, 50, 50]),
+        elements: ['C'],
+      },
+    ],
+    residues: [
+      { coords: new Float32Array([2.8, 0, 0]), elements: ['O'], charged: true, cysSgIdx: -1 },
+      { coords: new Float32Array([0, 3.1, 0]), elements: ['S'], charged: false, cysSgIdx: 0 },
+      { coords: new Float32Array([0, 0, 6.8]), elements: ['O'], charged: false, cysSgIdx: -1 },
+      { coords: new Float32Array([13.6, 0, 0]), elements: ['C'], charged: false, cysSgIdx: -1 },
+    ],
+    waters: { coords: new Float32Array([1.0, 0, 0, 30, 30, 30]) },
+  })
+  assert((out.masks[0] & 1) !== 0 && (out.masks[0] & 4) !== 0, 'sar-ifp detects H-bond (bit 1) + charged Salt/Polar (bit 4) at 2.8 Å')
+  assert((out.masks[1] & 16) !== 0, 'sar-ifp detects CYS SG covalent proximity (bit 16) at 3.1 Å')
+  assert((out.masks[2] & 2) !== 0, 'sar-ifp detects Cl···O halogen bond (bit 2) at 3.4 Å')
+  assert((out.masks[3] & 8) !== 0, 'sar-ifp detects C···C hydrophobic contact (bit 8) at 3.6 Å')
+  assert(out.masks[4] === 0 && out.masks[5] === 0 && out.masks[6] === 0 && out.masks[7] === 0, 'sar-ifp distal ligand produces zero mask')
+  assert(out.displacedWaters[0].length === 1 && out.displacedWaters[0][0] === 0, 'sar-ifp detects conserved water displacement (< 2.2 Å)')
+  assert(out.displacedWaters[1].length === 0, 'sar-ifp distal ligand displaces zero waters')
+}
+
 console.log(`\nScience Validation Summary: ${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

@@ -43,10 +43,9 @@ export function ConservationSection() {
     [data],
   )
 
-  useEffect(() => {
-    if (!proteinChains.length) return
-    if (!chainId || !proteinChains.includes(chainId)) setChainId(proteinChains[0])
-  }, [proteinChains, chainId])
+  if (proteinChains.length > 0 && (!chainId || !proteinChains.includes(chainId))) {
+    setChainId(proteinChains[0])
+  }
 
   const runOnMsa = useCallback((msaText: string, sourceName: string, overrideMetric?: ConservationMetric, overrideHomologs?: boolean) => {
     if (!data || !activeId) return
@@ -193,7 +192,7 @@ export function ConservationSection() {
     for (let i = a; i <= b; i++) {
       const r = data.residues[chainResidues[i].resIndex]
       if (!r) continue
-      for (let k = r.atomStart; k < r.atomEnd; k++) atoms.push(k)
+      for (let k = r.start; k < r.end; k++) atoms.push(k)
     }
     if (atoms.length) {
       setSelection(activeId, atoms)
@@ -211,7 +210,7 @@ export function ConservationSection() {
       count++
       const res = data.residues[r.resIndex]
       if (!res) continue
-      for (let k = res.atomStart; k < res.atomEnd; k++) atoms.push(k)
+      for (let k = res.start; k < res.end; k++) atoms.push(k)
     }
     if (!atoms.length) {
       toast.info(tt({ zh: '未找到符合阈值的残基', en: 'No residues match this threshold' }))

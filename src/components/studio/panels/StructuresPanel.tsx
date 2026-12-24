@@ -863,8 +863,8 @@ export function StructuresPanel() {
                       const newId = st.addStructure(r.data, morphName, ms)
                       textRegistry.set(newId, structureToPdbText(r.data))
                       // 隐藏静态原结构以便清晰观赏形变轨迹
-                      if (ref.visible) st.toggleVisible(ref.id)
-                      if (mobile.visible) st.toggleVisible(mobile.id)
+                      if (ref.visible) st.setStructureVisible(ref.id, false)
+                      if (mobile.visible) st.setStructureVisible(mobile.id, false)
                       setTimeout(() => engineRef.current?.playEnsemble(newId), 120)
                       toast.success(tt({ zh: `Morph 形变动画已生成（${r.frames} 帧）`, en: `Morph animation created (${r.frames} frames)` }), {
                         description: tt({ zh: `匹配 ${r.matchedResidues} 残基对${r.alignRmsd != null ? ` · RMSD ${r.alignRmsd.toFixed(2)} Å` : ''} · 底部播放条可一键录制 WebM`, en: `${r.matchedResidues} residue pairs${r.alignRmsd != null ? ` · RMSD ${r.alignRmsd.toFixed(2)} Å` : ''} · Record WebM from the bottom bar` }),
@@ -885,7 +885,7 @@ export function StructuresPanel() {
       {/* 快捷画布与渲染（填补左侧栏下半区视觉留白，高频参数免切标签页直达） */}
       <SectionTitle right={
         <button
-          onClick={() => setUi({ tab: 'scene' })}
+          onClick={() => setUi({ panel: 'scene' })}
           className="text-[10px] text-muted-foreground transition hover:text-primary"
         >
           {t({ zh: '更多设置 →', en: 'Scene →' })}

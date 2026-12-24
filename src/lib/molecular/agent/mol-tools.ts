@@ -443,7 +443,7 @@ export const MOL_AGENT_TOOLS: MolAgentTool[] = [
 
       let mat = accOverride ? null : getCachedPae(activeId)
       if (!mat) {
-        const acc = accOverride ?? detectAlphaFoldAccession(entry.name, entry.meta.pdbId)
+        const acc = accOverride ?? detectAlphaFoldAccession(entry.name, entry.meta.pdbId ?? undefined)
         if (!acc) {
           return {
             text: 'Error: Could not detect an AlphaFold UniProt accession from the active structure. Pass accession explicitly (e.g. accession="P00533") or upload a local PAE JSON in the Analysis panel.',
@@ -1068,7 +1068,7 @@ export const MOL_AGENT_TOOLS: MolAgentTool[] = [
       if (!paeMat && !stabilizingNet && !rmsdReport && !mapFitReport && args.includePae === true && targetEntry && targetId) {
         const acc = (typeof args.paeAccession === 'string' && args.paeAccession.trim())
           ? args.paeAccession.trim()
-          : detectAlphaFoldAccession(targetEntry.name, targetEntry.meta.pdbId)
+          : detectAlphaFoldAccession(targetEntry.name, targetEntry.meta.pdbId ?? undefined)
         if (acc) {
           try {
             paeMat = await fetchPaeForAccession(acc)

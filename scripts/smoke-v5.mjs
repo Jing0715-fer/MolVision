@@ -47,6 +47,7 @@ const requiredFiles = [
   'src/lib/molecular/overlays.ts',
   'src/lib/molecular/map-filter.ts',
   'src/lib/molecular/bridge.ts',
+  'src/lib/molecular/sar-workbench.ts',
   'public/bridge-demo.html',
   'src/lib/molecular/commands/types.ts',
   'src/lib/molecular/commands/v5-analysis.ts',
@@ -65,6 +66,7 @@ const requiredFiles = [
   'src/components/studio/panels/WaterMetalSection.tsx',
   'src/components/studio/panels/DockingSection.tsx',
   'src/components/studio/panels/GlycanSection.tsx',
+  'src/components/studio/panels/SarWorkbenchSection.tsx',
 ]
 for (const f of requiredFiles) {
   assert(fs.existsSync(path.join(ROOT, f)), `File exists: ${f}`)
@@ -82,6 +84,7 @@ for (const comp of [
   '<GlycanSection />',
   '<MultiCompareSection />',
   '<ReviewSection />',
+  '<SarWorkbenchSection />',
 ]) {
   assert(analysisPanel.includes(comp), `AnalysisPanel mounts ${comp}`)
 }
@@ -105,15 +108,17 @@ const workerPoolTs = read('src/lib/molecular/worker-pool.ts') || ''
 const qscoreTs = read('src/lib/molecular/qscore.ts') || ''
 const multiCompareTs = read('src/lib/molecular/multi-compare.ts') || ''
 const leftPanelTs = read('src/components/studio/LeftPanel.tsx') || ''
-assert(workerPoolTs.includes("'qscore-pearson'") && workerPoolTs.includes("'rmsd-pairwise'"), 'worker-pool.ts registers qscore-pearson & rmsd-pairwise kernels')
+const sarTs = read('src/lib/molecular/sar-workbench.ts') || ''
+assert(workerPoolTs.includes("'qscore-pearson'") && workerPoolTs.includes("'rmsd-pairwise'") && workerPoolTs.includes("'sar-ifp'"), 'worker-pool.ts registers qscore-pearson, rmsd-pairwise & sar-ifp kernels')
 assert(qscoreTs.includes("runWorkerKernel") && qscoreTs.includes("'qscore-pearson'"), 'qscore.ts offloads shell correlation to WebWorker pool')
 assert(multiCompareTs.includes("runWorkerKernel") && multiCompareTs.includes("'rmsd-pairwise'"), 'multi-compare.ts offloads pairwise Kabsch RMSD to WebWorker pool')
+assert(sarTs.includes("runWorkerKernel") && sarTs.includes("'sar-ifp'"), 'sar-workbench.ts offloads batch IFP to WebWorker pool')
 assert(leftPanelTs.includes('WORKSPACE_PRESETS') && analysisPanel.includes('isAnalysisSectionVisible'), 'v5.9 workspace presets wired in LeftPanel & AnalysisPanel')
 
 // 3. CLI 命令与 Agent 白名单一致性校验（含拆分后的 commands/ 子模块）
 const commandsTs = (read('src/lib/molecular/commands.ts') || '') + '\n' + (read('src/lib/molecular/commands/v5-analysis.ts') || '')
 const routeTs = read('src/app/api/agent/route.ts') || ''
-const expectedHeads = ['locres', 'conservation', 'cxc', 'pml', 'report', 'clip', 'antibody', 'cdr', 'matrix', 'water', 'metal', 'docking', 'glycans', 'pin', 'review', 'qscore', 'workspace', 'mapfilter']
+const expectedHeads = ['locres', 'conservation', 'cxc', 'pml', 'report', 'clip', 'antibody', 'cdr', 'matrix', 'water', 'metal', 'docking', 'glycans', 'pin', 'review', 'qscore', 'workspace', 'mapfilter', 'sar']
 for (const h of expectedHeads) {
   assert(commandsTs.includes(`'${h}'`), `commands modules handle '${h}'`)
   assert(routeTs.includes(`'${h}'`), `route.ts KNOWN_CMD_HEADS includes '${h}'`)

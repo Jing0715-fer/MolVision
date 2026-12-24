@@ -67,21 +67,18 @@ export function MutagenesisSection() {
   )
 
   // 默认填入第一条蛋白链的第一个残基
-  useEffect(() => {
-    if (!data || !proteinChains.length) return
-    if (!chain || !proteinChains.includes(chain)) {
-      const c0 = proteinChains[0]
-      setChain(c0)
-      const firstRes = data.residues.find(r => r.polymer && r.chain === c0)
-      if (firstRes) setResSeqStr(String(firstRes.seq))
-    }
-  }, [data, proteinChains, chain])
+  if (data && proteinChains.length > 0 && (!chain || !proteinChains.includes(chain))) {
+    const c0 = proteinChains[0]
+    setChain(c0)
+    const firstRes = data.residues.find(r => r.polymer && r.chainId === c0)
+    if (firstRes) setResSeqStr(String(firstRes.resSeq))
+  }
 
   const currentWt = useMemo(() => {
     if (!data || !chain) return null
     const num = Number(resSeqStr)
     if (!Number.isFinite(num)) return null
-    return data.residues.find(r => r.polymer && r.chain === chain && r.seq === num) ?? null
+    return data.residues.find(r => r.polymer && r.chainId === chain && r.resSeq === num) ?? null
   }, [data, chain, resSeqStr])
 
   const pickFromSelection = useCallback(() => {
@@ -95,9 +92,9 @@ export function MutagenesisSection() {
       toast.info(tt({ zh: '所选原子不属于蛋白残基', en: 'Selected atom is not a protein residue' }))
       return
     }
-    setChain(r.chain)
-    setResSeqStr(String(r.seq))
-    toast.success(tt({ zh: `已填入 ${r.chain}:${r.name}${r.seq}`, en: `Loaded ${r.chain}:${r.name}${r.seq}` }))
+    setChain(r.chainId)
+    setResSeqStr(String(r.resSeq))
+    toast.success(tt({ zh: `已填入 ${r.chainId}:${r.resName}${r.resSeq}`, en: `Loaded ${r.chainId}:${r.resName}${r.resSeq}` }))
   }, [data, activeId, selection])
 
   const runMutation = useCallback((toRes3: string, shouldFocus = false) => {
@@ -126,10 +123,10 @@ export function MutagenesisSection() {
       en: `Mutation ${out.result.mutationLabel}: evaluated ${out.result.rotamersEvaluated} rotamers, best ${chiStr}, est. ΔΔG=${out.result.estimatedDdG >= 0 ? '+' : ''}${out.result.estimatedDdG} kcal/mol, clashes ${out.result.clashCount}`,
     }))
     if (shouldFocus) {
-      const targetRes = data.residues.find(r => r.polymer && r.chain === chain && r.seq === num)
+      const targetRes = data.residues.find(r => r.polymer && r.chainId === chain && r.resSeq === num)
       if (targetRes) {
         const idx: number[] = []
-        for (let a = targetRes.atomStart; a < targetRes.atomEnd; a++) idx.push(a)
+        for (let a = targetRes.start; a < targetRes.end; a++) idx.push(a)
         setSelection(activeId, idx)
         focusSelection()
       }
@@ -242,7 +239,7 @@ export function MutagenesisSection() {
               className="h-7 w-20 rounded-md border border-border bg-background px-2 font-mono text-[11px] text-foreground"
             />
             <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground">
-              {currentWt ? `WT: ${currentWt.name}` : t({ zh: '未找到', en: 'N/A' })}
+              {currentWt ? `WT: ${currentWt.resName}` : t({ zh: '未找到', en: 'N/A' })}
             </span>
             <button
               type="button"
@@ -262,7 +259,7 @@ export function MutagenesisSection() {
             </div>
             <div className="grid grid-cols-5 gap-1">
               {AA_LIST.map(aa => {
-                const isWt = currentWt?.name.toUpperCase() === aa.code3
+                const isWt = currentWt?.resName.toUpperCase() === aa.code3
                 const isActive = hasResult && res?.mutResName === aa.code3 && res?.chain === chain && String(res?.resSeq) === resSeqStr
                 return (
                   <button
@@ -313,10 +310,10 @@ export function MutagenesisSection() {
                   <button
                     type="button"
                     onClick={() => {
-                      const targetRes = data.residues.find(r => r.polymer && r.chain === res.chain && r.seq === res.resSeq)
+                      const targetRes = data.residues.find(r => r.polymer && r.chainId === res.chain && r.resSeq === res.resSeq)
                       if (targetRes) {
                         const idx: number[] = []
-                        for (let a = targetRes.atomStart; a < targetRes.atomEnd; a++) idx.push(a)
+                        for (let a = targetRes.start; a < targetRes.end; a++) idx.push(a)
                         setSelection(activeId!, idx)
                         focusSelection()
                       }

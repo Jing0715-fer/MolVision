@@ -131,12 +131,24 @@ export function buildLocResMapData(parsed: Ccp4Map, name: string): LocResMapData
   samples.sort((a, b) => a - b)
   const p5A = samples[Math.floor(samples.length * 0.05)] ?? minA
   const p95A = samples[Math.min(samples.length - 1, Math.floor(samples.length * 0.95))] ?? maxA
+  const M = parsed.orthoCcP4
+  const [fx, fy, fz] = parsed.fracOrigin
+  const origin: [number, number, number] = [
+    M[0] * fx + M[1] * fy + M[2] * fz,
+    M[3] * fx + M[4] * fy + M[5] * fz,
+    M[6] * fx + M[7] * fy + M[8] * fz,
+  ]
+  const voxel: [number, number, number] = [
+    Math.max(1e-6, parsed.cell[0] * parsed.fracStep[0]),
+    Math.max(1e-6, parsed.cell[1] * parsed.fracStep[1]),
+    Math.max(1e-6, parsed.cell[2] * parsed.fracStep[2]),
+  ]
   return {
     name,
     dims: parsed.dims,
     data: parsed.data,
-    origin: parsed.origin,
-    voxel: parsed.voxel,
+    origin,
+    voxel,
     minA: +minA.toFixed(2),
     maxA: +maxA.toFixed(2),
     p5A: +p5A.toFixed(2),

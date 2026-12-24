@@ -49,12 +49,14 @@ export function BfactorProfileSection() {
   const mode: ProfileMode = modeOverride && modeOverride.id === activeId ? modeOverride.mode : autoMode
 
   // 切换结构时重置链筛选与隐藏记录
-  useEffect(() => {
+  const [prevActiveId, setPrevActiveId] = useState(activeId)
+  if (activeId !== prevActiveId) {
+    setPrevActiveId(activeId)
     setChainFilter('all')
     setHoverIdx(null)
     setDragRange(null)
     setHiddenExprs([])
-  }, [activeId])
+  }
 
   const stateKey = `${activeId ?? ''}:${mode}:${chainFilter}`
   const baseProfile = useMemo(
@@ -529,7 +531,7 @@ export function BfactorProfileSection() {
           <button
             type="button"
             onClick={() => {
-              applyColor(activeId, 'bfactor')
+              applyColor('bfactor')
               toast.success(tt({ zh: '3D 视口已切换为 B-factor / pLDDT 着色', en: '3D viewport colored by B-factor / pLDDT' }))
             }}
             className="flex h-6 flex-1 items-center justify-center gap-1 rounded border border-border bg-background px-1.5 text-[9.5px] font-medium text-muted-foreground transition hover:border-primary/40 hover:text-foreground"
@@ -544,7 +546,7 @@ export function BfactorProfileSection() {
               if (!hasPutty) {
                 addRep(activeId, { type: 'putty', selection: 'polymer' })
               }
-              applyColor(activeId, 'bfactor')
+              applyColor('bfactor')
               toast.success(tt({ zh: '已启用 Putty B-factor 柔性管径视图', en: 'Enabled Putty B-factor tube view' }))
             }}
             className="flex h-6 flex-1 items-center justify-center gap-1 rounded border border-border bg-background px-1.5 text-[9.5px] font-medium text-muted-foreground transition hover:border-primary/40 hover:text-foreground"

@@ -1431,6 +1431,7 @@ export function loadLocalResolutionMap(
       ? { downsample: opts.downsample, allowTrailingBytes: true }
       : { maxDim: opts?.maxDim === 0 ? undefined : (opts?.maxDim ?? 160), allowTrailingBytes: true }
     const parsed = parseCcp4(buffer, parseOpts)
+    if ('error' in parsed) throw new Error(parsed.error)
     const lrMap = buildLocResMapData(parsed, name)
     _locResMap = lrMap
     const prev = useLocResStore.getState()

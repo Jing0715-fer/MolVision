@@ -39,7 +39,7 @@ export function PaeMatrixSection() {
   const data = activeId ? dataRegistry.get(activeId) : null
 
   const detectedAcc = useMemo(
-    () => detectAlphaFoldAccession(entry?.name, entry?.meta.pdbId),
+    () => detectAlphaFoldAccession(entry?.name, entry?.meta.pdbId ?? undefined),
     [entry?.name, entry?.meta.pdbId],
   )
 
@@ -568,9 +568,11 @@ export function PaeMatrixSection() {
   return (
     <div className="space-y-2 border-t border-border/60 pt-3">
       <div className="flex items-center justify-between gap-1.5">
-        <SectionTitle className="mb-0 flex items-center gap-1.5">
-          <Grid3x3 className="h-3 w-3 text-emerald-500" />
-          {t({ zh: 'AF3 / Boltz / PAE 评估台', en: 'AF3 / Boltz / PAE Workbench' })}
+        <SectionTitle>
+          <span className="flex items-center gap-1.5">
+            <Grid3x3 className="h-3 w-3 text-emerald-500" />
+            {t({ zh: 'AF3 / Boltz / PAE 评估台', en: 'AF3 / Boltz / PAE Workbench' })}
+          </span>
         </SectionTitle>
         {pae && (
           <div className="flex items-center gap-1">

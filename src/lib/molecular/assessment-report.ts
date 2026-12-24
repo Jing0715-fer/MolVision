@@ -98,7 +98,7 @@ export function buildStructuralAssessmentHtml(opts?: { title?: string }): {
         <div class="kpi-grid">
           <div class="kpi"><div class="kpi-label">Density Source</div><div class="kpi-val">${esc(mapLabel)}</div><div class="kpi-sub">${mapInfo.dims[0]}×${mapInfo.dims[1]}×${mapInfo.dims[2]} voxels</div></div>
           <div class="kpi"><div class="kpi-label">Contour Level</div><div class="kpi-val">${mapInfo.iso.toFixed(2)} σ</div><div class="kpi-sub">${esc(mapInfo.mode)}</div></div>
-          <div class="kpi"><div class="kpi-label">Local Resolution</div><div class="kpi-val">${locRes.active ? `${locRes.minA.toFixed(1)}–${locRes.maxA.toFixed(1)} Å` : '—'}</div><div class="kpi-sub">${locRes.active ? esc(locRes.fileName || 'Active') : 'Not loaded'}</div></div>
+          <div class="kpi"><div class="kpi-label">Local Resolution</div><div class="kpi-val">${locRes.active ? `${locRes.minA.toFixed(1)}–${locRes.maxA.toFixed(1)} Å` : '—'}</div><div class="kpi-sub">${locRes.active ? esc(locRes.mapName || 'Active') : 'Not loaded'}</div></div>
           ${qscoreRep ? `<div class="kpi"><div class="kpi-label">Mean Q-score</div><div class="kpi-val">${qscoreRep.meanQ.toFixed(2)}</div><div class="kpi-sub">BB ${qscoreRep.meanBackboneQ.toFixed(2)} / SC ${qscoreRep.meanSidechainQ.toFixed(2)} · Dangling ${qscoreRep.danglingCount} · Peaks ${qscoreRep.peaks.length}</div></div>` : ''}
         </div>
       </section>

@@ -69,13 +69,13 @@ export function QScoreSection() {
   const focusPeak = (p: UnmodeledDensityPeak) => {
     const cam = engineRef.current?.getCameraState()
     if (!cam) return
-    const dir = [cam.position[0] - cam.target[0], cam.position[1] - cam.target[1], cam.position[2] - cam.target[2]]
+    const dir = [cam.pos[0] - cam.target[0], cam.pos[1] - cam.target[1], cam.pos[2] - cam.target[2]]
     const len = Math.hypot(dir[0], dir[1], dir[2]) || 1
     const dist = 14
     engineRef.current?.animateCameraTo({
       ...cam,
       target: [p.x, p.y, p.z],
-      position: [p.x + (dir[0] / len) * dist, p.y + (dir[1] / len) * dist, p.z + (dir[2] / len) * dist],
+      pos: [p.x + (dir[0] / len) * dist, p.y + (dir[1] / len) * dist, p.z + (dir[2] / len) * dist],
     })
   }
 

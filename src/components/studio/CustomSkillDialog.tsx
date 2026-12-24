@@ -32,14 +32,18 @@ export function CustomSkillDialog({ open, onClose, prefill, onSaved }: Props) {
   const [commandsText, setCommandsText] = useState('')
   const [triggersText, setTriggersText] = useState('')
 
-  useEffect(() => {
-    if (!open) return
+  const resetKey = open
+    ? `${prefill?.name ?? ''}\0${prefill?.description ?? ''}\0${prefill?.commands?.join('\n') ?? ''}`
+    : null
+  const [lastResetKey, setLastResetKey] = useState<string | null>(null)
+  if (resetKey !== null && resetKey !== lastResetKey) {
+    setLastResetKey(resetKey)
     setEditingId(null)
     setName(prefill?.name ?? '')
     setDescription(prefill?.description ?? '')
     setCommandsText(prefill?.commands?.join('\n') ?? '')
     setTriggersText('')
-  }, [open, prefill])
+  }
 
   if (!open) return null
 

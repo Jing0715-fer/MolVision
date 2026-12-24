@@ -402,7 +402,7 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
       format: 'molvision-review',
       version: 1,
       exportedAt: new Date().toISOString(),
-      structures: st.structures.map((s) => ({ name: s.name, pdbId: s.meta.pdbId })),
+      structures: st.structures.map((s) => ({ name: s.name, pdbId: s.meta.pdbId ?? undefined })),
       annotations: get().annotations,
     }
     return JSON.stringify(pkg, null, 2)

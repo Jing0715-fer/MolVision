@@ -84,11 +84,12 @@ export function fitMembranePlane(
   // 提取所有蛋白残基的 Cα（或首个重原子）坐标与理化权重
   const caPts: Array<{
     x: number; y: number; z: number
-    kd: number; isBelt: boolean; isCharged: boolean; isHelix: boolean
+    kd: number; isBelt: boolean; isCharged: boolean; isHelix: boolean; isStrand: boolean
     start: number; end: number
   }> = []
 
   let cx = 0, cy = 0, cz = 0
+  let helixCnt = 0, strandCnt = 0
   for (const r of data.residues) {
     if (!r.polymer || r.water) continue
     let pick = -1
@@ -98,12 +99,17 @@ export function fitMembranePlane(
     if (pick < 0) pick = r.start
     const x = pos[pick * 3], y = pos[pick * 3 + 1], z = pos[pick * 3 + 2]
     const rn = r.resName.trim().toUpperCase()
+    const isHelix = r.ss === 'H'
+    const isStrand = r.ss === 'E'
+    if (isHelix) helixCnt++
+    if (isStrand) strandCnt++
     caPts.push({
       x, y, z,
       kd: KD[rn] ?? 0,
       isBelt: BELT_AROM.has(rn),
       isCharged: CHARGED.has(rn),
-      isHelix: r.ss === 'H',
+      isHelix,
+      isStrand,
       start: r.start,
       end: r.end,
     })
@@ -114,11 +120,14 @@ export function fitMembranePlane(
     return { ok: false, error: 'Too few polymer residues for membrane plane fitting' }
   }
   cx /= caPts.length; cy /= caPts.length; cz /= caPts.length
+  const isBetaBarrel = strandCnt > helixCnt && strandCnt >= 40
 
   // 候选法向量：现有孔道/对称轴 + 160 个 Fibonacci 半球均匀采样方向
   const baseAxis = poreAxis(data)
+  const symDir = normalize3(baseAxis.dir[0], baseAxis.dir[1], baseAxis.dir[2])
+  const hasSymAxis = baseAxis.method === 'symmetry' || baseAxis.method === 'bio'
   const candidates: [number, number, number][] = [
-    normalize3(baseAxis.dir[0], baseAxis.dir[1], baseAxis.dir[2]),
+    symDir,
     [0, 0, 1], [0, 1, 0], [1, 0, 0],
     ...generateFibonacciHemisphere(160),
   ]
@@ -159,25 +168,28 @@ export function fitMembranePlane(
           const p = caPts[i]
           if (dz <= halfT) {
             tmCnt++
-            // 跨膜核心疏水残基正向贡献（螺旋权重略高）
-            const w = p.isHelix ? 1.15 : 0.9
+            // 跨膜核心疏水残基正向贡献（α-螺旋束或 β-桶均加权）
+            const w = p.isHelix ? 1.15 : (isBetaBarrel && p.isStrand ? 1.05 : 0.9)
             hydroSum += p.kd * w
             if (p.isCharged && dz < halfT - 3.5) {
-              chargedPen += 4.2
+              // β-桶 porin 孔道内壁含大量极性/带电残基，降低惩罚避免膜板斜切桶身
+              chargedPen += isBetaBarrel ? 1.6 : 4.2
             }
           }
-          // Trp / Tyr 界面锚定环集中在膜边界 ±4.5 Å 处
+          // Trp / Tyr 界面锚定环集中在膜边界 ±4.5 Å 处（外膜 β-桶芳香族箍环信号极强）
           if (p.isBelt) {
             const dEdge = Math.abs(dz - halfT)
             if (dEdge <= 4.5) {
-              beltBonus += (1 - dEdge / 4.5) * 3.8
+              beltBonus += (1 - dEdge / 4.5) * (isBetaBarrel ? 5.2 : 3.8)
             }
           }
         }
         if (tmCnt < 12) continue
-        // 对极端偏离标准 30 Å 的厚度施加轻微先验正则
-        const prior = -Math.abs(T - 30) * 1.2
-        const score = hydroSum + beltBonus - chargedPen + prior
+        // 对极端偏离标准厚度的解施加先验正则；若存在 Cn 生物/晶体学对称轴则奖励法向对齐
+        const targetT = isBetaBarrel ? 26 : 30
+        const prior = -Math.abs(T - targetT) * 1.2
+        const symBonus = hasSymAxis ? Math.abs(nx * symDir[0] + ny * symDir[1] + nz * symDir[2]) * 18 : 0
+        const score = hydroSum + beltBonus - chargedPen + prior + symBonus
         if (score > bestScore) {
           bestScore = score
           bestZc = zc

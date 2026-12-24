@@ -191,7 +191,7 @@ export function buildSceneChimeraXScript(): { script: string; lineCount: number 
           const target = sel ? `#${modelIdx}${sel.startsWith('/') || sel.startsWith(':') ? sel : ` & ${sel}`}` : `#${modelIdx}`
           if (rep.type === 'cartoon' || rep.type === 'putty') lines.push(`cartoon ${target}`)
           else if (rep.type === 'sticks' || rep.type === 'ballstick') lines.push(`show ${target} atoms; style ${target} stick`)
-          else if (rep.type === 'spheres') lines.push(`show ${target} atoms; style ${target} sphere`)
+          else if (rep.type === 'spacefill') lines.push(`show ${target} atoms; style ${target} sphere`)
           else if (rep.type === 'surface') {
             lines.push(`surface ${target}`)
             if (rep.opacity < 0.98) lines.push(`transparency ${Math.round((1 - rep.opacity) * 100)} ${target} surfaces`)
@@ -222,16 +222,16 @@ export function buildSceneChimeraXScript(): { script: string; lineCount: number 
     } else {
       lines.push(`# open "${mapInfo.source}"  # local map → #${mapModel}`)
     }
-    lines.push(`volume #${mapModel} style ${mapInfo.style === 'wireframe' ? 'mesh' : 'surface'} level ${mapInfo.iso.toFixed(2)} color ${mapInfo.color}`)
+    lines.push(`volume #${mapModel} style ${mapInfo.mode === 'mesh' ? 'mesh' : 'surface'} level ${mapInfo.iso.toFixed(2)} color ${mapInfo.color}`)
     if (mapInfo.opacity < 0.98) {
       lines.push(`transparency ${Math.round((1 - mapInfo.opacity) * 100)} #${mapModel} surfaces`)
     }
     if (mapInfo.colorZone) {
       lines.push(`color zone #${mapModel} near #1 distance ${mapInfo.colorZone.radius.toFixed(1)}`)
     }
-    if (locRes.active && locRes.fileName) {
+    if (locRes.active && locRes.mapName) {
       const mid = ((locRes.minA + locRes.maxA) / 2).toFixed(1)
-      lines.push(`# open "${locRes.fileName}"  # local resolution map → #${mapModel + 1}`)
+      lines.push(`# open "${locRes.mapName}"  # local resolution map → #${mapModel + 1}`)
       lines.push(`color sample #${mapModel} map #${mapModel + 1} palette ${locRes.minA.toFixed(1)},blue:${mid},white:${locRes.maxA.toFixed(1)},red`)
     }
     lines.push('')

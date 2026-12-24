@@ -251,6 +251,7 @@ export class MolAgentRuntime {
   async run(initialMessages: ProxyMessage[]): Promise<{ finalText: string; aborted: boolean; limitReached: boolean; metrics: AgentTurnMetrics }> {
     if (this._isRunning) throw new Error('Agent runtime is already running')
     this._isRunning = true
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
     activeRuntime = this
     resetViewportCaptureCounter()
     this.steeringQueue = []

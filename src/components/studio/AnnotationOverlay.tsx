@@ -47,8 +47,8 @@ export function AnnotationOverlay() {
 
   useEffect(() => {
     if (!showPins || annotations.length === 0) {
-      setPins([])
-      return
+      const clearId = window.requestAnimationFrame(() => setPins([]))
+      return () => window.cancelAnimationFrame(clearId)
     }
     let rafId = 0
     const v = new THREE.Vector3()

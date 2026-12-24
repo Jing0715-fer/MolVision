@@ -14,6 +14,7 @@ import type { StructureData } from '@/lib/molecular/parser'
 import { useI18n, tt } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { SectionTitle, PanelHint } from '../LeftPanel'
+import { SarWorkbenchSection } from './SarWorkbenchSection'
 import { Ligand2DSection } from './Ligand2DSection'
 import { PaeMatrixSection } from './PaeMatrixSection'
 import { RamaSection } from './RamaSection'
@@ -964,8 +965,8 @@ export function AnalysisPanel() {
             <div className="mx-2 mt-3 flex items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/5 px-2.5 py-1.5 text-[10px]">
               <span className="truncate text-foreground/85">
                 {t({
-                  zh: `场景聚焦：${activePresetDef.label.zh}（${activePresetDef.sections.length}/16 模块）`,
-                  en: `Focused: ${activePresetDef.label.en} (${activePresetDef.sections.length}/16 modules)`,
+                  zh: `场景聚焦：${activePresetDef.label.zh}（${activePresetDef.sections.length}/17 模块）`,
+                  en: `Focused: ${activePresetDef.label.en} (${activePresetDef.sections.length}/17 modules)`,
                 })}
               </span>
               <button
@@ -977,6 +978,9 @@ export function AnalysisPanel() {
               </button>
             </div>
           )}
+
+          {/* v6.0 药化多配体 SAR IFP 矩阵与 Activity Cliff 差分工作台 */}
+          {showSection('sar') && <SarWorkbenchSection />}
 
           {/* 2D 配体-蛋白互作图（LigPlot+ 风格 SVG/PNG 导出 + 3D 侧链聚焦） */}
           {showSection('ligand2d') && <Ligand2DSection />}

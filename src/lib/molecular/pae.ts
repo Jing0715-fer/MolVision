@@ -578,12 +578,12 @@ export function computeStructurePlddtSummary(data: StructureData, polymerResidue
     if (!r) continue
     let b = NaN
     for (let ai = r.start; ai < r.end; ai++) {
-      if (data.atoms.name[ai] === 'CA' || data.atoms.name[ai] === 'P') {
-        b = data.atoms.bfactor[ai]
+      if (data.atoms.names[ai] === 'CA' || data.atoms.names[ai] === 'P') {
+        b = data.atoms.bfactors[ai]
         break
       }
     }
-    if (!Number.isFinite(b) && r.start < r.end) b = data.atoms.bfactor[r.start]
+    if (!Number.isFinite(b) && r.start < r.end) b = data.atoms.bfactors[r.start]
     if (Number.isFinite(b) && b >= 0) vals.push(b)
   }
   if (!vals.length) return null

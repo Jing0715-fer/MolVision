@@ -83,7 +83,7 @@ function plddtCssColor(b: number): string {
 
 /** Kyte-Doolittle 疏水性色阶（亲水青绿 → 中性灰 → 疏水琥珀） */
 function hydroCssColor(resName: string): string {
-  const kd = hydropathy(resName)
+  const kd = hydropathy(resName) ?? 0
   const t = (kd - KD_MIN) / Math.max(1e-6, KD_MAX - KD_MIN)
   if (t < 0.5) return lerpRgbHex([13, 148, 136], [203, 213, 225], t * 2)
   return lerpRgbHex([203, 213, 225], [217, 119, 6], (t - 0.5) * 2)
@@ -140,21 +140,21 @@ export function SequenceBar() {
   const activeRmsd = rmsdReport && rmsdReport.refStructureId === activeId ? rmsdReport : null
 
   // 每次生成当前结构的电子密度拟合/保守性/构象位移报告时，自动切换序列条对应轨道
-  useEffect(() => {
-    if (fitReport && fitReport.structureId === activeId) {
-      setSeqColorMode('mapfit')
-    }
-  }, [fitReport, activeId])
-  useEffect(() => {
-    if (consReport && consStructureId === activeId) {
-      setSeqColorMode('conservation')
-    }
-  }, [consReport, consStructureId, activeId])
-  useEffect(() => {
-    if (rmsdReport && rmsdReport.refStructureId === activeId) {
-      setSeqColorMode('rmsd')
-    }
-  }, [rmsdReport, activeId])
+  const [lastFitKey, setLastFitKey] = useState<typeof fitReport>(null)
+  if (fitReport && fitReport.structureId === activeId && fitReport !== lastFitKey) {
+    setLastFitKey(fitReport)
+    setSeqColorMode('mapfit')
+  }
+  const [lastConsKey, setLastConsKey] = useState<typeof consReport>(null)
+  if (consReport && consStructureId === activeId && consReport !== lastConsKey) {
+    setLastConsKey(consReport)
+    setSeqColorMode('conservation')
+  }
+  const [lastRmsdKey, setLastRmsdKey] = useState<typeof rmsdReport>(null)
+  if (rmsdReport && rmsdReport.refStructureId === activeId && rmsdReport !== lastRmsdKey) {
+    setLastRmsdKey(rmsdReport)
+    setSeqColorMode('rmsd')
+  }
   const bodyRef = useRef<HTMLDivElement>(null)
 
   // —— 拖拽批量选取（事件委托 + ref 交互态，state 仅驱动预览/提示）——
@@ -1020,8 +1020,8 @@ export function SequenceBar() {
                         const fitSigma = activeFit ? activeFit.residueSigma[ri] : Number.NaN
                         const fitRscc = activeFit ? activeFit.residueRscc[ri] : Number.NaN
                         const fitMetric = activeFit?.colorMetric ?? 'sigma'
-                        const consGrade = data.conservationValues ? data.conservationValues[r.atomStart] : Number.NaN
-                        const rmsdVal = data.rmsdValues ? data.rmsdValues[r.atomStart] : Number.NaN
+                        const consGrade = data.conservationValues ? data.conservationValues[r.start] : Number.NaN
+                        const rmsdVal = data.rmsdValues ? data.rmsdValues[r.start] : Number.NaN
                         const rmsdHi = data.rmsdMax ?? RMSD_DEFAULT_MAX
                         const cellColor = seqColorMode === 'ss'
                           ? ssCssColor(r.ss)

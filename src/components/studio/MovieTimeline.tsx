@@ -404,7 +404,6 @@ export function MovieTimeline() {
                   {/* 悬停拖拽手柄提示 */}
                   <GripHorizontal className="pointer-events-none absolute right-1 top-1 z-[1] h-2.5 w-2.5 text-white/80 opacity-0 drop-shadow transition group-hover:opacity-100" />
                   {view?.thumb ? (
-                    // eslint-disable-next-line @next/next/no-img-element
                     <img src={view.thumb} alt={view.name} className="h-9 w-full rounded-sm object-cover" draggable={false} />
                   ) : (
                     <div className={cn(

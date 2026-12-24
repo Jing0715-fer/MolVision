@@ -26,7 +26,7 @@ import { AGENT_SKILLS, matchSkill, isSkillReport, buildReportFillPrompt, reportS
 import { findAgentSkillById, matchAllSkills, useCustomSkillsStore } from '@/lib/molecular/agent/custom-skills'
 import { buildReproduciblePmlScript, buildSessionHtmlReport, downloadTextFile, extractMessageCommands } from '@/lib/molecular/agent/workflow-export'
 import { buildReproducibleCxcScript, buildSceneChimeraXScript } from '@/lib/molecular/cxc-export'
-import { buildReproduciblePmlScript, buildScenePymolScript } from '@/lib/molecular/pml-export'
+import { buildScenePymolScript } from '@/lib/molecular/pml-export'
 // r107-b 运行时补充数值源：氢键网络实时计数（状态徽章同源——回执文本之外的数值补充）
 import { useHBondStore } from '@/lib/molecular/hbond-store'
 import { ProviderSettingsDialog, type ProviderInfo } from './ProviderSettingsDialog'

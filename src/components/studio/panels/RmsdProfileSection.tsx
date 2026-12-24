@@ -232,7 +232,7 @@ export function RmsdProfileSection() {
     if (alsoAlign3D) {
       engineRef.current?.superpose(effectiveMobId, activeId)
     }
-    applyColor(activeId, 'rmsd')
+    applyColor('rmsd')
     toast.success(tt({
       zh: `ΔCα 位移分析完成：全局 RMSD ${res.report.globalRmsd.toFixed(2)} Å · 最大位移 ${res.report.max.toFixed(2)} Å`,
       en: `ΔCα shift computed: global RMSD ${res.report.globalRmsd.toFixed(2)} Å · max shift ${res.report.max.toFixed(2)} Å`,
@@ -250,7 +250,7 @@ export function RmsdProfileSection() {
     setReport(res.report)
     setThresholdOverride(null)
     setDragRange(null)
-    applyColor(activeId, 'rmsd')
+    applyColor('rmsd')
     toast.success(tt({
       zh: `多结构 RMSF 完成（${res.report.stateCount} 态）：均值 ${res.report.mean.toFixed(2)} Å · 最大 ${res.report.max.toFixed(2)} Å`,
       en: `Multi-structure RMSF (${res.report.stateCount} states): mean ${res.report.mean.toFixed(2)} Å · max ${res.report.max.toFixed(2)} Å`,
@@ -267,7 +267,7 @@ export function RmsdProfileSection() {
     setReport(res.report)
     setThresholdOverride(null)
     setDragRange(null)
-    applyColor(activeId, 'rmsd')
+    applyColor('rmsd')
     toast.success(tt({
       zh: `系综 RMSF 完成（${res.report.stateCount} 帧）：均值 ${res.report.mean.toFixed(2)} Å · 最大 ${res.report.max.toFixed(2)} Å`,
       en: `Ensemble RMSF (${res.report.stateCount} frames): mean ${res.report.mean.toFixed(2)} Å · max ${res.report.max.toFixed(2)} Å`,
@@ -496,7 +496,7 @@ export function RmsdProfileSection() {
                 type="button"
                 onClick={() => {
                   writeRmsdToStructure(activeData, viewReport)
-                  applyColor(activeId, 'rmsd')
+                  applyColor('rmsd')
                   toast.success(tt({ zh: '已按构象位移（color rmsd）给 3D 结构着色', en: 'Colored 3D structure by conformational shift (color rmsd)' }))
                 }}
                 className="flex h-6 items-center justify-center gap-1 rounded border border-border bg-background px-2 text-[9.5px] font-medium text-muted-foreground transition hover:border-primary/40 hover:text-foreground"

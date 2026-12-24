@@ -34,7 +34,7 @@ export function buildScenePymolScript(): { script: string; lineCount: number } {
     st.settings.outline ? 'set ray_trace_gain, 0.12' : 'set ray_trace_gain, 0',
     'set cartoon_fancy_helices, 1',
     'set cartoon_smooth_loops, 1',
-    `set stick_radius, ${(st.settings.stickRadius ?? 0.2).toFixed(2)}`,
+    `set stick_radius, ${(st.structures[0]?.reps.find((r) => typeof r.stickRadius === 'number')?.stickRadius ?? 0.2).toFixed(2)}`,
     '',
   ]
 
@@ -62,9 +62,9 @@ export function buildScenePymolScript(): { script: string; lineCount: number } {
             lines.push(`cartoon putty, ${selExpr}`)
           } else if (rep.type === 'sticks' || rep.type === 'ballstick') {
             lines.push(`show sticks, ${selExpr}`)
-          } else if (rep.type === 'spheres') {
+          } else if (rep.type === 'spacefill') {
             lines.push(`show spheres, ${selExpr}`)
-          } else if (rep.type === 'wireframe') {
+          } else if (rep.type === 'lines') {
             lines.push(`show lines, ${selExpr}`)
           } else if (rep.type === 'surface') {
             lines.push(`show surface, ${selExpr}`)

@@ -419,6 +419,89 @@ function handleRmsdPairwise(payload) {
   };
 }
 
+function handleSarIfp(payload) {
+  var ligands = payload.ligands || [];
+  var residues = payload.residues || [];
+  var waters = payload.waters || null;
+  var nLig = ligands.length;
+  var nRes = residues.length;
+  var masks = new Uint8Array(nLig * nRes);
+  var minDists = new Float32Array(nLig * nRes);
+  minDists.fill(99.9);
+  var displacedWaters = [];
+
+  var isPolar = function(el) { return el === 'N' || el === 'O' || el === 'S' || el === 'F'; };
+  var isHalogen = function(el) { return el === 'CL' || el === 'BR' || el === 'I'; };
+  var isCarbon = function(el) { return el === 'C'; };
+
+  for (var li = 0; li < nLig; li++) {
+    var lig = ligands[li];
+    var lc = lig.coords;
+    var le = lig.elements;
+    var nLa = le.length;
+
+    for (var ri = 0; ri < nRes; ri++) {
+      var res = residues[ri];
+      var rc = res.coords;
+      var re = res.elements;
+      var nRa = re.length;
+      var isCharged = !!res.charged;
+      var cysSgIdx = typeof res.cysSgIdx === 'number' ? res.cysSgIdx : -1;
+      var mask = 0;
+      var bestD2 = 9999;
+
+      for (var a = 0; a < nLa; a++) {
+        var lx = lc[a * 3], ly = lc[a * 3 + 1], lz = lc[a * 3 + 2];
+        var ela = le[a];
+        var laPol = isPolar(ela);
+        var laHal = isHalogen(ela);
+        var laCar = isCarbon(ela);
+        for (var b = 0; b < nRa; b++) {
+          var dx = lx - rc[b * 3];
+          var dy = ly - rc[b * 3 + 1];
+          var dz = lz - rc[b * 3 + 2];
+          var d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 > 17.64) continue; // > 4.2 A
+          if (d2 < bestD2) bestD2 = d2;
+          var elb = re[b];
+          if (b === cysSgIdx && d2 <= 12.25) mask |= 16; // Covalent <= 3.5 A
+          if (laPol && isPolar(elb) && d2 <= 12.25) mask |= 1; // H-bond <= 3.5 A
+          if (laHal && (elb === 'O' || elb === 'N' || elb === 'S') && d2 <= 13.69) mask |= 2; // Halogen <= 3.7 A
+          if (isCharged && laPol && (elb === 'N' || elb === 'O') && d2 <= 17.64) mask |= 4; // Salt/Polar charged <= 4.2 A
+          if ((laCar || laHal) && isCarbon(elb) && d2 <= 16.0) mask |= 8; // Hydrophobic <= 4.0 A
+        }
+      }
+      masks[li * nRes + ri] = mask;
+      minDists[li * nRes + ri] = bestD2 < 9999 ? Math.sqrt(bestD2) : 99.9;
+    }
+
+    // 保守水置换检测（配体重原子距参考晶体水 < 2.2 A）
+    var disp = [];
+    if (waters && waters.coords && waters.coords.length >= 3) {
+      var wc = waters.coords;
+      var nW = Math.floor(wc.length / 3);
+      for (var wi = 0; wi < nW; wi++) {
+        var wx = wc[wi * 3], wy = wc[wi * 3 + 1], wz = wc[wi * 3 + 2];
+        for (var a2 = 0; a2 < nLa; a2++) {
+          var dx2 = lc[a2 * 3] - wx;
+          var dy2 = lc[a2 * 3 + 1] - wy;
+          var dz2 = lc[a2 * 3 + 2] - wz;
+          if (dx2 * dx2 + dy2 * dy2 + dz2 * dz2 < 4.84) {
+            disp.push(wi);
+            break;
+          }
+        }
+      }
+    }
+    displacedWaters.push(disp);
+  }
+
+  return {
+    data: { masks: masks, minDists: minDists, displacedWaters: displacedWaters },
+    transfer: [masks.buffer, minDists.buffer]
+  };
+}
+
 self.onmessage = function(ev) {
   var msg = ev.data;
   var id = msg.id;
@@ -433,6 +516,8 @@ self.onmessage = function(ev) {
       res = handleQScorePearson(msg.payload);
     } else if (msg.kernel === 'rmsd-pairwise') {
       res = handleRmsdPairwise(msg.payload);
+    } else if (msg.kernel === 'sar-ifp') {
+      res = handleSarIfp(msg.payload);
     } else {
       throw new Error('Unknown worker kernel: ' + msg.kernel);
     }
@@ -553,7 +638,7 @@ function pumpQueue(): void {
   }
 }
 
-export type WorkerKernelName = 'pae-parse' | 'pae-domains' | 'qscore-pearson' | 'rmsd-pairwise'
+export type WorkerKernelName = 'pae-parse' | 'pae-domains' | 'qscore-pearson' | 'rmsd-pairwise' | 'sar-ifp'
 
 /**
  * 在 WebWorker 池中执行重计算核；若 Worker 不可用则自动降级到主线程 runHeavyTask 兜底函数。

@@ -19,6 +19,7 @@ import { generateDemoDockingPoses, useDockingStore } from '../docking'
 import { analyzeGlycans, useGlycanStore } from '../glycans'
 import { useAnnotationStore } from '../annotations'
 import { useQScoreStore } from '../qscore'
+import { buildSarCsv, useSarWorkbenchStore } from '../sar-workbench'
 import { useLocResStore, type LocResPalette } from '../locres'
 import {
   computeConservationReport,
@@ -411,8 +412,8 @@ export function tryRunV5AnalysisCommand(ctx: CommandContext): boolean {
     }
     if (lr.active) {
       ok(tt({
-        zh: `局部分辨率着色（${lr.fileName}）：范围 ${lr.minA.toFixed(1)}–${lr.maxA.toFixed(1)} Å · 色板 ${lr.palette}`,
-        en: `Local resolution (${lr.fileName}): ${lr.minA.toFixed(1)}–${lr.maxA.toFixed(1)} Å · palette ${lr.palette}`,
+        zh: `局部分辨率着色（${lr.mapName}）：范围 ${lr.minA.toFixed(1)}–${lr.maxA.toFixed(1)} Å · 色板 ${lr.palette}`,
+        en: `Local resolution (${lr.mapName}): ${lr.minA.toFixed(1)}–${lr.maxA.toFixed(1)} Å · palette ${lr.palette}`,
       }))
       return true
     }
@@ -495,6 +496,50 @@ export function tryRunV5AnalysisCommand(ctx: CommandContext): boolean {
       return true
     }
     ok(tt({ zh: '请在分析面板上传 MSA 文件（FASTA/Clustal/Stockholm），或运行 conservation demo 立即预览 ConSurf 着色', en: 'Upload an MSA (FASTA/Clustal/Stockholm) in Analysis panel, or run "conservation demo" to preview ConSurf coloring' }))
+    return true
+  }
+
+  if (cmd === 'sar') {
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    const sar = useSarWorkbenchStore.getState()
+    if (arg1 === 'off' || arg1 === 'clear' || arg1 === 'reset') {
+      sar.clear()
+      ok(tt({ zh: '已清除药化多配体 SAR IFP 矩阵', en: 'Cleared MedChem SAR IFP matrix' }))
+      return true
+    }
+    if (arg1 === 'csv') {
+      if (!sar.report) {
+        err(tt({ zh: '尚未生成 SAR 矩阵——请先运行 sar', en: 'No SAR matrix yet — run "sar" first' }))
+        return true
+      }
+      downloadTextFile(
+        `molvision-sar-${new Date().toISOString().slice(0, 10)}.csv`,
+        buildSarCsv(sar.report),
+        'text/csv;charset=utf-8',
+      )
+      ok(tt({ zh: `已导出 SAR IFP 矩阵 CSV（${sar.report.ligands.length} 配体 × ${sar.report.residues.length} 口袋残基）`, en: `Exported SAR IFP CSV (${sar.report.ligands.length} ligands × ${sar.report.residues.length} pocket residues)` }))
+      return true
+    }
+    if (arg1 === 'pin') {
+      const pinned = sar.pinDiffToReview()
+      if (!pinned) {
+        err(tt({ zh: '请先运行 sar 并确保至少有 2 个配体可做 Activity Cliff 差分', en: 'Run "sar" with at least 2 ligands before pinning Activity Cliff diff' }))
+        return true
+      }
+      ok(tt({ zh: '已将当前 SAR Activity Cliff 差分写入 3D 评审批注并通知外部宿主', en: 'Pinned SAR Activity Cliff diff to 3D Review & emitted to host' }))
+      return true
+    }
+    void sar.run().then((rep) => {
+      if (!rep) {
+        err(tt({ zh: 'SAR 计算未发现可对比配体——请先加载对接 Pose 或含配体的多结构', en: 'No comparable ligands found — load docking poses or multi-ligand structures first' }))
+        return
+      }
+      ok(tt({
+        zh: `SAR IFP 矩阵完成：${rep.ligands.length} 配体 × ${rep.residues.length} 口袋残基（${rep.ms} ms${rep.inWorker ? ' · Worker' : ''}）· 可用 sar csv / sar pin`,
+        en: `SAR IFP matrix ready: ${rep.ligands.length} ligands × ${rep.residues.length} pocket residues (${rep.ms} ms${rep.inWorker ? ' · Worker' : ''}) · use sar csv / sar pin`,
+      }))
+    })
+    ok(tt({ zh: '正在通过 WebWorker 计算药化多配体 SAR IFP 矩阵…', en: 'Computing MedChem SAR IFP matrix in WebWorker…' }))
     return true
   }
 

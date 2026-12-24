@@ -98,7 +98,7 @@ export function detectPlddtMode(data: StructureData): ProfileMode {
   let min = Infinity, max = -Infinity, sum = 0, n = 0
   for (const r of data.residues) {
     if (!r.polymer) continue
-    const b = data.atoms.bFactors[r.start]
+    const b = data.atoms.bfactors[r.start]
     if (!Number.isFinite(b)) continue
     if (b < min) min = b
     if (b > max) max = b
@@ -135,7 +135,7 @@ export function computeBfactorProfile(
     let val = Number.NaN
     let sum = 0, cnt = 0
     for (let ai = r.start; ai < r.end; ai++) {
-      const b = data.atoms.bFactors[ai]
+      const b = data.atoms.bfactors[ai]
       if (!Number.isFinite(b)) continue
       if (data.atoms.names[ai] === 'CA') {
         val = b

@@ -22,10 +22,7 @@ export function ViewportHUD() {
   // 正交模式下实时跟踪相机缩放，计算精确 Å 物理比例尺
   const [scaleBar, setScaleBar] = useState<OrthoScaleBar | null>(null)
   useEffect(() => {
-    if (!ortho || !st) {
-      setScaleBar(null)
-      return
-    }
+    if (!ortho || !st) return
     const update = () => {
       const eng = engineRef.current
       if (!eng) return
@@ -36,9 +33,12 @@ export function ViewportHUD() {
         return next
       })
     }
-    update()
+    const rafId = window.requestAnimationFrame(update)
     const timer = window.setInterval(update, 140)
-    return () => window.clearInterval(timer)
+    return () => {
+      window.cancelAnimationFrame(rafId)
+      window.clearInterval(timer)
+    }
   }, [ortho, st])
 
   if (!st) return null

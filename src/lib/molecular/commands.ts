@@ -2568,8 +2568,8 @@ export function runCommand(raw: string): void {
       }
       if (lr.active) {
         return ok(tt({
-          zh: `局部分辨率着色（${lr.fileName}）：范围 ${lr.minA.toFixed(1)}–${lr.maxA.toFixed(1)} Å · 色板 ${lr.palette}（可用 map locres range <min> <max> / palette <名> / off）`,
-          en: `Local resolution (${lr.fileName}): ${lr.minA.toFixed(1)}–${lr.maxA.toFixed(1)} Å · palette ${lr.palette} (use map locres range / palette / off)`,
+          zh: `局部分辨率着色（${lr.mapName}）：范围 ${lr.minA.toFixed(1)}–${lr.maxA.toFixed(1)} Å · 色板 ${lr.palette}（可用 map locres range <min> <max> / palette <名> / off）`,
+          en: `Local resolution (${lr.mapName}): ${lr.minA.toFixed(1)}–${lr.maxA.toFixed(1)} Å · palette ${lr.palette} (use map locres range / palette / off)`,
         }))
       }
       return ok(tt({ zh: '未加载局部分辨率图——请在 Maps 面板上传 locres.mrc/.ccp4', en: 'No local resolution map loaded — upload locres.mrc/.ccp4 in Maps panel' }))
@@ -3201,7 +3201,7 @@ export function runCommand(raw: string): void {
       return
     }
 
-    const acc = accOverride ?? detectAlphaFoldAccession(entry.name, entry.meta.pdbId)
+    const acc = accOverride ?? detectAlphaFoldAccession(entry.name, entry.meta.pdbId ?? undefined)
     if (!acc) {
       return err(tt({
         zh: '未从当前结构名识别到 AlphaFold UniProt 编号；请运行 pae fetch <UniProt编号> 或在左侧「分析 → PAE」上传本地 JSON',
@@ -3451,7 +3451,7 @@ export function runCommand(raw: string): void {
     if (sub === 'putty') {
       const hasPutty = entry.reps.some(r => r.type === 'putty' && r.visible)
       if (!hasPutty) s.addRep(entry.id, { type: 'putty', selection: 'polymer' })
-      s.applyColor(entry.id, 'bfactor')
+      s.applyColor('bfactor')
       return ok(tt({ zh: '已启用 Putty 柔性管径并按 B-factor / pLDDT 着色', en: 'Enabled Putty tube view colored by B-factor / pLDDT' }))
     }
     if (sub === 'hide') {
@@ -3534,7 +3534,7 @@ export function runCommand(raw: string): void {
         return err(tt({ zh: '请先运行 dca 或 rmsf 计算构象位移', en: 'Run dca or rmsf first before coloring' }))
       }
       writeRmsdToStructure(refData, rStore.report)
-      s.applyColor(s.activeId, 'rmsd')
+      s.applyColor('rmsd')
       return ok(tt({ zh: '已按构象位移（color rmsd）给活动结构着色', en: 'Colored active structure by conformational shift (color rmsd)' }))
     }
     const others = s.structures.filter(x => x.id !== s.activeId)
@@ -3565,7 +3565,7 @@ export function runCommand(raw: string): void {
     if (!res.ok) return err(res.error)
     writeRmsdToStructure(refData, res.report)
     rStore.setReport(res.report)
-    s.applyColor(s.activeId, 'rmsd')
+    s.applyColor('rmsd')
     const topSegs = res.report.segments.slice(0, 4).map(seg => `${seg.chainId}:${seg.startSeq}-${seg.endSeq}(max ${seg.maxValue.toFixed(1)}Å)`).join(' · ')
     ok(tt({
       zh: `${res.report.mode === 'dca' ? 'ΔCα 位移' : 'Cα RMSF'}分析完成（${res.report.compareLabel}）：全局 RMSD ${res.report.globalRmsd.toFixed(2)} Å · 均值 ${res.report.mean.toFixed(2)} Å · 最大 ${res.report.max.toFixed(2)} Å · ≥${res.report.threshold.toFixed(1)}Å 共 ${res.report.flaggedCount} 残基（已自动应用 color rmsd）`,
@@ -3576,6 +3576,7 @@ export function runCommand(raw: string): void {
   }
 
   if (cmd === 'net' || cmd === 'stabilize' || cmd === 'disulfide' || cmd === 'saltbridge' || cmd === 'pipi') {
+    const s = useMolStore.getState()
     const netStore = useStabilizingNetStore.getState()
     const sub = (parts[1] ?? '').toLowerCase()
     if (sub === 'off' || sub === 'clear') {
@@ -3589,6 +3590,7 @@ export function runCommand(raw: string): void {
 
     if (sub === 'csv') {
       const rep = netStore.report?.structureId === s.activeId ? netStore.report : computeStabilizingNetwork(data)
+      if (!rep) return err(tt({ zh: '无法计算稳定化相互作用网络', en: 'Failed to compute stabilizing network' }))
       if (!netStore.report || netStore.report.structureId !== s.activeId) netStore.setReport(rep, true)
       const items = filterStabilizingInteractions(rep, netStore.typeFilter, netStore.scopeFilter)
       const exp = exportStabilizingNetCsv(rep, items)
@@ -3597,13 +3599,14 @@ export function runCommand(raw: string): void {
 
     if (sub === 'sticks') {
       const rep = netStore.report?.structureId === s.activeId ? netStore.report : computeStabilizingNetwork(data)
+      if (!rep) return err(tt({ zh: '无法计算稳定化相互作用网络', en: 'Failed to compute stabilizing network' }))
       if (!netStore.report || netStore.report.structureId !== s.activeId) netStore.setReport(rep, true)
       const items = filterStabilizingInteractions(rep, netStore.typeFilter, netStore.scopeFilter)
       const idxs = getInteractionAtomIndices(data, items)
       if (!idxs.length) return err(tt({ zh: '当前筛选无匹配相互作用', en: 'No interactions match current filter' }))
       s.setSelection(s.activeId, idxs)
-      s.addRep(s.activeId, 'sticks', idxs)
-      s.applyColor(s.activeId, 'element', idxs)
+      s.addRep(s.activeId, { type: 'sticks', selection: 'sele' })
+      s.applyColor('element')
       engineRef.current?.fitView([{ structureId: s.activeId, indices: idxs }], { buffer: 6 })
       return ok(tt({ zh: `已为筛选的 ${items.length} 组相互作用显示棍状侧链`, en: `Displayed sticks for ${items.length} filtered interactions` }))
     }
@@ -3611,6 +3614,7 @@ export function runCommand(raw: string): void {
     const rep = netStore.report?.structureId === s.activeId && sub !== 'scan' && sub !== 'rescan'
       ? netStore.report
       : computeStabilizingNetwork(data)
+    if (!rep) return err(tt({ zh: '无法计算稳定化相互作用网络', en: 'Failed to compute stabilizing network' }))
     let nextType = netStore.typeFilter
     let nextScope = netStore.scopeFilter
 
@@ -3642,7 +3646,7 @@ export function runCommand(raw: string): void {
   }
 
   if (cmd === 'fitinmap') {
-    const sid = s.activeId
+    const sid = useMolStore.getState().activeId
     if (!sid) return err(tt({ zh: '没有加载原子模型，请先加载 PDB 结构', en: 'No atomic model loaded; load a PDB structure first' }))
     const arg1 = (parts[1] ?? '').toLowerCase()
     if (arg1 === 'local') {
@@ -3677,7 +3681,7 @@ export function runCommand(raw: string): void {
     }))
   }
 
-  if (tryRunV5AnalysisCommand({ input, lower, parts, cmd, ok, err, store: s })) return
+  if (tryRunV5AnalysisCommand({ input, lower, parts, cmd, ok, err, store: useMolStore.getState() })) return
 
   if (cmd === 'contacts' || cmd === 'contact' || cmd === 'clash') {
     // contacts off | contacts <exprA> | <exprB> [cutoff] | contacts [cutoff]（用当前/默认表达式）

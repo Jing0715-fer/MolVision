@@ -143,7 +143,7 @@ export function ColorLegend() {
     if (spectrumRep) entries.push({ kind: 'spectrum', bRange: null })
     if (pocketRep) entries.push({ kind: 'pocket', bRange: null })
     return entries
-  }, [st, locRes.active, mapInfo?.visible, mapInfo?.difference])
+  }, [st, locRes.active, mapInfo])
 
   if (!legends.length || consoleOpen) return null
 

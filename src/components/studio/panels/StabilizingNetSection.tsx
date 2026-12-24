@@ -111,8 +111,8 @@ export function StabilizingNetSection() {
     const idxs = getInteractionAtomIndices(data, filtered)
     if (!idxs.length) return
     setSelection(activeId, idxs)
-    addRep(activeId, 'sticks', idxs)
-    applyColor(activeId, 'element', idxs)
+    addRep(activeId, { type: 'sticks', selection: 'sele' })
+    applyColor('element')
     engineRef.current?.fitView([{ structureId: activeId, indices: idxs }], { buffer: 6 })
     toast.success(tt({
       zh: `已为筛选的 ${filtered.length} 组相互作用显示棍状侧链`,

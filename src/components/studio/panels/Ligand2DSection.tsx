@@ -74,10 +74,13 @@ export function Ligand2DSection() {
   }, [ligands, selectedKey])
 
   // 切换结构或配体时清空自定义拖拽坐标
-  useEffect(() => {
+  const ligResetKey = `${activeId ?? ''}:${activeLig?.key ?? ''}`
+  const [prevLigResetKey, setPrevLigResetKey] = useState(ligResetKey)
+  if (ligResetKey !== prevLigResetKey) {
+    setPrevLigResetKey(ligResetKey)
     setCustomPositions({})
     setHoveredResIdx(null)
-  }, [activeId, activeLig?.key])
+  }
 
   const plot = useMemo(() => {
     if (!data || !activeLig) return null

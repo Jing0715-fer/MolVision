@@ -7,6 +7,7 @@ import type { DualText } from '@/i18n'
 export type WorkspacePresetId = 'all' | 'cryoem' | 'medchem' | 'antibody'
 
 export type AnalysisSectionId =
+  | 'sar'
   | 'ligand2d'
   | 'pae'
   | 'rama'
@@ -34,7 +35,7 @@ export interface WorkspacePresetDef {
 }
 
 const ALL_SECTIONS: readonly AnalysisSectionId[] = [
-  'ligand2d', 'pae', 'rama', 'clash', 'bfactor', 'rmsd',
+  'sar', 'ligand2d', 'pae', 'rama', 'clash', 'bfactor', 'rmsd',
   'stabilizing', 'mutagenesis', 'conservation', 'membrane',
   'antibody', 'waterMetal', 'docking', 'glycan', 'multiCompare', 'review',
 ]
@@ -44,7 +45,7 @@ export const WORKSPACE_PRESETS: readonly WorkspacePresetDef[] = [
     id: 'all',
     shortLabel: { zh: '全部', en: 'All' },
     label: { zh: '完整工作台', en: 'Full Studio' },
-    desc: { zh: '展开全部 16 个分析模块与密度图工具', en: 'Show all 16 analysis modules and map tools' },
+    desc: { zh: '展开全部 17 个分析模块与密度图工具', en: 'Show all 17 analysis modules and map tools' },
     defaultPanel: 'analysis',
     sections: ALL_SECTIONS,
   },
@@ -60,9 +61,9 @@ export const WORKSPACE_PRESETS: readonly WorkspacePresetDef[] = [
     id: 'medchem',
     shortLabel: { zh: '药化', en: 'MedChem' },
     label: { zh: '药化 SAR', en: 'MedChem SAR' },
-    desc: { zh: '聚焦 2D-3D 配体互作、对接 Pose、水/金属配位、多结构 RMSD 与点突变', en: 'Focus on 2D-3D LigPlot, docking poses, water/metal coordination, RMSD matrix & mutagenesis' },
+    desc: { zh: '聚焦多配体 SAR IFP 矩阵、2D-3D 配体互作、对接 Pose、水/金属配位与点突变', en: 'Focus on multi-ligand SAR IFP matrix, 2D-3D LigPlot, docking poses, water/metal & mutagenesis' },
     defaultPanel: 'analysis',
-    sections: ['ligand2d', 'docking', 'waterMetal', 'multiCompare', 'mutagenesis', 'stabilizing', 'review'],
+    sections: ['sar', 'ligand2d', 'docking', 'waterMetal', 'multiCompare', 'mutagenesis', 'stabilizing', 'review'],
   },
   {
     id: 'antibody',

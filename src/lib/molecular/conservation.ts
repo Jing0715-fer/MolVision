@@ -307,8 +307,8 @@ function extractChainProteinSeq(data: StructureData, chainId: string): { resIndi
   const chars: string[] = []
   for (let ri = 0; ri < data.residues.length; ri++) {
     const r = data.residues[ri]
-    if (!r.polymer || r.chain !== chainId) continue
-    const aa1 = AA3_TO_1[r.name.toUpperCase()]
+    if (!r.polymer || r.chainId !== chainId) continue
+    const aa1 = AA3_TO_1[r.resName.toUpperCase()]
     if (!aa1) continue
     resIndices.push(ri)
     chars.push(aa1)
@@ -415,9 +415,9 @@ export function computeConservationReport(
     const grade = Number.isFinite(grades[i]) ? grades[i] : 5
     residues.push({
       resIndex: ri,
-      chain: r.chain,
-      resSeq: r.seq,
-      resName: r.name,
+      chain: r.chainId,
+      resSeq: r.resSeq,
+      resName: r.resName,
       aa1: chainInfo.seq[i],
       score: col >= 0 ? colStats.scores[col] : 0,
       grade,
@@ -453,9 +453,9 @@ export function computeConservationReport(
         const col = oCols[i]
         residues.push({
           resIndex: ri,
-          chain: r.chain,
-          resSeq: r.seq,
-          resName: r.name,
+          chain: r.chainId,
+          resSeq: r.resSeq,
+          resName: r.resName,
           aa1: other.seq[i],
           score: col >= 0 ? colStats.scores[col] : 0,
           grade: Number.isFinite(oGrades[i]) ? oGrades[i] : 5,
@@ -534,7 +534,7 @@ export function generateDemoHomologMsa(data: StructureData, chainId?: string): s
   for (const ri of resIndices) {
     const r = data.residues[ri]
     let found: [number, number, number] = [0, 0, 0]
-    for (let a = r.atomStart; a < r.atomEnd; a++) {
+    for (let a = r.start; a < r.end; a++) {
       if (data.atoms.names[a] === 'CA') {
         found = [data.atoms.positions[a * 3], data.atoms.positions[a * 3 + 1], data.atoms.positions[a * 3 + 2]]
         break

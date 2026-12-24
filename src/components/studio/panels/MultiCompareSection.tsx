@@ -78,10 +78,12 @@ export function MultiCompareSection() {
     const data = dataRegistry.get(structureId)
     if (!data) return
     try {
-      const masks = buildNamedMasks(structureId, namedSelections)
-      const mask = evaluateSelection(expr, data, masks)
+      const masks = buildNamedMasks(structureId, data)
+      const res = evaluateSelection(expr, { structure: data, named: masks })
       const indices: number[] = []
-      for (let i = 0; i < mask.length; i++) if (mask[i]) indices.push(i)
+      if (!res.error) {
+        for (let i = 0; i < res.mask.length; i++) if (res.mask[i]) indices.push(i)
+      }
       if (indices.length > 0) {
         setSelection(structureId, indices)
         engineRef.current?.zoomTo(structureId, indices)

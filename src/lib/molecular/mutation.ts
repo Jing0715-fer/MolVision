@@ -351,7 +351,7 @@ export function parseMutationShorthand(
 function simulatePointMutationCore(
   data: StructureData,
   opts: { chain: string; resSeq: number; toRes: string },
-): { result: MutationSimulationResult; overlay: MutantOverlayGeometry } | { error: string } {
+): { result: MutationSimulationResult; overlay: MutantOverlayGeometry; rotamers: RotamerCandidate[] } | { error: string } {
   const mutRes = normalizeTargetAa(opts.toRes)
   if (!mutRes) {
     return { error: `Unknown target amino acid "${opts.toRes}". Use 1-letter (e.g. A, W, E) or 3-letter (e.g. ALA, TRP, GLU) standard amino acid code.` }

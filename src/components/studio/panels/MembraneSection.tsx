@@ -15,7 +15,7 @@ export function MembraneSection() {
   const activeId = useMolStore(s => s.activeId)
   const setSelection = useMolStore(s => s.setSelection)
   const focusSelection = useMolStore(s => s.focusSelection)
-  const setSettings = useMolStore(s => s.setSettings)
+  const updateSettings = useMolStore(s => s.updateSettings)
   const appendLog = useMolStore(s => s.appendLog)
 
   const fit = useMembraneFitStore(s => s.fit)
@@ -33,7 +33,7 @@ export function MembraneSection() {
       toast.error(res.error)
       return
     }
-    setSettings({ showMembrane: true, membraneThickness: res.fit.thickness })
+    updateSettings({ showMembrane: true, membraneThickness: res.fit.thickness })
     engineRef.current?.refreshMembrane()
     appendLog('out', tt({
       zh: `膜平面自动拟合完成（${res.fit.ms}ms）：厚度 ${res.fit.thickness} Å · 跨膜 ${res.fit.tmResidues} / 胞外 ${res.fit.extraResidues} / 胞内 ${res.fit.intraResidues} 残基 · Trp/Tyr 锚定环 ${res.fit.aromaticBeltCount} 个`,

@@ -2699,6 +2699,11 @@ export class MolEngine {
     if (overlays.length > 0) populateMutantOverlay(this.mutantGroup, overlays)
   }
 
+  /** 兼容显式触发单帧重绘的调用点（tick 循环已持续驱动渲染） */
+  private renderOnce(): void {
+    // 连续 rAF tick 循环会自动渲染下一帧
+  }
+
   /** 渲染口袋水分子桥连氢键与金属配位几何 3D 叠加层 */
   setWaterMetalOverlay(overlay: WaterMetalOverlayData | null): void {
     this.clearGroupChildren(this.waterMetalGroup)
@@ -4316,7 +4321,7 @@ export class MolEngine {
         const wire = l.wires[i]
         const role = (wire.userData.mapRole as string | undefined) ?? (i === 0 ? 'pos' : 'neg')
         wire.visible = l.visible && l.mode !== 'surface'
-        if (!hasCz) ;(wire.material as THREE.LineBasicMaterial).color.set(role === 'neg' ? l.negColor : l.color)
+        if (!hasCz) (wire.material as THREE.LineBasicMaterial).color.set(role === 'neg' ? l.negColor : l.color)
       }
       if (needRepaintCz) this.applyMapColorZoneToAll()
     }
@@ -6034,6 +6039,11 @@ export class MolEngine {
   }
 
   // ---------- 视角 ----------
+
+  /** 快捷缩放聚焦到指定结构或原子索引集合 */
+  zoomTo(structureId: string, indices?: number[], opts: { animate?: boolean; buffer?: number } = { animate: true }): void {
+    this.fitView([{ structureId, indices: indices && indices.length ? indices : undefined }], opts)
+  }
 
   fitView(refs?: { structureId: string; indices?: number[] }[], opts: { animate?: boolean; buffer?: number } = {}) {
     // r55：默认缓动（zoom/聚焦/双击 fitView 在录制中不再瞬时跳变，与 view 书签同一路径）；

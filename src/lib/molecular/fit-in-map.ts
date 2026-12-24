@@ -482,7 +482,7 @@ export function runLocalRealSpaceFit(
   // 判断是否为单残基侧链模式
   const touchedResidues = new Set<number>()
   for (const ai of targetIndices) {
-    const ri = data.atoms.residueIndex[ai]
+    const ri = data.atomResidue[ai]
     if (ri >= 0) touchedResidues.add(ri)
   }
 
@@ -506,7 +506,7 @@ export function runLocalRealSpaceFit(
     singleRes = null
   }
   if (!targetLabel) {
-    const r0 = data.residues[data.atoms.residueIndex[targetIndices[0]]]
+    const r0 = data.residues[data.atomResidue[targetIndices[0]]]
     targetLabel = r0 ? `${r0.resName}${r0.resSeq} (${r0.chainId})` : `${targetIndices.length} atoms`
   }
 

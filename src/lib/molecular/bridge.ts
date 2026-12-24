@@ -216,7 +216,7 @@ export async function applyMolVisionBundle(bundle: MolVisionBundleV1): Promise<{
       if (activeId && data && p.anchorResidue) {
         const expr = pinAnchorToSelection(p.anchorResidue)
         if (expr) {
-          const res = evaluateSelection(expr, { structure: data, named: {} })
+          const res = evaluateSelection(expr, { structure: data, named: new Map() })
           const indices: number[] = []
           for (let i = 0; i < res.mask.length; i++) if (res.mask[i]) indices.push(i)
           if (indices.length > 0) {
@@ -283,7 +283,7 @@ function handleInboundMessage(ev: MessageEvent): void {
     if (!targetEntry) return
     const data = dataRegistry.get(targetEntry.id)
     if (!data) return
-    const res = evaluateSelection(msg.selection, { structure: data, named: {} })
+    const res = evaluateSelection(msg.selection, { structure: data, named: new Map() })
     const indices: number[] = []
     for (let i = 0; i < res.mask.length; i++) if (res.mask[i]) indices.push(i)
     if (indices.length > 0) {
@@ -298,7 +298,7 @@ function handleInboundMessage(ev: MessageEvent): void {
     const visibleSet = new Set(msg.visibleIds)
     const st = useMolStore.getState()
     for (const [ligId, structId] of activeLigandMap.entries()) {
-      st.setVisible(structId, visibleSet.has(ligId))
+      st.setStructureVisible(structId, visibleSet.has(ligId))
     }
   }
 }
