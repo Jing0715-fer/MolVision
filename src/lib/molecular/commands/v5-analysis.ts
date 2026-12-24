@@ -23,6 +23,8 @@ import { useQScoreStore } from '../qscore'
 import { buildSarCsv, useSarWorkbenchStore } from '../sar-workbench'
 import { useAutoQcStore, type AutoQcProfile } from '../auto-qc'
 import { useRevisionDiffStore } from '../revision-diff'
+import { useEmbedStore } from '../embed-mode'
+import { buildEmbedCardUrl, buildEmbedIframeSnippet } from '../bridge-client'
 import { useLocResStore, type LocResPalette } from '../locres'
 import {
   computeConservationReport,
@@ -670,6 +672,33 @@ export function tryRunV5AnalysisCommand(ctx: CommandContext): boolean {
       zh: `3D Revision Diff 完成（${rep.baseName} → ${rep.headName}）：Cα RMSD ${rep.globalCaRmsd.toFixed(2)} Å · Clash ${rep.clashscoreBase}→${rep.clashscoreHead} · 退化 ${rep.regressedCount} / 修复 ${rep.fixedCount} / 位移 ${rep.movedCount}（可用 diff base|head|both|export）`,
       en: `3D Revision Diff (${rep.baseName} → ${rep.headName}): Cα RMSD ${rep.globalCaRmsd.toFixed(2)} Å · Clash ${rep.clashscoreBase}→${rep.clashscoreHead} · ${rep.regressedCount} regressed / ${rep.fixedCount} fixed / ${rep.movedCount} moved`,
     }))
+    return true
+  }
+
+  if (cmd === 'embed') {
+    const arg1 = (parts[1] ?? 'copy').toLowerCase()
+    if (arg1 === 'card' || arg1 === 'on') {
+      useEmbedStore.getState().setEmbedMode('card')
+      ok(tt({ zh: '已切换为极简嵌入式 3D 卡片视图（embed studio 可还原完整工作台）', en: 'Switched to minimalist 3D embed card view (run embed studio to restore full studio)' }))
+      return true
+    }
+    if (arg1 === 'studio' || arg1 === 'off') {
+      useEmbedStore.getState().setEmbedMode('studio')
+      ok(tt({ zh: '已还原为完整 MolVision 工作台视图', en: 'Restored full MolVision Studio view' }))
+      return true
+    }
+    const st = useMolStore.getState()
+    const active = st.structures.find((s) => s.id === st.activeId) ?? st.structures[0]
+    const rd = useRevisionDiffStore.getState().report
+    const origin = typeof window !== 'undefined' ? `${window.location.origin}/` : '/'
+    const url = buildEmbedCardUrl(origin, rd
+      ? { pdb: rd.baseName.slice(0, 4), head: rd.headName.slice(0, 4), swipe: true, caption: `${rd.baseName} → ${rd.headName}` }
+      : { pdb: active?.name.slice(0, 4), spin: true, caption: active?.name })
+    const snippet = buildEmbedIframeSnippet(url, { title: active?.name || 'MolVision 3D Card' })
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(snippet)
+    }
+    ok(tt({ zh: `已生成并复制 <iframe> 嵌入卡片代码：${url}`, en: `Copied <iframe> embed card snippet: ${url}` }))
     return true
   }
 

@@ -36,6 +36,43 @@ export interface MolVisionBridgeClient {
   destroy: () => void
 }
 
+export interface EmbedCardUrlOptions {
+  pdb?: string
+  head?: string
+  swipe?: boolean
+  spin?: boolean
+  caption?: string
+  bg?: 'light' | 'dark'
+  hideHud?: boolean
+}
+
+/** 生成极简嵌入式 3D 卡片 URL（?embed=card&pdb=...） */
+export function buildEmbedCardUrl(baseUrl: string, opts: EmbedCardUrlOptions): string {
+  const params = new URLSearchParams()
+  params.set('embed', 'card')
+  if (opts.pdb) params.set('pdb', opts.pdb)
+  if (opts.head) params.set('head', opts.head)
+  if (opts.swipe) params.set('swipe', '1')
+  if (opts.spin) params.set('spin', '1')
+  if (opts.caption) params.set('caption', opts.caption)
+  if (opts.bg) params.set('bg', opts.bg)
+  if (opts.hideHud) params.set('hidehud', '1')
+  const sep = baseUrl.includes('?') ? '&' : '?'
+  return `${baseUrl}${sep}${params.toString()}`
+}
+
+/** 生成可直接粘贴进 HTML 报告 / Notion / Target-Eval 的标准 <iframe> 卡片代码片段 */
+export function buildEmbedIframeSnippet(
+  url: string,
+  opts?: { title?: string; width?: string; height?: number },
+): string {
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const title = esc(opts?.title || 'MolVision 3D Card')
+  const width = esc(opts?.width || '100%')
+  const height = Math.max(180, Math.round(opts?.height ?? 420))
+  return `<iframe src="${esc(url)}" title="${title}" width="${width}" height="${height}" style="border:1px solid rgba(148,163,184,0.28);border-radius:12px;overflow:hidden;" loading="lazy" allowfullscreen></iframe>`
+}
+
 /** 生成一键拉起 MolVision 的 `?bundle64=...` URL（可直接用于新标签页或 iframe src） */
 export function buildBridgeLaunchUrl(baseUrl: string, bundle: MolVisionBundleV1): string {
   const json = JSON.stringify(bundle)

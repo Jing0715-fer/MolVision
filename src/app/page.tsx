@@ -20,8 +20,10 @@ import { AgentPanel } from '@/components/studio/AgentPanel'
 import { ViewportHUD } from '@/components/studio/ViewportHUD'
 import { AnnotationOverlay } from '@/components/studio/AnnotationOverlay'
 import { SwipeCurtainOverlay } from '@/components/studio/SwipeCurtainOverlay'
+import { EmbedCardOverlay } from '@/components/studio/EmbedCardOverlay'
 import { useMolStore } from '@/lib/molecular/store'
 import { consumeShareLinkOnBoot } from '@/lib/molecular/share-link'
+import { consumeEmbedCardOnBoot, useEmbedStore } from '@/lib/molecular/embed-mode'
 import { initMolVisionBridge } from '@/lib/molecular/bridge'
 import { useI18n } from '@/i18n'
 
@@ -47,12 +49,25 @@ export default function Home() {
   const { t } = useI18n()
   // 未加载任何结构 → 欢迎页接管整个视口（会话恢复 / PDB / 文件 / 示例入口在此完成）
   const empty = useMolStore(s => s.structures.length === 0)
+  const embedMode = useEmbedStore(s => s.embedMode)
   // r85 分享链接：启动时消费 URL 片段（#s=…）——立即清 hash 后异步重拉结构恢复会话；
   // 幂等（StrictMode 双效应下第二次 hash 已清）且无片段时零开销
   useEffect(() => {
     void consumeShareLinkOnBoot()
+    void consumeEmbedCardOnBoot()
     return initMolVisionBridge()
   }, [])
+  // v6.4-A：极简嵌入式 3D 卡片模式（?embed=card）——零侧栏/工具栏，全画布仅保留 3D 视口与极简浮层
+  if (embedMode === 'card') {
+    return (
+      <div className="relative h-dvh w-full overflow-hidden bg-background text-foreground" aria-label={t({ zh: 'MolVision 嵌入式 3D 卡片', en: 'MolVision Embedded 3D Card' })}>
+        <MolViewer />
+        <AnnotationOverlay />
+        <SwipeCurtainOverlay />
+        <EmbedCardOverlay />
+      </div>
+    )
+  }
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
       {empty ? (

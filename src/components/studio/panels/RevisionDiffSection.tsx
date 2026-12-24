@@ -2,9 +2,10 @@
 
 // MolVision v6.2-A 3D Revision Diff（双版本结构 PR 风格审阅面板）
 import { useEffect, useState } from 'react'
-import { Check, ChevronDown, ChevronRight, Download, GitCompareArrows, Pin, Play, RotateCcw } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Code2, Download, GitCompareArrows, Pin, Play, RotateCcw } from 'lucide-react'
 import { useMolStore } from '@/lib/molecular/store'
 import { useRevisionDiffStore, type DiffHunkKind } from '@/lib/molecular/revision-diff'
+import { buildEmbedCardUrl, buildEmbedIframeSnippet } from '@/lib/molecular/bridge-client'
 import { downloadTextFile } from '@/lib/molecular/agent/workflow-export'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
@@ -81,6 +82,29 @@ export function RevisionDiffSection() {
         <div className="flex items-center gap-1">
           {report && (
             <>
+              <button
+                type="button"
+                onClick={async () => {
+                  const origin = typeof window !== 'undefined' ? `${window.location.origin}/` : '/'
+                  const url = buildEmbedCardUrl(origin, {
+                    pdb: report.baseName.slice(0, 4),
+                    head: report.headName.slice(0, 4),
+                    swipe: true,
+                    caption: `${report.baseName} → ${report.headName}`,
+                  })
+                  const snippet = buildEmbedIframeSnippet(url, { title: `${report.baseName} vs ${report.headName} 3D Diff` })
+                  try {
+                    await navigator.clipboard.writeText(snippet)
+                    setMsg(t({ zh: '已复制 3D 卷帘嵌入卡片 <iframe> 代码', en: 'Copied 3D Swipe embed <iframe> snippet' }))
+                  } catch {
+                    setMsg(snippet)
+                  }
+                }}
+                title={t({ zh: '复制 3D 卷帘嵌入卡片 <iframe> 代码', en: 'Copy 3D Swipe embed <iframe> snippet' })}
+                className="rounded border border-border/60 p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <Code2 className="h-3 w-3" />
+              </button>
               <button
                 type="button"
                 onClick={() =>

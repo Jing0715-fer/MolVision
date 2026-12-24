@@ -2,6 +2,16 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [6.4.0] — 2026-12-24
+
+Adds a **minimalist embeddable 3D card mode (`?embed=card`)** so external scientific reports, LIMS dashboards, Target-Eval detail pages, and notebooks can embed live interactive 3D MolVision viewports and Base A | Head B swipe-curtain comparisons with a single `<iframe>` — still with zero extra npm dependencies.
+
+### Minimalist Embeddable 3D Card Shell & URL Direct Launch (v6.4-A)
+- **URL Bootstrap & Full-Bleed Card Shell (`embed-mode.ts`, `EmbedCardOverlay.tsx`, `page.tsx`, `embed-mode.test.ts`, `smoke-v5.mjs`)**: parses `?embed=card` alongside `&pdb=`, `&head=`, `&swipe=1`, `&spin=1`, `&caption=`, `&bg=light|dark`, and `&hidehud=1`; hides all studio chrome (`Toolbar`, `LeftPanel`, `SequenceBar`, `StatusBar`, `ConsoleBar`, `AgentPanel`, `WelcomeScreen`) in card mode and renders a compact bottom overlay with caption/atom/RMSD/QC badges plus 4 quick controls (**Reset View**, **Spin**, **Swipe A|B**, **Open Full Studio**).
+
+### One-Click `<iframe>` Embed Snippets, CLI & Multi-Card Demo (v6.4-B)
+- **Host SDK Snippet Builders, CLI & Report Demo (`bridge-client.ts`, `RevisionDiffSection.tsx`, `commands/v5-analysis.ts`, `route.ts`, `public/embed-card-demo.html`)**: adds `buildEmbedCardUrl` and `buildEmbedIframeSnippet` to `bridge-client.ts`, adds a 1-click **Copy 3D Swipe `<iframe>`** button in `RevisionDiffSection`, registers `embed [card|studio|copy]` in CLI & Agent whitelist, and ships `public/embed-card-demo.html` demonstrating side-by-side single-structure and dual-revision swipe 3D cards.
+
 ## [6.3.0] — 2026-12-24
 
 Hardens WebGL2 interactivity for **large Cryo-EM complexes (≥30k–80k atoms) & dual-pass Swipe Compare** with dynamic interactive LOD and GPU telemetry, adds **1-click read-only 3D Review Delivery Bundles (`.molvision-delivery.json`) with expert sign-off receipts**, and upgrades **`molvision-bridge/v1`** with dual-revision PR Diff / sign-off receipts plus a **zero-dep typed host SDK (`bridge-client.ts`)**.

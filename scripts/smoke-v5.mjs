@@ -53,7 +53,9 @@ const requiredFiles = [
   'src/lib/molecular/perf-lod.ts',
   'src/lib/molecular/delivery-bundle.ts',
   'src/lib/molecular/bridge-client.ts',
+  'src/lib/molecular/embed-mode.ts',
   'public/bridge-demo.html',
+  'public/embed-card-demo.html',
   'src/lib/molecular/commands/types.ts',
   'src/lib/molecular/commands/v5-analysis.ts',
   'src/lib/molecular/annotations.ts',
@@ -62,6 +64,7 @@ const requiredFiles = [
   'src/components/studio/panels/QScoreSection.tsx',
   'src/components/studio/AnnotationOverlay.tsx',
   'src/components/studio/SwipeCurtainOverlay.tsx',
+  'src/components/studio/EmbedCardOverlay.tsx',
   'src/components/studio/panels/ReviewSection.tsx',
   'src/components/studio/panels/MapOrthoSliceSection.tsx',
   'src/components/studio/panels/MutagenesisSection.tsx',
@@ -129,7 +132,7 @@ assert(leftPanelTs.includes('WORKSPACE_PRESETS') && analysisPanel.includes('isAn
 // 3. CLI 命令与 Agent 白名单一致性校验（含拆分后的 commands/ 子模块）
 const commandsTs = (read('src/lib/molecular/commands.ts') || '') + '\n' + (read('src/lib/molecular/commands/v5-analysis.ts') || '')
 const routeTs = read('src/app/api/agent/route.ts') || ''
-const expectedHeads = ['locres', 'conservation', 'cxc', 'pml', 'report', 'clip', 'antibody', 'cdr', 'matrix', 'water', 'metal', 'docking', 'glycans', 'pin', 'review', 'qscore', 'workspace', 'mapfilter', 'sar', 'autoqc', 'diff']
+const expectedHeads = ['locres', 'conservation', 'cxc', 'pml', 'report', 'clip', 'antibody', 'cdr', 'matrix', 'water', 'metal', 'docking', 'glycans', 'pin', 'review', 'qscore', 'workspace', 'mapfilter', 'sar', 'autoqc', 'diff', 'embed']
 for (const h of expectedHeads) {
   assert(commandsTs.includes(`'${h}'`), `commands modules handle '${h}'`)
   assert(routeTs.includes(`'${h}'`), `route.ts KNOWN_CMD_HEADS includes '${h}'`)

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MolVision v6.4 Embedded 3D Cards — Scientific Report Demo</title>
+  <style>
+    body { margin: 0; padding: 28px; background: #0b1120; color: #e2e8f0; font: 14px/1.6 system-ui, -apple-system, sans-serif; }
+    .wrap { max-width: 1120px; margin: 0 auto; }
+    header { border-bottom: 1px solid #1e293b; padding-bottom: 14px; margin-bottom: 22px; }
+    h1 { margin: 0; font-size: 22px; color: #f8fafc; }
+    p.sub { margin: 6px 0 0; color: #94a3b8; font-size: 13px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 18px; }
+    .card { background: #111827; border: 1px solid #1f2937; border-radius: 14px; padding: 14px; }
+    .card h2 { margin: 0 0 6px; font-size: 14px; color: #5eead4; }
+    .card p { margin: 0 0 10px; font-size: 12px; color: #94a3b8; }
+    iframe { width: 100%; height: 420px; border: 1px solid rgba(148,163,184,0.22); border-radius: 12px; background: #020617; }
+    code { background: #1e293b; padding: 1px 5px; border-radius: 4px; font-size: 11.5px; color: #cbd5e1; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>MolVision v6.4 极简嵌入式 3D 科学卡片演示</h1>
+      <p class="sub">在一份静态 HTML 汇报页或外部平台详情页中，直接用一行 <code>&lt;iframe src="/?embed=card&amp;..."&gt;</code> 嵌入活体 3D 结构与 Base A | Head B 卷帘对比。</p>
+    </header>
+    <div class="grid">
+      <section class="card">
+        <h2>Card A · 单结构实时交互卡片（自动旋转）</h2>
+        <p><code>/?embed=card&amp;pdb=1CRN&amp;spin=1&amp;bg=dark&amp;caption=Crambin%20(1CRN)</code></p>
+        <iframe src="/?embed=card&pdb=1CRN&spin=1&bg=dark&caption=Crambin%20(1CRN)" title="Crambin 3D Card" loading="lazy" allowfullscreen></iframe>
+      </section>
+      <section class="card">
+        <h2>Card B · 双版本 PR Diff + 3D 卷帘对比卡片</h2>
+        <p><code>/?embed=card&amp;pdb=4HHB&amp;head=2HHB&amp;swipe=1&amp;bg=dark&amp;caption=Hemoglobin%204HHB%20vs%202HHB</code></p>
+        <iframe src="/?embed=card&pdb=4HHB&head=2HHB&swipe=1&bg=dark&caption=Hemoglobin%204HHB%20vs%202HHB" title="Hemoglobin Swipe Diff 3D Card" loading="lazy" allowfullscreen></iframe>
+      </section>
+    </div>
+  </div>
+</body>
+</html>

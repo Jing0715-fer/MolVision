@@ -289,7 +289,7 @@ const KNOWN_CMD_HEADS = new Set([
   // r105：膜与孔道（与 runner.ts AUTO_PREFIXES 同步——技能流程命令可被打捞）
   'membrane', 'lipid', 'bilayer', 'pore', 'pae',
   'clip', 'antibody', 'cdr', 'matrix', 'rmsdmatrix',
-  'pml', 'report', 'water', 'metal', 'docking', 'dock', 'glycans', 'glycan', 'pin', 'review', 'qscore', 'workspace', 'mapfilter', 'sar', 'autoqc', 'diff',
+  'pml', 'report', 'water', 'metal', 'docking', 'dock', 'glycans', 'glycan', 'pin', 'review', 'qscore', 'workspace', 'mapfilter', 'sar', 'autoqc', 'diff', 'embed',
 ])
 
 /** commands 字段兼容：数组或字符串（"set a 1; set b 2" 形式——实测 LLM 偶发用字符串） */
