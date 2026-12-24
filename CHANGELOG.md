@@ -2,6 +2,29 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [6.0.0] — 2026-12-24
+
+Turns MolVision into an **embeddable structural-biology hub** and **multi-ligand MedChem SAR workbench** — adding the **`MolVisionBundleV1` data contract & bidirectional URL / `postMessage` Bridge (`molvision-bridge/v1`)** for direct integration with external LIMS/FEP/SPA platforms, plus a **WebWorker-accelerated Multi-Ligand SAR IFP Matrix, Conserved Water Displacement & Activity Cliff Workbench (`sar`)** — still with zero extra npm dependencies.
+
+### External Platform Direct-Connect Bridge (v6.0-A)
+- **`MolVisionBundleV1` & `molvision-bridge/v1` Protocol (`bridge.ts`, `page.tsx`, `public/bridge-demo.html`)**: accepts `?bundle=<url>` / `?bundle64=<base64>` bootstrap payloads and live `window.postMessage` commands (`LOAD_BUNDLE`, `SET_WORKSPACE`, `FOCUS_TARGET`, `TOGGLE_LIGANDS`), auto-hydrating PDB/mmCIF/EMDB/PAE/workspace/ligand/activity contexts; emits structured `READY`, `BUNDLE_LOADED`, `PIN_CREATED`, and `SAR_NOTE_EXPORTED` events back to host platforms, with a standalone `public/bridge-demo.html` test harness.
+
+### Multi-Ligand MedChem SAR Workbench (v6.0-B/C)
+- **WebWorker Batch IFP Kernel & Conserved Water Displacement (`worker-pool.ts`, `sar-workbench.ts`, `scripts/validate-science.mjs`)**: adds the `sar-ifp` off-thread kernel computing per-ligand × per-pocket-residue interaction bitmasks (`H-bond`, `Halogen`, `Salt/Polar`, `Hydrophobic`, `CYS SG Covalent`) and conserved crystal-water displacement (`< 2.2 Å`) across docking poses or aligned multi-ligand structures, verified by a dedicated golden numerical test in `scripts/validate-science.mjs`.
+- **Interactive SAR Matrix, Activity Cliff Diff & 3D Review Loop (`SarWorkbenchSection.tsx`, `AnalysisPanel.tsx`, `workspace-preset.ts`, `commands/v5-analysis.ts`, `route.ts`, `scripts/smoke-v5.mjs`)**: pastes `IC50 (nM)` / `pIC50` CSV tables matched to ligands, renders an interactive IFP heatmap (click any cell to switch pose & focus the 3D residue), computes pairwise **Activity Cliff** gained/lost interactions and newly displaced waters, exports full SAR CSV (`sar csv`), pins diffs to 3D Review + emits `SAR_NOTE_EXPORTED` to host (`sar pin`), and sits at the top of the `medchem` workspace preset.
+
+## [5.9.0] — 2026-12-24
+
+Adds **3 scientist-focused Workspace Presets (`workspace`)**, a **real-time Cryo-EM 3D Map B-factor Sharpen/Blur filter (`mapfilter`)**, a **zero-dependency Golden Science Numerical Regression Suite (`npm run validate:science`)**, and **core engine modularization & WebWorker offloading**.
+
+### Scenario Workspace Presets & Cryo-EM Map B-factor Filter
+- **3 Role-Focused Workspace Presets (`workspace-preset.ts`, `LeftPanel.tsx`, `AnalysisPanel.tsx`, `commands/v5-analysis.ts`, `route.ts`)**: collapses the 17 analysis modules into 3 one-click workflows (**Cryo-EM QC**, **MedChem SAR**, **Antibody**) alongside **Full Studio**, with `?workspace=` URL launch, `localStorage` persistence, a focus banner in `AnalysisPanel`, and `workspace [all|cryoem|medchem|antibody]` CLI.
+- **Zero-Dep 3D Map B-factor Sharpen/Blur (`map-filter.ts`, `MapsPanel.tsx`, `commands/v5-analysis.ts`, `route.ts`)**: applies a separable 3D `1-2-1` Gaussian unsharp-mask (`sharpen`) or low-pass (`blur`) filter with lossless raw-grid caching (`raw`) directly in `MapsPanel` and via `mapfilter [raw|sharpen|blur]`.
+
+### Engineering Modularization, WebWorker Offload & Golden Science Tests
+- **Domain Split & Worker Offloading (`commands/types.ts`, `commands/v5-analysis.ts`, `overlays.ts`, `engine.ts`, `worker-pool.ts`, `qscore.ts`, `multi-compare.ts`, `package.json`)**: extracted v5/v6 analysis commands from `commands.ts` (~380 lines) and 5 v5 3D overlays from `engine.ts` (~260 lines); added `qscore-pearson` and exact 4×4 Horn quaternion Kabsch `rmsd-pairwise` kernels to `worker-pool.ts` and wired `qscore.ts` & `multi-compare.ts`; pruned 17 unused npm dependencies and 4 unused `db:*` scripts.
+- **Golden Science Numerical Validation (`scripts/validate-science.mjs`)**: zero-dep Node `vm` benchmark verifying exact Horn-Kabsch 3D rigid-rotation invariance, Pintilie 25-point shell Q-score correlation & backbone/sidechain bucketing, AF3/Boltz PAE domain splitting, and `sar-ifp` bitmasks (`npm run validate:science`).
+
 ## [5.8.0] — 2026-12-24
 
 Upgrades the **2D LigPlot ligand-protein interaction diagram** with halogen bond detection, draggable anti-overlap residue layout, click-to-focus 3D linkage, and 1-click 3D Review pinning, and adds **Cryo-EM per-residue Q-score & unmodeled positive residual density peak analysis (`qscore`)**.
