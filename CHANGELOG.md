@@ -2,6 +2,20 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [5.4.0] — 2026-12-24
+
+Adds **multi-pose Docking Pose Browser (`.sdf` / `.mol2` / Vina `.pdbqt`)**, **pocket water-bridge network & metal coordination geometry diagnostics**, **one-click standalone HTML Structural Assessment Report**, and **PyMOL `.pml` scene & workflow export** — still with zero extra npm dependencies.
+
+### Docking Pose Browser
+- **Multi-Conformer Parser, Live Interaction Scoring & 3D Switcher (`docking.ts`, `DockingSection.tsx`, `engine.ts`, `AnalysisPanel.tsx`, `commands.ts`, `route.ts`)**: parses multi-pose `.sdf`, `.mol2`, and AutoDock Vina `.pdbqt` files (extracting affinity scores), includes a 1-click demo pose generator, scores each pose live against the active receptor for H-bonds, hydrophobic contacts, steric clashes, and heavy-atom RMSD vs. Pose #1, renders CPK ball-and-stick + dashed H-bond/clash overlays in 3D, exports merged receptor+pose `.pdb` complexes, and exposes `docking [demo|<n>|off]`.
+
+### Pocket Water Network & Metal Coordination Geometry
+- **Bridging Water & Metal Site Diagnostics (`water-metal.ts`, `WaterMetalSection.tsx`, `engine.ts`, `AnalysisPanel.tsx`, `commands.ts`, `route.ts`)**: detects protein-water-ligand bridging waters, inter-chain bridging waters, and low-B ordered pocket waters ranked by conservation score; diagnoses Zn²⁺/Mg²⁺/Ca²⁺/Fe²⁺/Mn²⁺/Cu²⁺/Na⁺/K⁺ coordination shells (CN, mean vs. ideal bond distance, L–M–L angle deviation, inferred Tetrahedral/Octahedral/Square Planar/Trigonal geometry, OK/WARN/BAD status), renders 3D overlays, exports CSV, and exposes `water` / `metal [off]`.
+
+### One-Click Structural Assessment Report & PyMOL `.pml` Export
+- **Standalone HTML Assessment Report (`assessment-report.ts`, `AnalysisPanel.tsx`, `commands.ts`, `route.ts`)**: captures a 2× 3D viewport PNG and compiles active structure metadata, MolProbity Clashscore & Ramachandran stats, Cryo-EM density & local resolution, membrane auto-fit, antibody CDR/paratope table, water/metal coordination, docking pose ranking, multi-structure RMSD matrix, and embedded `.pml` + `.cxc` script appendices into a print-ready offline HTML report (`report`).
+- **PyMOL `.pml` Scene & Session Exporter (`pml-export.ts`, `AgentPanel.tsx`, `AnalysisPanel.tsx`, `commands.ts`, `route.ts`)**: exports the live 3D scene (structures, representations, color schemes, density isosurfaces, clipping/caps, ray template) or Agent session history as a runnable PyMOL `.pml` script (`pml [filename]`).
+
 ## [5.3.0] — 2026-12-24
 
 Adds **2D Cryo-EM orthogonal density slicer (XY/XZ/YZ)**, **local ligand & single-residue real-space refinement (`fitinmap local`)**, **χ1+χ2 multi-site combinatorial mutagenesis with empirical ΔΔG**, **OPM-style membrane plane auto-fitting (`membrane fit`)**, **local antibody VH/VL & CDR-H1–L3 annotation (`antibody` / `cdr`)**, **multi-axis clipping plane + surface cap (`clip x|y|z|invert`)**, **multi-structure pairwise Cα RMSD heatmap & pocket comparison matrix (`matrix`)**, plus **SequenceBar ConSurf/ΔCα tracks**, **4-panel ConSurf/LocRes publication SVG**, and **ChimeraX `.cxc` script export (`save scene.cxc`)** — still with zero extra npm dependencies.

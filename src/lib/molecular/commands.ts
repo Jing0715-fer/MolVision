@@ -15,6 +15,10 @@ import { computeSurfacePotentialField } from './surface-potential'
 import { computeConservationReport, writeConservationToStructure, exportConservationCsv, generateDemoHomologMsa, useConservationStore } from './conservation'
 import { useLocResStore, type LocResPalette } from './locres'
 import { buildSceneChimeraXScript } from './cxc-export'
+import { buildScenePymolScript } from './pml-export'
+import { buildStructuralAssessmentHtml } from './assessment-report'
+import { analyzeWaterAndMetals, useWaterMetalStore } from './water-metal'
+import { generateDemoDockingPoses, useDockingStore } from './docking'
 import { usePoreStore } from './pore-store'
 import { useContactStore } from './contacts-store'
 import { useSasaStore } from './sasa-store'
@@ -3750,6 +3754,90 @@ export function runCommand(raw: string): void {
       zh: `已导出 ChimeraX 脚本：${fileName}（${lineCount} 条有效命令）`,
       en: `Exported ChimeraX script: ${fileName} (${lineCount} commands)`,
     }))
+  }
+
+  if (cmd === 'pml') {
+    const rawName = parts[1]?.trim() || `${useMolStore.getState().structures[0]?.name || 'molvision'}-pymol.pml`
+    const fileName = rawName.toLowerCase().endsWith('.pml') ? rawName : `${rawName}.pml`
+    const { script, lineCount } = buildScenePymolScript()
+    const blob = new Blob([script], { type: 'text/plain;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = fileName
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 5000)
+    return ok(tt({
+      zh: `已导出 PyMOL 脚本：${fileName}（${lineCount} 条有效命令）`,
+      en: `Exported PyMOL script: ${fileName} (${lineCount} commands)`,
+    }))
+  }
+
+  if (cmd === 'report') {
+    const { html, fileName, sectionsIncluded } = buildStructuralAssessmentHtml()
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = fileName
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 5000)
+    return ok(tt({
+      zh: `已导出离线结构评估报告：${fileName}（包含 ${sectionsIncluded.join(' / ')}）`,
+      en: `Exported structural assessment report: ${fileName} (${sectionsIncluded.join(' / ')})`,
+    }))
+  }
+
+  if (cmd === 'water' || cmd === 'metal') {
+    const sid = s.activeId
+    if (!sid) return err(tt({ zh: '没有加载结构', en: 'No structure loaded' }))
+    const data = dataRegistry.get(sid)
+    if (!data) return err(tt({ zh: '未找到结构数据', en: 'Structure data not found' }))
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    if (arg1 === 'off' || arg1 === 'clear') {
+      useWaterMetalStore.getState().clear()
+      engineRef.current?.setWaterMetalOverlay(null)
+      return ok(tt({ zh: '已清除水分子网络与金属配位叠加层', en: 'Cleared water/metal overlay' }))
+    }
+    const rep = analyzeWaterAndMetals(sid, data)
+    useWaterMetalStore.getState().setReport(rep)
+    useWaterMetalStore.getState().setShowOverlay(true)
+    return ok(tt({
+      zh: `水/金属配位诊断完成（${rep.ms}ms）：桥连水 ${rep.bridgingWaters.length} 个 · 有序口袋水 ${rep.orderedPocketWaters.length} 个 · 金属配位位点 ${rep.metalSites.length} 个`,
+      en: `Water/Metal analysis (${rep.ms}ms): ${rep.bridgingWaters.length} bridging waters · ${rep.orderedPocketWaters.length} ordered pocket waters · ${rep.metalSites.length} metal sites`,
+    }))
+  }
+
+  if (cmd === 'docking' || cmd === 'dock') {
+    const sid = s.activeId
+    if (!sid) return err(tt({ zh: '没有加载受体结构', en: 'No receptor structure loaded' }))
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    if (arg1 === 'off' || arg1 === 'clear') {
+      useDockingStore.getState().clear()
+      engineRef.current?.setDockingPoseOverlay(null)
+      return ok(tt({ zh: '已清除对接位姿叠加层', en: 'Cleared docking pose overlay' }))
+    }
+    if (arg1 === 'demo') {
+      const data = dataRegistry.get(sid)
+      if (!data) return err(tt({ zh: '未找到受体数据', en: 'Receptor data not found' }))
+      const poses = generateDemoDockingPoses(data)
+      useDockingStore.getState().setPoses(`${data.name}-demo.pdbqt`, poses)
+      return ok(tt({
+        zh: `已生成 ${poses.length} 组演示对接位姿（#1 亲和力 ${poses[0]?.affinityKcal?.toFixed(1)} kcal/mol），可在分析面板切换与导出复合物`,
+        en: `Generated ${poses.length} demo docking poses (#1: ${poses[0]?.affinityKcal?.toFixed(1)} kcal/mol); browse in Analysis panel`,
+      }))
+    }
+    const n = parseInt(arg1, 10)
+    const ds = useDockingStore.getState()
+    if (Number.isFinite(n) && n >= 1 && n <= ds.poses.length) {
+      ds.setActiveIndex(n - 1)
+      const p = ds.poses[n - 1]
+      return ok(tt({
+        zh: `已切换至对接位姿 #${n}（${p.title} · 亲和力 ${p.affinityKcal ?? 'N/A'} kcal/mol · 氢键 ${p.hbonds.length} · Clash ${p.clashes.length}）`,
+        en: `Switched to docking pose #${n} (${p.title} · ${p.affinityKcal ?? 'N/A'} kcal/mol · HB ${p.hbonds.length} · Clashes ${p.clashes.length})`,
+      }))
+    }
+    return ok(tt({ zh: '用法：docking demo | docking <位姿编号> | docking off（或在分析面板上传 .sdf / .mol2 / .pdbqt）', en: 'Usage: docking demo | docking <pose#> | docking off (or load .sdf/.mol2/.pdbqt in Analysis panel)' }))
   }
 
   if (cmd === 'locres' || cmd === 'localres') {

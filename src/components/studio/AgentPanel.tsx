@@ -26,6 +26,7 @@ import { AGENT_SKILLS, matchSkill, isSkillReport, buildReportFillPrompt, reportS
 import { findAgentSkillById, matchAllSkills, useCustomSkillsStore } from '@/lib/molecular/agent/custom-skills'
 import { buildReproduciblePmlScript, buildSessionHtmlReport, downloadTextFile, extractMessageCommands } from '@/lib/molecular/agent/workflow-export'
 import { buildReproducibleCxcScript, buildSceneChimeraXScript } from '@/lib/molecular/cxc-export'
+import { buildReproduciblePmlScript, buildScenePymolScript } from '@/lib/molecular/pml-export'
 // r107-b 运行时补充数值源：氢键网络实时计数（状态徽章同源——回执文本之外的数值补充）
 import { useHBondStore } from '@/lib/molecular/hbond-store'
 import { ProviderSettingsDialog, type ProviderInfo } from './ProviderSettingsDialog'
@@ -1401,6 +1402,26 @@ ${tt({ zh: '出错：', en: 'Error: ' })}${msg}` : `${tt({ zh: '出错了：', e
             className="flex h-6 items-center justify-center rounded px-1 font-mono text-[9.5px] font-semibold text-muted-foreground transition hover:bg-accent hover:text-foreground"
           >
             .cxc
+          </button>
+          <button
+            onClick={() => {
+              const activeSess = useAgentChatStore.getState().sessions.find(s => s.id === useAgentChatStore.getState().activeId)
+              const structures = useMolStore.getState().structures.map(s => s.name)
+              const pmlSess = msgs.length > 0 ? buildReproduciblePmlScript(msgs, { sessionTitle: activeSess?.title, structures }) : null
+              const useSess = pmlSess && pmlSess.commandCount > 0
+              const script = useSess ? pmlSess.script : buildScenePymolScript().script
+              const slug = (activeSess?.title || structures[0] || 'molvision').replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '-').slice(0, 24)
+              downloadTextFile(`${slug || 'molvision'}-pymol.pml`, script)
+              toast.success(tt({
+                zh: useSess ? `已导出 PyMOL 复现脚本 .pml（${pmlSess.commandCount} 条命令）` : '已导出当前场景 PyMOL 脚本 (.pml)',
+                en: useSess ? `Exported PyMOL .pml script (${pmlSess.commandCount} commands)` : 'Exported current scene as PyMOL .pml script',
+              }))
+            }}
+            aria-label={t({ zh: '导出 PyMOL 脚本 (.pml)', en: 'Export PyMOL script (.pml)' })}
+            title={t({ zh: '导出 PyMOL 可复现脚本 (.pml)', en: 'Export PyMOL script (.pml)' })}
+            className="flex h-6 items-center justify-center rounded px-1 font-mono text-[9.5px] font-semibold text-muted-foreground transition hover:bg-accent hover:text-foreground"
+          >
+            .pml
           </button>
           {msgs.length > 0 && (
             <button

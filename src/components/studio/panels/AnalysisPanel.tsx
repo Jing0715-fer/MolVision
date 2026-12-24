@@ -26,6 +26,10 @@ import { ConservationSection } from './ConservationSection'
 import { MembraneSection } from './MembraneSection'
 import { AntibodySection } from './AntibodySection'
 import { MultiCompareSection } from './MultiCompareSection'
+import { WaterMetalSection } from './WaterMetalSection'
+import { DockingSection } from './DockingSection'
+import { buildStructuralAssessmentHtml } from '@/lib/molecular/assessment-report'
+import { buildScenePymolScript } from '@/lib/molecular/pml-export'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 
@@ -967,7 +971,46 @@ export function AnalysisPanel() {
           <ConservationSection />
           <MembraneSection />
           <AntibodySection />
+          <WaterMetalSection />
+          <DockingSection />
           <MultiCompareSection />
+          <div className="border-t border-border/50 pt-3">
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const { html, fileName } = buildStructuralAssessmentHtml()
+                  const blob = new Blob([html], { type: 'text/html;charset=utf-8' })
+                  const url = URL.createObjectURL(blob)
+                  const a = document.createElement('a')
+                  a.href = url
+                  a.download = fileName
+                  a.click()
+                  setTimeout(() => URL.revokeObjectURL(url), 5000)
+                }}
+                className="rounded border border-teal-500/40 bg-teal-500/10 px-2 py-1.5 text-[10.5px] font-medium text-teal-700 transition hover:bg-teal-500/20 dark:text-teal-300"
+              >
+                {t({ zh: '一键评估报告 (.html)', en: 'Assessment Report (.html)' })}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const { script } = buildScenePymolScript()
+                  const name = useMolStore.getState().structures[0]?.name || 'molvision'
+                  const blob = new Blob([script], { type: 'text/plain;charset=utf-8' })
+                  const url = URL.createObjectURL(blob)
+                  const a = document.createElement('a')
+                  a.href = url
+                  a.download = `${name}-pymol.pml`
+                  a.click()
+                  setTimeout(() => URL.revokeObjectURL(url), 5000)
+                }}
+                className="rounded border border-border/70 bg-muted/40 px-2 py-1.5 font-mono text-[10.5px] font-medium text-foreground/90 transition hover:bg-muted"
+              >
+                {t({ zh: 'PyMOL 脚本 (.pml)', en: 'PyMOL Script (.pml)' })}
+              </button>
+            </div>
+          </div>
         </>
       )}
 

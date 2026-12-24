@@ -358,6 +358,8 @@ export class MolEngine {
   private poreGroup = new THREE.Group()
   // V4-B：原位点突变 3D 侧链叠加层与空间碰撞虚线（mutate 命令）
   private mutantGroup = new THREE.Group()
+  private waterMetalGroup = new THREE.Group()
+  private dockingGroup = new THREE.Group()
   // 全模型空间碰撞（Clashscore）3D 标示层：碰撞虚线 + MolProbity 风格重叠环
   private clashGroup = new THREE.Group()
   // 全蛋白稳定化相互作用网络 3D 叠加层：二硫键（金黄实棒）/ 盐桥（紫虚线）/ π-π 堆积（青虚线+环心球）
@@ -567,6 +569,8 @@ export class MolEngine {
     this.scene.add(this.contactGroup)
     this.scene.add(this.poreGroup)
     this.scene.add(this.mutantGroup)
+    this.scene.add(this.waterMetalGroup)
+    this.scene.add(this.dockingGroup)
     this.scene.add(this.clashGroup)
     this.scene.add(this.interactionNetGroup)
     this.scene.add(this.membraneGroup)
@@ -2768,6 +2772,127 @@ export class MolEngine {
         this.mutantGroup.add(line)
       }
     }
+  }
+
+  /** 渲染口袋水分子桥连氢键与金属配位几何 3D 叠加层 */
+  setWaterMetalOverlay(overlay: {
+    segments: Array<{ from: [number, number, number]; to: [number, number, number]; color: string }>
+    markers: Array<{ pos: [number, number, number]; color: string; radius?: number }>
+  } | null): void {
+    this.clearGroupChildren(this.waterMetalGroup)
+    if (!overlay) {
+      this.renderOnce()
+      return
+    }
+    for (const m of overlay.markers) {
+      const geo = new THREE.SphereGeometry(m.radius ?? 0.32, 16, 12)
+      const mat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(m.color),
+        roughness: 0.3,
+        metalness: 0.15,
+        transparent: true,
+        opacity: 0.85,
+      })
+      const mesh = new THREE.Mesh(geo, mat)
+      mesh.position.set(m.pos[0], m.pos[1], m.pos[2])
+      this.waterMetalGroup.add(mesh)
+    }
+    for (const seg of overlay.segments) {
+      const geo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(seg.from[0], seg.from[1], seg.from[2]),
+        new THREE.Vector3(seg.to[0], seg.to[1], seg.to[2]),
+      ])
+      const mat = new THREE.LineDashedMaterial({
+        color: new THREE.Color(seg.color),
+        dashSize: 0.24,
+        gapSize: 0.14,
+        transparent: true,
+        opacity: 0.92,
+        depthTest: false,
+      })
+      const line = new THREE.Line(geo, mat)
+      line.computeLineDistances()
+      line.renderOrder = 8
+      this.waterMetalGroup.add(line)
+    }
+    this.renderOnce()
+  }
+
+  /** 渲染分子对接当前选中位姿的 3D 球棍模型 + 氢键/碰撞虚线 */
+  setDockingPoseOverlay(pose: {
+    atoms: Array<{ x: number; y: number; z: number; element: string }>
+    bonds: Array<[number, number]>
+    hbonds?: Array<{ from: [number, number, number]; to: [number, number, number] }>
+    clashes?: Array<{ from: [number, number, number]; to: [number, number, number] }>
+  } | null): void {
+    this.clearGroupChildren(this.dockingGroup)
+    if (!pose || pose.atoms.length === 0) {
+      this.renderOnce()
+      return
+    }
+    const elColor = (el: string): number => {
+      const u = el.toUpperCase()
+      if (u === 'N') return 0x2563eb
+      if (u === 'O') return 0xef4444
+      if (u === 'S') return 0xeab308
+      if (u === 'P') return 0xf97316
+      if (u === 'F' || u === 'CL') return 0x22c55e
+      if (u === 'BR') return 0x991b1b
+      if (u === 'H') return 0xe2e8f0
+      return 0x14b8a6 // 亮青色碳骨架以区别原配体
+    }
+    const upVec = new THREE.Vector3(0, 1, 0)
+    for (const a of pose.atoms) {
+      if (a.element.toUpperCase() === 'H') continue
+      const geo = new THREE.SphereGeometry(0.24, 16, 12)
+      const mat = new THREE.MeshStandardMaterial({
+        color: elColor(a.element),
+        roughness: 0.32,
+        metalness: 0.08,
+      })
+      const mesh = new THREE.Mesh(geo, mat)
+      mesh.position.set(a.x, a.y, a.z)
+      this.dockingGroup.add(mesh)
+    }
+    for (const [i, j] of pose.bonds) {
+      const a = pose.atoms[i]
+      const b = pose.atoms[j]
+      if (!a || !b || a.element.toUpperCase() === 'H' || b.element.toUpperCase() === 'H') continue
+      const v0 = new THREE.Vector3(a.x, a.y, a.z)
+      const v1 = new THREE.Vector3(b.x, b.y, b.z)
+      const diff = new THREE.Vector3().subVectors(v1, v0)
+      const len = diff.length()
+      if (len < 1e-4) continue
+      const geo = new THREE.CylinderGeometry(0.13, 0.13, len, 12)
+      const mat = new THREE.MeshStandardMaterial({ color: 0x0d9488, roughness: 0.35, metalness: 0.05 })
+      const cyl = new THREE.Mesh(geo, mat)
+      cyl.position.addVectors(v0, v1).multiplyScalar(0.5)
+      cyl.quaternion.setFromUnitVectors(upVec, diff.normalize())
+      this.dockingGroup.add(cyl)
+    }
+    for (const hb of pose.hbonds ?? []) {
+      const geo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(hb.from[0], hb.from[1], hb.from[2]),
+        new THREE.Vector3(hb.to[0], hb.to[1], hb.to[2]),
+      ])
+      const mat = new THREE.LineDashedMaterial({ color: 0x06b6d4, dashSize: 0.22, gapSize: 0.14, depthTest: false })
+      const line = new THREE.Line(geo, mat)
+      line.computeLineDistances()
+      line.renderOrder = 9
+      this.dockingGroup.add(line)
+    }
+    for (const cl of pose.clashes ?? []) {
+      const geo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(cl.from[0], cl.from[1], cl.from[2]),
+        new THREE.Vector3(cl.to[0], cl.to[1], cl.to[2]),
+      ])
+      const mat = new THREE.LineDashedMaterial({ color: 0xef4444, dashSize: 0.18, gapSize: 0.12, depthTest: false })
+      const line = new THREE.Line(geo, mat)
+      line.computeLineDistances()
+      line.renderOrder = 10
+      this.dockingGroup.add(line)
+    }
+    this.renderOnce()
   }
 
   /**
@@ -6933,6 +7058,8 @@ export class MolEngine {
     this.symmetryGroups.clear()
     this.clearGroupChildren(this.poreGroup)
     this.clearGroupChildren(this.mutantGroup)
+    this.clearGroupChildren(this.waterMetalGroup)
+    this.clearGroupChildren(this.dockingGroup)
     this.clearGroupChildren(this.clashGroup)
     this.clearGroupChildren(this.interactionNetGroup)
     this.clearGroupChildren(this.membraneGroup)
