@@ -6,6 +6,7 @@ import { ChevronDown, ChevronRight, Layers, Sparkles, RotateCcw } from 'lucide-r
 import { toast } from 'sonner'
 import { dataRegistry, engineRef, useMolStore } from '@/lib/molecular/store'
 import { fitMembranePlane, useMembraneFitStore } from '@/lib/molecular/membrane-fit'
+import { runHeavyTask } from '@/lib/molecular/heavy-scheduler'
 import { useI18n, tt } from '@/i18n'
 import { cn } from '@/lib/utils'
 
@@ -25,9 +26,9 @@ export function MembraneSection() {
   if (!data) return null
   const activeFit = fit && fit.structureId === activeId ? fit : null
 
-  const runFit = () => {
+  const runFit = async () => {
     if (!activeId || !data) return
-    const res = fitMembranePlane(activeId, data)
+    const res = await runHeavyTask(() => fitMembranePlane(activeId, data))
     if (!res.ok) {
       toast.error(res.error)
       return

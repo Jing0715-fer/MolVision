@@ -19,6 +19,7 @@ import { buildScenePymolScript } from './pml-export'
 import { buildStructuralAssessmentHtml } from './assessment-report'
 import { analyzeWaterAndMetals, useWaterMetalStore } from './water-metal'
 import { generateDemoDockingPoses, useDockingStore } from './docking'
+import { analyzeGlycans, useGlycanStore } from './glycans'
 import { usePoreStore } from './pore-store'
 import { useContactStore } from './contacts-store'
 import { useSasaStore } from './sasa-store'
@@ -3838,6 +3839,35 @@ export function runCommand(raw: string): void {
       }))
     }
     return ok(tt({ zh: '用法：docking demo | docking <位姿编号> | docking off（或在分析面板上传 .sdf / .mol2 / .pdbqt）', en: 'Usage: docking demo | docking <pose#> | docking off (or load .sdf/.mol2/.pdbqt in Analysis panel)' }))
+  }
+
+  if (cmd === 'glycans' || cmd === 'glycan') {
+    const sid = s.activeId
+    if (!sid) return err(tt({ zh: '没有加载结构', en: 'No structure loaded' }))
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    if (arg1 === 'off' || arg1 === 'clear') {
+      useGlycanStore.getState().clear()
+      engineRef.current?.setGlycanOverlay(null)
+      return ok(tt({ zh: '已关闭 SNFG 3D 糖基化符号显示', en: 'SNFG 3D glycan symbols off' }))
+    }
+    const data = dataRegistry.get(sid)
+    if (!data) return err(tt({ zh: '未找到结构数据', en: 'Structure data not found' }))
+    const rep = analyzeGlycans(sid, data)
+    useGlycanStore.getState().setReport(rep)
+    useGlycanStore.getState().setShowSnfg(true)
+    engineRef.current?.setGlycanOverlay(
+      rep.nodes.length > 0
+        ? { nodes: rep.nodes.map((n) => ({ center: n.center, shape: n.shape, color: n.color })), links: rep.links }
+        : null,
+    )
+    return ok(tt({
+      zh: rep.nodes.length > 0
+        ? `SNFG 糖基化检测完成（${rep.ms}ms）：共 ${rep.nodes.length} 个单糖残基，聚合为 ${rep.trees.length} 条糖链（${rep.trees.slice(0, 3).map((t) => t.id).join(', ')}）`
+        : '当前结构未检出标准糖基化残基（如 NAG / MAN / FUC / GAL / SIA）',
+      en: rep.nodes.length > 0
+        ? `SNFG glycans (${rep.ms}ms): ${rep.nodes.length} monosaccharides across ${rep.trees.length} trees (${rep.trees.slice(0, 3).map((t) => t.id).join(', ')})`
+        : 'No standard glycan residues detected',
+    }))
   }
 
   if (cmd === 'locres' || cmd === 'localres') {

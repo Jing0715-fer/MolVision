@@ -360,6 +360,7 @@ export class MolEngine {
   private mutantGroup = new THREE.Group()
   private waterMetalGroup = new THREE.Group()
   private dockingGroup = new THREE.Group()
+  private glycanGroup = new THREE.Group()
   // 全模型空间碰撞（Clashscore）3D 标示层：碰撞虚线 + MolProbity 风格重叠环
   private clashGroup = new THREE.Group()
   // 全蛋白稳定化相互作用网络 3D 叠加层：二硫键（金黄实棒）/ 盐桥（紫虚线）/ π-π 堆积（青虚线+环心球）
@@ -571,6 +572,7 @@ export class MolEngine {
     this.scene.add(this.mutantGroup)
     this.scene.add(this.waterMetalGroup)
     this.scene.add(this.dockingGroup)
+    this.scene.add(this.glycanGroup)
     this.scene.add(this.clashGroup)
     this.scene.add(this.interactionNetGroup)
     this.scene.add(this.membraneGroup)
@@ -2891,6 +2893,54 @@ export class MolEngine {
       line.computeLineDistances()
       line.renderOrder = 10
       this.dockingGroup.add(line)
+    }
+    this.renderOnce()
+  }
+
+  /** 渲染 N/O-糖基化标准 SNFG 3D 几何符号（蓝立方体/绿球/红锥/紫八面体）与糖苷键连接柱 */
+  setGlycanOverlay(overlay: {
+    nodes: Array<{ center: [number, number, number]; shape: 'cube' | 'sphere' | 'cone' | 'diamond'; color: string }>
+    links: Array<{ from: [number, number, number]; to: [number, number, number]; kind: 'glycosidic' | 'protein-link' }>
+  } | null): void {
+    this.clearGroupChildren(this.glycanGroup)
+    if (!overlay || overlay.nodes.length === 0) {
+      this.renderOnce()
+      return
+    }
+    const upVec = new THREE.Vector3(0, 1, 0)
+    for (const nd of overlay.nodes) {
+      let geo: THREE.BufferGeometry
+      if (nd.shape === 'cube') geo = new THREE.BoxGeometry(1.85, 1.85, 1.85)
+      else if (nd.shape === 'cone') geo = new THREE.ConeGeometry(1.15, 2.0, 16)
+      else if (nd.shape === 'diamond') geo = new THREE.OctahedronGeometry(1.25)
+      else geo = new THREE.SphereGeometry(1.08, 20, 16)
+      const mat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(nd.color),
+        roughness: 0.3,
+        metalness: 0.08,
+        transparent: true,
+        opacity: 0.92,
+      })
+      const mesh = new THREE.Mesh(geo, mat)
+      mesh.position.set(nd.center[0], nd.center[1], nd.center[2])
+      this.glycanGroup.add(mesh)
+    }
+    for (const lk of overlay.links) {
+      const v0 = new THREE.Vector3(lk.from[0], lk.from[1], lk.from[2])
+      const v1 = new THREE.Vector3(lk.to[0], lk.to[1], lk.to[2])
+      const diff = new THREE.Vector3().subVectors(v1, v0)
+      const len = diff.length()
+      if (len < 1e-4) continue
+      const geo = new THREE.CylinderGeometry(0.24, 0.24, len, 12)
+      const mat = new THREE.MeshStandardMaterial({
+        color: lk.kind === 'protein-link' ? 0x64748b : 0x94a3b8,
+        roughness: 0.45,
+        metalness: 0.05,
+      })
+      const cyl = new THREE.Mesh(geo, mat)
+      cyl.position.addVectors(v0, v1).multiplyScalar(0.5)
+      cyl.quaternion.setFromUnitVectors(upVec, diff.normalize())
+      this.glycanGroup.add(cyl)
     }
     this.renderOnce()
   }
@@ -7060,6 +7110,7 @@ export class MolEngine {
     this.clearGroupChildren(this.mutantGroup)
     this.clearGroupChildren(this.waterMetalGroup)
     this.clearGroupChildren(this.dockingGroup)
+    this.clearGroupChildren(this.glycanGroup)
     this.clearGroupChildren(this.clashGroup)
     this.clearGroupChildren(this.interactionNetGroup)
     this.clearGroupChildren(this.membraneGroup)

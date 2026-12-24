@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react'
 import { ChevronDown, ChevronRight, Download, Droplet, Eye, EyeOff, Play, Sparkles, Trash2 } from 'lucide-react'
 import { dataRegistry, engineRef, useMolStore } from '@/lib/molecular/store'
 import { analyzeWaterAndMetals, exportWaterMetalCsv, useWaterMetalStore, type WaterMetalReport } from '@/lib/molecular/water-metal'
+import { runHeavyTask } from '@/lib/molecular/heavy-scheduler'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 
@@ -47,11 +48,11 @@ export function WaterMetalSection() {
     syncOverlay(report, showOverlay)
   }, [report, showOverlay])
 
-  const handleAnalyze = () => {
+  const handleAnalyze = async () => {
     if (!activeId) return
     const data = dataRegistry.get(activeId)
     if (!data) return
-    const rep = analyzeWaterAndMetals(activeId, data)
+    const rep = await runHeavyTask(() => analyzeWaterAndMetals(activeId, data))
     setReport(rep)
     setShowOverlay(true)
     setOpen(true)

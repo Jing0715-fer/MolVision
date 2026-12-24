@@ -2,6 +2,17 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [5.5.0] — 2026-12-24
+
+Adds **N/O-glycosylation SNFG 3D geometric symbol rendering (`glycans`)**, a **global 2-slot non-blocking async heavy-task scheduler**, and a **zero-dependency v5.x core regression & integrity smoke-test script (`scripts/smoke-v5.mjs`)**.
+
+### N/O-Glycosylation SNFG 3D Symbols & Tree Topology
+- **SNFG 3D Glycan Engine & Overlay (`glycans.ts`, `GlycanSection.tsx`, `engine.ts`, `AnalysisPanel.tsx`, `assessment-report.ts`, `commands.ts`, `route.ts`)**: automatically detects standard monosaccharides (`NAG / NDG / BMA / MAN / FUC / GAL / GLC / SIA / NGA / XYS`), glycosidic linkages, and covalent protein attachment sites (`ASN` N-linked / `SER` & `THR` O-linked), groups them into glycan trees, renders official 3D SNFG geometric symbols (blue cube GlcNAc, green sphere Man, red cone Fuc, yellow sphere Gal, purple octahedron Neu5Ac) + linker cylinders in `glycanGroup`, integrates into the HTML Structural Assessment Report, and exposes `glycans [on|off]`.
+
+### Non-Blocking Heavy-Task Scheduler & Regression Smoke Suite
+- **2-Slot Async Scheduler (`heavy-scheduler.ts`)**: provides `requestAnimationFrame` paint-frame yielding and a 2-slot concurrency gate wired across `GlycanSection`, `MembraneSection`, `AntibodySection`, `WaterMetalSection`, and `MultiCompareSection` to keep large complexes responsive.
+- **v5.x Core Regression Smoke Check (`scripts/smoke-v5.mjs`)**: standalone zero-dependency verification script checking all 23 v5.1–v5.5 modules, panel mounts, CLI/Agent whitelist parity, 3D overlay disposal, and optional `--live` dev-server health check.
+
 ## [5.4.0] — 2026-12-24
 
 Adds **multi-pose Docking Pose Browser (`.sdf` / `.mol2` / Vina `.pdbqt`)**, **pocket water-bridge network & metal coordination geometry diagnostics**, **one-click standalone HTML Structural Assessment Report**, and **PyMOL `.pml` scene & workflow export** — still with zero extra npm dependencies.

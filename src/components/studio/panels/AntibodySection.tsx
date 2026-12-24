@@ -6,6 +6,7 @@ import { ChevronDown, ChevronRight, Shield, Crosshair, Sparkles, Trash2 } from '
 import { toast } from 'sonner'
 import { dataRegistry, useMolStore } from '@/lib/molecular/store'
 import { annotateAntibody, useAntibodyStore } from '@/lib/molecular/antibody'
+import { runHeavyTask } from '@/lib/molecular/heavy-scheduler'
 import { useI18n, tt } from '@/i18n'
 
 export function AntibodySection() {
@@ -23,9 +24,9 @@ export function AntibodySection() {
   if (!data) return null
   const activeReport = report && report.structureId === activeId ? report : null
 
-  const runAnnotate = () => {
+  const runAnnotate = async () => {
     if (!activeId || !data) return
-    const res = annotateAntibody(activeId, data)
+    const res = await runHeavyTask(() => annotateAntibody(activeId, data))
     if (!res.ok) {
       toast.info(res.error)
       return

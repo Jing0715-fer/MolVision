@@ -7,6 +7,7 @@ import { useMembraneFitStore } from './membrane-fit'
 import { useAntibodyStore } from './antibody'
 import { useWaterMetalStore } from './water-metal'
 import { useDockingStore } from './docking'
+import { useGlycanStore } from './glycans'
 import { useMultiCompareStore } from './multi-compare'
 import { computeRama } from './rama'
 import { buildScenePymolScript } from './pml-export'
@@ -33,6 +34,7 @@ export function buildStructuralAssessmentHtml(opts?: { title?: string }): {
   const abReport = useAntibodyStore.getState().report
   const wmReport = useWaterMetalStore.getState().report
   const dock = useDockingStore.getState()
+  const glycan = useGlycanStore.getState().report
   const multi = useMultiCompareStore.getState().result
 
   const rama = activeData ? computeRama(activeData) : null
@@ -96,10 +98,12 @@ export function buildStructuralAssessmentHtml(opts?: { title?: string }): {
     `)
   }
 
-  // 4. Membrane Fit & Antibody CDR
-  if (memFit || abReport) {
+  // 4. Membrane Fit, Antibody CDR & N/O-Glycans
+  const hasGlycan = Boolean(glycan && glycan.nodes.length > 0)
+  if (memFit || abReport || hasGlycan) {
     if (memFit) sectionsIncluded.push('Membrane Fit')
     if (abReport) sectionsIncluded.push('Antibody CDR')
+    if (hasGlycan) sectionsIncluded.push('Glycan SNFG')
     bodyBlocks.push(`
       <section class="card">
         <h2>4. Specialized Structural Annotations</h2>
@@ -114,6 +118,16 @@ export function buildStructuralAssessmentHtml(opts?: { title?: string }): {
             <thead><tr><th>CDR Loop</th><th>Chain</th><th>Range</th><th>Sequence</th><th>Ag Contacts (≤4.5 Å)</th></tr></thead>
             <tbody>
               ${abReport.chains.flatMap((ch) => ch.cdrs).map((c) => `<tr><td><strong>${esc(c.name)}</strong></td><td>${esc(c.chainId)}</td><td>${c.startResSeq}–${c.endResSeq}</td><td class="mono">${esc(c.sequence)}</td><td>${c.antigenContacts}</td></tr>`).join('')}
+            </tbody>
+          </table>
+        ` : ''}
+        ${hasGlycan && glycan ? `
+          <h3>N/O-Glycosylation SNFG Trees (${esc(glycan.structureName)})</h3>
+          <p class="meta">Monosaccharides: <strong>${glycan.nodes.length}</strong> · Glycan trees: <strong>${glycan.trees.length}</strong></p>
+          <table>
+            <thead><tr><th>Site / Tree</th><th>Linkage</th><th>Sugars</th><th>Composition</th></tr></thead>
+            <tbody>
+              ${glycan.trees.map((tr) => `<tr><td class="mono"><strong>${esc(tr.id)}</strong></td><td>${esc(tr.linkageType)}</td><td class="mono">${tr.nodes.length}</td><td class="mono">${esc(tr.composition)}</td></tr>`).join('')}
             </tbody>
           </table>
         ` : ''}
