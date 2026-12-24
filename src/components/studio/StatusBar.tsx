@@ -149,6 +149,16 @@ function PerfBadges() {
         </span>
       )}
 
+      {/* v6.3-A：交互期动态 LOD 徽章（拖拽/滚轮时临时旁路后处理与高像素比，松手 150ms 无损恢复） */}
+      {perf.lodActive && (
+        <span
+          className="status-val hidden shrink-0 items-center gap-1 font-semibold text-sky-400 md:flex"
+          title={t({ zh: '交互动态 LOD 已激活：拖拽期间临时旁路后处理并限幅像素比，松手 150ms 后自动恢复全画质（perf lod off 可关闭）', en: 'Interactive LOD active: post-processing bypassed & pixel ratio capped while dragging; restores 150ms after release (perf lod off to disable)' })}
+        >
+          LOD
+        </span>
+      )}
+
       {/* 性能指示器（FPS 分级配色：≥55 绿 / ≥30 琥珀 / <30 红 —— 真实仪表语义，保留分级色） */}
       {showFps && perf.fps > 0 && (
         <span
@@ -158,7 +168,7 @@ function PerfBadges() {
               : perf.fps >= 30 ? 'text-amber-400'
                 : 'text-red-400',
           )}
-          title={t({ zh: `帧耗时 ${perf.frameMs.toFixed(1)}ms · 几何体 ${perf.geometries} · 纹理 ${perf.textures}（fps on|off 切换）`, en: `Frame time ${perf.frameMs.toFixed(1)}ms · ${perf.geometries} geometries · ${perf.textures} textures (toggle with fps on|off)` })}
+          title={t({ zh: `帧耗时 ${perf.frameMs.toFixed(1)}ms · 几何体 ${perf.geometries} · 纹理 ${perf.textures} · 原子 ${perf.totalAtoms.toLocaleString()} · 负载 ${perf.pressure}（fps on|off 切换）`, en: `Frame time ${perf.frameMs.toFixed(1)}ms · ${perf.geometries} geometries · ${perf.textures} textures · ${perf.totalAtoms.toLocaleString()} atoms · load ${perf.pressure} (toggle with fps on|off)` })}
         >
           <Gauge className="h-3 w-3" />
           {perf.fps < 10 ? perf.fps.toFixed(1) : perf.fps.toFixed(0)} fps

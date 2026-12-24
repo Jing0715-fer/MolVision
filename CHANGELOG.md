@@ -2,6 +2,19 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [6.3.0] — 2026-12-24
+
+Hardens WebGL2 interactivity for **large Cryo-EM complexes (≥30k–80k atoms) & dual-pass Swipe Compare** with dynamic interactive LOD and GPU telemetry, adds **1-click read-only 3D Review Delivery Bundles (`.molvision-delivery.json`) with expert sign-off receipts**, and upgrades **`molvision-bridge/v1`** with dual-revision PR Diff / sign-off receipts plus a **zero-dep typed host SDK (`bridge-client.ts`)**.
+
+### Large-Complex WebGL2 Interactive LOD & GPU Telemetry (v6.3-A)
+- **Interactive Dynamic LOD & Map Downsampling (`perf-lod.ts`, `perf-store.ts`, `engine.ts`, `StatusBar.tsx`, `commands.ts`, `perf-lod.test.ts`, `smoke-v5.mjs`)**: automatically bypasses post-processing (`SSAO`/`Outline`, keeping `EffectComposer` warm) and caps pixel ratio (`1.0` for ≥30k atoms or Swipe dual-pass, `0.75` for ≥80k atoms) while dragging/zooming, restoring full fidelity 150ms after release without mutating saved user settings; wraps `marchingCubes` with `marchingCubesLod` (`stride=2` coarse preview for >4M-voxel maps while dragging); exposes `setInteractiveLodEnabled`, `getGpuTelemetry`, a status-bar `LOD` badge, and `perf lod [on|off]` + enriched `perf status`.
+
+### One-Click Read-Only 3D Review Delivery Bundle & Sign-Off (v6.3-B)
+- **Self-Contained Delivery Bundle & Sign-Off Receipts (`delivery-bundle.ts`, `AnnotationOverlay.tsx`, `share-link.ts`, `ReviewSection.tsx`, `assessment-report.ts`, `commands/v5-analysis.ts`, `delivery-bundle.test.ts`)**: bundles Auto-QC receipts, 3D Revision Diff hunks/approvals, and 3D Review pins into `.molvision-delivery.json` (`review deliver` / `diff deliver` / `Deliver` button; auto-detected on import); supports `?mode=review&readonly=1` read-only review mode with an inline **Sign Off** popover (`Approve` / `Request Changes` + downloadable `.molvision-signoff.json`); upgrades offline HTML assessment reports with Auto-QC Gate, 3D Revision Diff, and Review/Sign-Off sections.
+
+### Upstream Platform Bridge Dual-Revision Diff & Host SDK (v6.3-C)
+- **Bridge v1 PR Diff, Sign-Off Events & Typed Host SDK (`bridge.ts`, `bridge-client.ts`, `public/bridge-demo.html`, `bridge.test.ts`, `smoke-v5.mjs`)**: extends `MolVisionBundleV1` with `headReceptor`, `autoDiff`, `autoSwipe`, and `readOnly`; adds inbound `RUN_DIFF` & `SET_SWIPE` and outbound `DIFF_COMPLETED` & `REVIEW_SIGNED_OFF`; ships zero-dep `createMolVisionBridge` + `buildBridgeLaunchUrl` host SDK and upgrades `public/bridge-demo.html` with 1-click dual-revision PR Diff + Swipe & live sign-off receipt cards.
+
 ## [6.2.0] — 2026-12-24
 
 Adds a **GitHub PR-style 3D Revision Diff workbench (`diff`)** for comparing two structure revisions (**Base A vs. Head B**) with residue-level regressed/fixed/moved hunks, plus a **single-WebGL-context `setScissor` 3D Swipe Curtain** for interactive horizontal split-screen inspection — still with zero extra npm dependencies.

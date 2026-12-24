@@ -1146,15 +1146,28 @@ export function runCommand(raw: string): void {
       const restored = engineRef.current?.perfManualRestore()
       return restored ? ok(tt({ zh: '已恢复降级前的画质设置（后处理 / 像素比）', en: 'Quality restored to pre-degrade values (post-processing / pixel ratio)' })) : ok(tt({ zh: '当前无降级基线，画质保持现状', en: 'No degrade baseline — quality unchanged' }))
     }
+    if (arg === 'lod') {
+      const sub = (parts[2] ?? 'on').toLowerCase()
+      const enable = sub !== 'off'
+      engineRef.current?.setInteractiveLodEnabled(enable)
+      return ok(tt({
+        zh: enable
+          ? '交互动态 LOD 已开启：≥30k 原子或 3D 卷帘对比拖拽期间临时旁路后处理并限幅像素比，松手 150ms 无损恢复'
+          : '交互动态 LOD 已关闭：拖拽期间保持全画质后处理与原始像素比',
+        en: enable
+          ? 'Interactive LOD enabled: bypasses post-processing and caps pixel ratio while dragging ≥30k-atom complexes or Swipe compare (restores after 150ms)'
+          : 'Interactive LOD disabled: full post-processing and native pixel ratio kept during camera drag',
+      }))
+    }
     if (arg === 'status') {
       const st = engineRef.current?.perfStatus()
       if (!st) return err(tt({ zh: '引擎未初始化', en: 'Engine not initialized' }))
       return ok(tt({
-        zh: `自动性能模式：${st.autoPerf ? '开' : '关'} · 当前帧率 ${st.fps ? st.fps.toFixed(1) : '—'} fps · ${st.degraded ? '降级中（后处理已关、像素比 ×0.6）' : '正常'}${st.autoPerf ? '（perf off / perf restore 可随时手动干预）' : ''}`,
-        en: `Auto performance mode: ${st.autoPerf ? 'on' : 'off'} · current ${st.fps ? st.fps.toFixed(1) : '—'} fps · ${st.degraded ? 'degraded (post-processing off, pixel ratio ×0.6)' : 'normal'}${st.autoPerf ? ' (perf off / perf restore to intervene anytime)' : ''}`,
+        zh: `自动性能模式：${st.autoPerf ? '开' : '关'} · 交互 LOD：${st.lodEnabled ? '开' : '关'}${st.lodActive ? '（激活）' : ''} · ${st.fps ? st.fps.toFixed(1) : '—'} fps · 原子 ${st.totalAtoms.toLocaleString()} · GPU 几何体 ${st.geometries} / 纹理 ${st.textures}（负载 ${st.pressure}） · ${st.degraded ? '降级中' : '正常'}`,
+        en: `Auto perf: ${st.autoPerf ? 'on' : 'off'} · Interactive LOD: ${st.lodEnabled ? 'on' : 'off'}${st.lodActive ? ' (active)' : ''} · ${st.fps ? st.fps.toFixed(1) : '—'} fps · ${st.totalAtoms.toLocaleString()} atoms · GPU geo ${st.geometries} / tex ${st.textures} (load ${st.pressure}) · ${st.degraded ? 'degraded' : 'normal'}`,
       }))
     }
-    return err(tt({ zh: '用法：perf on|off|status|restore', en: 'Usage: perf on|off|status|restore' }))
+    return err(tt({ zh: '用法：perf on|off|status|restore|lod [on|off]', en: 'Usage: perf on|off|status|restore|lod [on|off]' }))
   }
 
   if (cmd === 'label') {

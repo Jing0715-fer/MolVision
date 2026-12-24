@@ -3,9 +3,10 @@
 // 3D→2D 空间投影评审便签悬浮徽章层 + 评审导览模式顶部悬浮条
 import { useEffect, useState } from 'react'
 import * as THREE from 'three'
-import { ChevronLeft, ChevronRight, MapPin, X } from 'lucide-react'
+import { CheckCircle2, ChevronLeft, ChevronRight, Download, Lock, MapPin, X } from 'lucide-react'
 import { engineRef } from '@/lib/molecular/store'
 import { useAnnotationStore, type AnnotationCategory } from '@/lib/molecular/annotations'
+import { useDeliveryStore, type SignOffDecision } from '@/lib/molecular/delivery-bundle'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 
@@ -39,8 +40,17 @@ export function AnnotationOverlay() {
   const setReviewMode = useAnnotationStore((s) => s.setReviewMode)
   const flyToPin = useAnnotationStore((s) => s.flyToPin)
   const stepPin = useAnnotationStore((s) => s.stepPin)
+  const authorName = useAnnotationStore((s) => s.authorName)
+  const readOnlyReview = useDeliveryStore((s) => s.readOnlyReview)
+  const lastSignOff = useDeliveryStore((s) => s.lastSignOff)
+  const setReadOnlyReview = useDeliveryStore((s) => s.setReadOnlyReview)
+  const submitSignOff = useDeliveryStore((s) => s.submitSignOff)
 
   const [pins, setPins] = useState<ProjectedPin[]>([])
+  const [signOpen, setSignOpen] = useState(false)
+  const [reviewer, setReviewer] = useState(authorName || 'Reviewer')
+  const [decision, setDecision] = useState<SignOffDecision>('approved')
+  const [signComment, setSignComment] = useState('')
 
   useEffect(() => {
     hydrate()
@@ -97,48 +107,123 @@ export function AnnotationOverlay() {
 
   return (
     <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
-      {/* 只读评审导览模式顶部悬浮条 */}
+      {/* 只读评审导览模式顶部悬浮条 + v6.3-B 专家签收浮层 */}
       {reviewMode && (
-        <div className="pointer-events-auto absolute left-1/2 top-3 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-rose-500/40 bg-slate-900/88 px-3 py-1 text-[11px] text-slate-100 shadow-lg backdrop-blur-md">
-          <span className="flex items-center gap-1 font-semibold text-rose-400">
-            <MapPin className="h-3.5 w-3.5" />
-            {t({ zh: '评审导览模式', en: 'Review Mode' })}
-          </span>
-          <span className="h-3 w-px bg-white/20" />
-          <span className="font-mono text-[10px] text-slate-300">
-            {openCnt}/{annotations.length} {t({ zh: '待解决', en: 'open' })}
-          </span>
-          {annotations.length > 0 && (
-            <>
-              <button
-                type="button"
-                onClick={() => stepPin(-1)}
-                title={t({ zh: '上一条批注', en: 'Previous pin' })}
-                className="rounded-full p-0.5 text-slate-200 hover:bg-white/15"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </button>
-              <span className="max-w-[160px] truncate text-[10.5px] font-medium text-white">
-                {activePin ? `#${activeIdx + 1} ${activePin.title}` : t({ zh: '点击切换批注', en: 'Step pins' })}
-              </span>
-              <button
-                type="button"
-                onClick={() => stepPin(1)}
-                title={t({ zh: '下一条批注', en: 'Next pin' })}
-                className="rounded-full p-0.5 text-slate-200 hover:bg-white/15"
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </>
+        <div className="pointer-events-auto absolute left-1/2 top-3 z-30 flex -translate-x-1/2 flex-col items-center gap-1.5">
+          <div className="flex items-center gap-2 rounded-full border border-rose-500/40 bg-slate-900/88 px-3 py-1 text-[11px] text-slate-100 shadow-lg backdrop-blur-md">
+            <span className="flex items-center gap-1 font-semibold text-rose-400">
+              {readOnlyReview ? <Lock className="h-3 w-3 text-teal-400" /> : <MapPin className="h-3.5 w-3.5" />}
+              {readOnlyReview ? t({ zh: '只读审阅', en: 'Read-Only Review' }) : t({ zh: '评审导览模式', en: 'Review Mode' })}
+            </span>
+            <span className="h-3 w-px bg-white/20" />
+            <span className="font-mono text-[10px] text-slate-300">
+              {openCnt}/{annotations.length} {t({ zh: '待解决', en: 'open' })}
+            </span>
+            {annotations.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => stepPin(-1)}
+                  title={t({ zh: '上一条批注', en: 'Previous pin' })}
+                  className="rounded-full p-0.5 text-slate-200 hover:bg-white/15"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <span className="max-w-[160px] truncate text-[10.5px] font-medium text-white">
+                  {activePin ? `#${activeIdx + 1} ${activePin.title}` : t({ zh: '点击切换批注', en: 'Step pins' })}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => stepPin(1)}
+                  title={t({ zh: '下一条批注', en: 'Next pin' })}
+                  className="rounded-full p-0.5 text-slate-200 hover:bg-white/15"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
+            <span className="h-3 w-px bg-white/20" />
+            <button
+              type="button"
+              onClick={() => setSignOpen((v) => !v)}
+              className={cn(
+                'flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold transition',
+                lastSignOff
+                  ? 'bg-emerald-500/25 text-emerald-300 hover:bg-emerald-500/35'
+                  : 'bg-teal-500/25 text-teal-200 hover:bg-teal-500/35',
+              )}
+            >
+              <CheckCircle2 className="h-3 w-3" />
+              {lastSignOff
+                ? (lastSignOff.decision === 'approved' ? t({ zh: '已批准', en: 'Approved' }) : t({ zh: '待修订', en: 'Changes Req' }))
+                : t({ zh: '签收', en: 'Sign Off' })}
+            </button>
+            <button
+              type="button"
+              onClick={() => { setSignOpen(false); setReadOnlyReview(false); setReviewMode(false) }}
+              title={t({ zh: '退出评审模式', en: 'Exit review mode' })}
+              className="ml-0.5 rounded-full p-0.5 text-slate-400 hover:bg-white/15 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {signOpen && (
+            <div className="w-72 rounded-lg border border-white/15 bg-slate-900/94 p-2.5 text-[11px] text-slate-100 shadow-xl backdrop-blur-md">
+              <div className="mb-1.5 flex items-center justify-between font-semibold text-teal-300">
+                <span>{t({ zh: '3D 交付验收签收', en: '3D Delivery Sign-Off' })}</span>
+                <button type="button" onClick={() => setSignOpen(false)} className="text-slate-400 hover:text-white"><X className="h-3 w-3" /></button>
+              </div>
+              <div className="mb-1.5 flex gap-1">
+                <button
+                  type="button"
+                  onClick={() => setDecision('approved')}
+                  className={cn('flex-1 rounded border py-1 text-[10px] font-medium', decision === 'approved' ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200' : 'border-white/15 text-slate-300')}
+                >
+                  {t({ zh: '批准通过', en: 'Approve' })}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDecision('changes-requested')}
+                  className={cn('flex-1 rounded border py-1 text-[10px] font-medium', decision === 'changes-requested' ? 'border-amber-400 bg-amber-500/25 text-amber-200' : 'border-white/15 text-slate-300')}
+                >
+                  {t({ zh: '要求修订', en: 'Request Changes' })}
+                </button>
+              </div>
+              <input
+                value={reviewer}
+                onChange={(e) => setReviewer(e.target.value)}
+                placeholder={t({ zh: '签收人姓名', en: 'Reviewer name' })}
+                className="mb-1.5 w-full rounded border border-white/15 bg-slate-950/80 px-2 py-1 text-[10.5px] text-white outline-none focus:border-teal-400"
+              />
+              <input
+                value={signComment}
+                onChange={(e) => setSignComment(e.target.value)}
+                placeholder={t({ zh: '签收备注（可选）', en: 'Sign-off note (optional)' })}
+                className="mb-2 w-full rounded border border-white/15 bg-slate-950/80 px-2 py-1 text-[10.5px] text-white outline-none focus:border-teal-400"
+              />
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const rec = submitSignOff({ reviewer, decision, comment: signComment })
+                    const blob = new Blob([JSON.stringify(rec, null, 2)], { type: 'application/json;charset=utf-8' })
+                    const url = URL.createObjectURL(blob)
+                    const a = document.createElement('a')
+                    a.href = url
+                    a.download = `molvision-signoff-${new Date().toISOString().slice(0, 10)}.json`
+                    a.click()
+                    setTimeout(() => URL.revokeObjectURL(url), 5000)
+                    setSignOpen(false)
+                  }}
+                  className="flex flex-1 items-center justify-center gap-1 rounded bg-teal-600 px-2 py-1 text-[10.5px] font-semibold text-white hover:bg-teal-500"
+                >
+                  <Download className="h-3 w-3" />
+                  {t({ zh: '确认签收并导出回执', en: 'Sign & Export Receipt' })}
+                </button>
+              </div>
+            </div>
           )}
-          <button
-            type="button"
-            onClick={() => setReviewMode(false)}
-            title={t({ zh: '退出评审模式', en: 'Exit review mode' })}
-            className="ml-0.5 rounded-full p-0.5 text-slate-400 hover:bg-white/15 hover:text-white"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
         </div>
       )}
 

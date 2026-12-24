@@ -1,5 +1,6 @@
 // 性能指示器状态（引擎每 500ms 上报；状态栏订阅渲染）
 import { create } from 'zustand'
+import type { GpuPressureLevel, InteractiveLodReason } from './perf-lod'
 
 export interface PerfSnapshot {
   fps: number
@@ -9,13 +10,21 @@ export interface PerfSnapshot {
   triangles: number
   geometries: number
   textures: number
+  totalAtoms?: number
+  pressure?: GpuPressureLevel
 }
 
 interface PerfState extends PerfSnapshot {
   /** 自动性能模式当前处于降级状态（后处理已临时关闭、像素比已降低） */
   degraded: boolean
+  /** v6.3-A：交互期动态 LOD 当前是否激活（拖拽/滚轮时临时关闭后处理与高像素比，松手 150ms 自动还原） */
+  lodActive: boolean
+  lodReason: InteractiveLodReason
+  totalAtoms: number
+  pressure: GpuPressureLevel
   set: (snap: PerfSnapshot) => void
   setDegraded: (v: boolean) => void
+  setLod: (active: boolean, reason: InteractiveLodReason) => void
 }
 
 export const usePerfStore = create<PerfState>()(set => ({
@@ -25,9 +34,18 @@ export const usePerfStore = create<PerfState>()(set => ({
   triangles: 0,
   geometries: 0,
   textures: 0,
+  totalAtoms: 0,
+  pressure: 'ok',
   degraded: false,
-  set: snap => set(snap),
+  lodActive: false,
+  lodReason: 'none',
+  set: snap => set(prev => ({
+    ...snap,
+    totalAtoms: snap.totalAtoms ?? prev.totalAtoms,
+    pressure: snap.pressure ?? prev.pressure,
+  })),
   setDegraded: v => set({ degraded: v }),
+  setLod: (lodActive, lodReason) => set({ lodActive, lodReason }),
 }))
 
 /** FPS 分级颜色（≥55 绿 / ≥30 琥珀 / <30 红） */

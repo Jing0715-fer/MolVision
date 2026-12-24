@@ -371,7 +371,7 @@ interface RevisionDiffState {
   setShiftThreshold: (v: number) => void
   run: (baseId?: string, headId?: string) => RevisionDiffReport | null
   setBlinkMode: (mode: 'both' | 'base' | 'head') => void
-  setSwipeActive: (active: boolean) => void
+  setSwipeActive: (active: boolean, split?: number) => void
   setSwipeSplit: (split: number) => void
   focusHunk: (hunkId: string) => void
   toggleApprove: (hunkId: string) => void
@@ -413,7 +413,7 @@ export const useRevisionDiffStore = create<RevisionDiffState>()((set, get) => ({
     st.setStructureVisible(rep.headId, blinkMode === 'both' || blinkMode === 'head')
   },
 
-  setSwipeActive: (active) => {
+  setSwipeActive: (active, nextSplit) => {
     const rep = get().report
     if (!active || !rep) {
       engineRef.current?.setSwipeCompare(null)
@@ -423,9 +423,11 @@ export const useRevisionDiffStore = create<RevisionDiffState>()((set, get) => ({
     const st = useMolStore.getState()
     st.setStructureVisible(rep.baseId, true)
     st.setStructureVisible(rep.headId, true)
-    const split = get().swipeSplit
+    const split = typeof nextSplit === 'number' && Number.isFinite(nextSplit)
+      ? Math.max(0.05, Math.min(0.95, nextSplit))
+      : get().swipeSplit
     engineRef.current?.setSwipeCompare({ baseId: rep.baseId, headId: rep.headId, split })
-    set({ swipeActive: true, blinkMode: 'both' })
+    set({ swipeActive: true, swipeSplit: split, blinkMode: 'both' })
   },
 
   setSwipeSplit: (split) => {

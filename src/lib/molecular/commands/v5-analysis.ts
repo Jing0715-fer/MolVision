@@ -18,6 +18,7 @@ import { analyzeWaterAndMetals, useWaterMetalStore } from '../water-metal'
 import { generateDemoDockingPoses, useDockingStore } from '../docking'
 import { analyzeGlycans, useGlycanStore } from '../glycans'
 import { useAnnotationStore } from '../annotations'
+import { buildDeliveryBundle, useDeliveryStore } from '../delivery-bundle'
 import { useQScoreStore } from '../qscore'
 import { buildSarCsv, useSarWorkbenchStore } from '../sar-workbench'
 import { useAutoQcStore, type AutoQcProfile } from '../auto-qc'
@@ -339,6 +340,28 @@ export function tryRunV5AnalysisCommand(ctx: CommandContext): boolean {
       }))
       return true
     }
+    if (arg1 === 'deliver') {
+      const bundle = buildDeliveryBundle({ readOnly: true })
+      downloadTextFile(
+        `molvision-delivery-${new Date().toISOString().slice(0, 10)}.molvision-delivery.json`,
+        JSON.stringify(bundle, null, 2),
+        'application/json;charset=utf-8',
+      )
+      ok(tt({
+        zh: `已导出只读 3D 审阅交付包（${bundle.annotations.length} 条便签 · Auto-QC ${bundle.autoQc ? bundle.autoQc.verdict.toUpperCase() : '无'} · Diff ${bundle.revisionDiff ? `${bundle.revisionDiff.hunks.length} 处` : '无'}）`,
+        en: `Exported read-only 3D delivery bundle (${bundle.annotations.length} pins · Auto-QC ${bundle.autoQc ? bundle.autoQc.verdict.toUpperCase() : 'none'} · Diff ${bundle.revisionDiff ? `${bundle.revisionDiff.hunks.length} hunks` : 'none'})`,
+      }))
+      return true
+    }
+    if (arg1 === 'readonly') {
+      const enable = arg2 !== 'off'
+      useDeliveryStore.getState().setReadOnlyReview(enable)
+      ok(tt({
+        zh: enable ? '已进入只读审阅签收模式（顶部导览条可点击「签收」）' : '已退出只读审阅模式',
+        en: enable ? 'Entered read-only review sign-off mode (click Sign Off on the top bar)' : 'Exited read-only review mode',
+      }))
+      return true
+    }
     if (arg1 === 'remap') {
       const res = aStore.remapPinsToActiveStructure()
       if (!res) { err(tt({ zh: '请先加载目标结构并至少保留 1 条 3D 批注', en: 'Load a target structure with at least 1 pin first' })); return true }
@@ -618,6 +641,16 @@ export function tryRunV5AnalysisCommand(ctx: CommandContext): boolean {
         'application/json;charset=utf-8',
       )
       ok(tt({ zh: `已导出 3D Revision Diff JSON（${rd.report.hunks.length} 处变更）`, en: `Exported 3D Revision Diff JSON (${rd.report.hunks.length} hunks)` }))
+      return true
+    }
+    if (arg1 === 'deliver') {
+      const bundle = buildDeliveryBundle({ readOnly: true })
+      downloadTextFile(
+        `molvision-delivery-${new Date().toISOString().slice(0, 10)}.molvision-delivery.json`,
+        JSON.stringify(bundle, null, 2),
+        'application/json;charset=utf-8',
+      )
+      ok(tt({ zh: `已导出含 3D Revision Diff 的只读交付包（${bundle.revisionDiff?.hunks.length ?? 0} 处变更 · ${bundle.annotations.length} 条便签）`, en: `Exported read-only delivery bundle with Revision Diff (${bundle.revisionDiff?.hunks.length ?? 0} hunks · ${bundle.annotations.length} pins)` }))
       return true
     }
     const st = useMolStore.getState()

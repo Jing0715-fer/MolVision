@@ -1,0 +1,112 @@
+// MolVision v6.3-C 零依赖宿主接入 SDK（供 Cryo-EM SPA 控制台、Target-Eval、MedChem LIMS 等外部平台直接引入）
+import {
+  BRIDGE_PROTOCOL,
+  type BridgeInboundMessage,
+  type BridgeOutboundMessage,
+  type MolVisionBundleV1,
+} from './bridge'
+import type { AutoQcProfile } from './auto-qc'
+
+export interface BridgeWindowLike {
+  postMessage: (message: unknown, targetOrigin: string) => void
+}
+
+export interface BridgeHostWindowLike {
+  addEventListener: (type: 'message', listener: (ev: MessageEvent) => void) => void
+  removeEventListener: (type: 'message', listener: (ev: MessageEvent) => void) => void
+}
+
+export interface MolVisionBridgeClientOptions {
+  /** 允许的 MolVision 目标 origin（默认 '*'，生产环境建议传入精确 origin） */
+  targetOrigin?: string
+  /** 用于单测注入的宿主 window 对象（默认 globalThis.window） */
+  hostWindow?: BridgeHostWindowLike
+}
+
+export interface MolVisionBridgeClient {
+  waitForReady: (timeoutMs?: number) => Promise<void>
+  loadBundle: (bundle: MolVisionBundleV1) => void
+  runAutoQc: (profile: AutoQcProfile) => void
+  runDiff: (opts?: { baseName?: string; headName?: string; swipe?: boolean }) => void
+  setSwipe: (active: boolean, split?: number) => void
+  setWorkspace: (workspace: string) => void
+  focusTarget: (selection: string, structureName?: string) => void
+  toggleLigands: (visibleIds: string[]) => void
+  on: (handler: (msg: BridgeOutboundMessage) => void) => () => void
+  destroy: () => void
+}
+
+/** 生成一键拉起 MolVision 的 `?bundle64=...` URL（可直接用于新标签页或 iframe src） */
+export function buildBridgeLaunchUrl(baseUrl: string, bundle: MolVisionBundleV1): string {
+  const json = JSON.stringify(bundle)
+  const b64 = typeof Buffer !== 'undefined'
+    ? Buffer.from(json, 'utf8').toString('base64')
+    : btoa(unescape(encodeURIComponent(json)))
+  const sep = baseUrl.includes('?') ? '&' : '?'
+  const ro = bundle.readOnly ? '&mode=review&readonly=1' : ''
+  return `${baseUrl}${sep}bundle64=${encodeURIComponent(b64)}${ro}`
+}
+
+/** 创建强类型 MolVision Bridge v1 宿主客户端 */
+export function createMolVisionBridge(
+  targetWindow: BridgeWindowLike,
+  opts?: MolVisionBridgeClientOptions,
+): MolVisionBridgeClient {
+  const targetOrigin = opts?.targetOrigin ?? '*'
+  const hostWin: BridgeHostWindowLike | undefined = opts?.hostWindow ?? (typeof window !== 'undefined' ? window : undefined)
+  const listeners = new Set<(msg: BridgeOutboundMessage) => void>()
+  let ready = false
+  const readyResolvers: Array<() => void> = []
+
+  const send = (msg: BridgeInboundMessage) => {
+    targetWindow.postMessage(msg, targetOrigin)
+  }
+
+  const onMessage = (ev: MessageEvent) => {
+    if (targetOrigin !== '*' && ev.origin && ev.origin !== targetOrigin) return
+    const data = ev.data as Partial<BridgeOutboundMessage> | null
+    if (!data || data.protocol !== BRIDGE_PROTOCOL || !data.type) return
+    const outbound = data as BridgeOutboundMessage
+    if (outbound.type === 'READY') {
+      ready = true
+      while (readyResolvers.length > 0) {
+        readyResolvers.shift()?.()
+      }
+    }
+    for (const fn of listeners) {
+      try { fn(outbound) } catch { /* ignore */ }
+    }
+  }
+
+  hostWin?.addEventListener('message', onMessage)
+
+  return {
+    waitForReady: (timeoutMs = 10_000) => {
+      if (ready) return Promise.resolve()
+      return new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          reject(new Error(`MolVision Bridge READY handshake timed out after ${timeoutMs}ms`))
+        }, timeoutMs)
+        readyResolvers.push(() => {
+          clearTimeout(timer)
+          resolve()
+        })
+      })
+    },
+    loadBundle: (bundle) => send({ protocol: BRIDGE_PROTOCOL, type: 'LOAD_BUNDLE', bundle }),
+    runAutoQc: (profile) => send({ protocol: BRIDGE_PROTOCOL, type: 'RUN_AUTO_QC', profile }),
+    runDiff: (diffOpts) => send({ protocol: BRIDGE_PROTOCOL, type: 'RUN_DIFF', ...diffOpts }),
+    setSwipe: (active, split) => send({ protocol: BRIDGE_PROTOCOL, type: 'SET_SWIPE', active, split }),
+    setWorkspace: (workspace) => send({ protocol: BRIDGE_PROTOCOL, type: 'SET_WORKSPACE', workspace }),
+    focusTarget: (selection, structureName) => send({ protocol: BRIDGE_PROTOCOL, type: 'FOCUS_TARGET', selection, structureName }),
+    toggleLigands: (visibleIds) => send({ protocol: BRIDGE_PROTOCOL, type: 'TOGGLE_LIGANDS', visibleIds }),
+    on: (handler) => {
+      listeners.add(handler)
+      return () => { listeners.delete(handler) }
+    },
+    destroy: () => {
+      hostWin?.removeEventListener('message', onMessage)
+      listeners.clear()
+    },
+  }
+}

@@ -10,6 +10,9 @@ import { useDockingStore } from './docking'
 import { useGlycanStore } from './glycans'
 import { useMultiCompareStore } from './multi-compare'
 import { useAnnotationStore } from './annotations'
+import { useAutoQcStore } from './auto-qc'
+import { useRevisionDiffStore } from './revision-diff'
+import { useDeliveryStore } from './delivery-bundle'
 import { useQScoreStore } from './qscore'
 import { computeChainInterfacePae, computeStructurePlddtSummary, estimateConfidenceFromPae, extractPaeChains, getCachedPae, renderPaeHeatmapDataUrl } from './pae'
 import { computeRama } from './rama'
@@ -40,6 +43,10 @@ export function buildStructuralAssessmentHtml(opts?: { title?: string }): {
   const glycan = useGlycanStore.getState().report
   const multi = useMultiCompareStore.getState().result
   const reviewPins = useAnnotationStore.getState().annotations
+  const autoQcRep = useAutoQcStore.getState().receipt
+  const diffStore = useRevisionDiffStore.getState()
+  const diffRep = diffStore.report
+  const signOff = useDeliveryStore.getState().lastSignOff
   const qscoreRep = useQScoreStore.getState().report
   const cachedPae = active ? getCachedPae(active.id) : null
 
@@ -247,7 +254,52 @@ export function buildStructuralAssessmentHtml(opts?: { title?: string }): {
     `)
   }
 
-  // 10. Reproducible Scripts Appendix
+  // 10. Deterministic Auto-QC Gate Receipt (v6.1/v6.3-B)
+  if (autoQcRep) {
+    sectionsIncluded.push('Auto-QC Receipt')
+    const vCls = autoQcRep.verdict === 'pass' ? 'badge-ok' : autoQcRep.verdict === 'warn' ? 'badge-warn' : 'badge-bad'
+    bodyBlocks.push(`
+      <section class="card">
+        <h2>10. Deterministic Auto-QC Gate Receipt</h2>
+        <p class="meta">Profile: <strong>${esc(autoQcRep.profile.toUpperCase())}</strong> · Verdict: <span class="badge ${vCls}">${esc(autoQcRep.verdict.toUpperCase())}</span> · Detected ${autoQcRep.totalDetected} issue(s), Top-${autoQcRep.topIssues.length} pinned as Draft (${autoQcRep.ms} ms)</p>
+        ${autoQcRep.topIssues.length > 0 ? `<table><thead><tr><th>Severity</th><th>Anchor</th><th>Finding</th><th>Detail</th></tr></thead><tbody>${autoQcRep.topIssues.map((it) => `<tr><td><span class="badge ${it.severity === 'P0' ? 'badge-bad' : it.severity === 'P1' ? 'badge-warn' : 'badge-ok'}">${esc(it.severity)}</span></td><td class="mono">${esc(it.anchorLabel)}</td><td><strong>${esc(it.title)}</strong></td><td>${esc(it.body)}</td></tr>`).join('')}</tbody></table>` : '<p class="meta">No high-confidence Auto-QC issues flagged.</p>'}
+      </section>
+    `)
+  }
+
+  // 11. 3D Revision Diff (PR Base A vs Head B, v6.2/v6.3-B)
+  if (diffRep) {
+    sectionsIncluded.push('3D Revision Diff')
+    bodyBlocks.push(`
+      <section class="card">
+        <h2>11. 3D Revision Diff (${esc(diffRep.baseName)} → ${esc(diffRep.headName)})</h2>
+        <div class="kpi-grid">
+          <div class="kpi"><div class="kpi-label">Global Cα RMSD</div><div class="kpi-val">${diffRep.globalCaRmsd.toFixed(2)} Å</div><div class="kpi-sub">${diffRep.matchedResidues} matched residues</div></div>
+          <div class="kpi"><div class="kpi-label">Clashscore Δ</div><div class="kpi-val">${diffRep.clashscoreBase} → ${diffRep.clashscoreHead}</div><div class="kpi-sub">Δ ${diffRep.clashscoreDelta > 0 ? '+' : ''}${diffRep.clashscoreDelta}</div></div>
+          <div class="kpi"><div class="kpi-label">Rama Outliers</div><div class="kpi-val">${diffRep.ramaOutlierBase} → ${diffRep.ramaOutlierHead}</div><div class="kpi-sub">Regressed ${diffRep.regressedCount} · Fixed ${diffRep.fixedCount} · Moved ${diffRep.movedCount}</div></div>
+          <div class="kpi"><div class="kpi-label">Approved Hunks</div><div class="kpi-val">${diffStore.approvedIds.length}/${diffRep.hunks.length}</div><div class="kpi-sub">PR sign-off progress</div></div>
+        </div>
+        ${diffRep.hunks.length > 0 ? `<table><thead><tr><th>Kind</th><th>Region</th><th>Summary</th><th>Approved</th></tr></thead><tbody>${diffRep.hunks.slice(0, 25).map((h) => `<tr><td><span class="badge ${h.kind === 'regressed' ? 'badge-bad' : h.kind === 'fixed' ? 'badge-ok' : 'badge-warn'}">${esc(h.kind.toUpperCase())}</span></td><td class="mono"><strong>${esc(h.label)}</strong></td><td>${esc(h.summary)}</td><td>${diffStore.approvedIds.includes(h.id) ? '✓' : '—'}</td></tr>`).join('')}</tbody></table>` : ''}
+      </section>
+    `)
+  }
+
+  // 12. 3D Review Pins & Expert Sign-Off
+  if (reviewPins.length > 0 || signOff) {
+    sectionsIncluded.push('3D Review & Sign-Off')
+    const draftCnt = reviewPins.filter((p) => p.draft).length
+    const openCnt = reviewPins.filter((p) => p.status === 'open').length
+    bodyBlocks.push(`
+      <section class="card">
+        <h2>12. 3D Review Pins &amp; Expert Sign-Off</h2>
+        ${signOff ? `<p class="meta">Sign-Off: <span class="badge ${signOff.decision === 'approved' ? 'badge-ok' : 'badge-warn'}">${esc(signOff.decision.toUpperCase())}</span> by <strong>${esc(signOff.reviewer)}</strong> at ${esc(signOff.signedAt)}${signOff.comment ? ` — ${esc(signOff.comment)}` : ''}</p>` : ''}
+        <p class="meta">Total pins: <strong>${reviewPins.length}</strong> · Open: ${openCnt} · Drafts awaiting human confirm: ${draftCnt}</p>
+        ${reviewPins.length > 0 ? `<table><thead><tr><th>#</th><th>Type</th><th>Anchor</th><th>Title</th><th>Status</th></tr></thead><tbody>${reviewPins.map((p, idx) => `<tr><td class="mono">${p.draft ? `D${idx + 1}` : idx + 1}</td><td><span class="badge ${p.draft ? 'badge-warn' : 'badge-ok'}">${p.draft ? 'DRAFT' : esc(p.category.toUpperCase())}</span></td><td class="mono">${esc(p.anchorLabel)}</td><td><strong>${esc(p.title)}</strong>${p.body ? `<br/><span style="color:#475569">${esc(p.body)}</span>` : ''}</td><td>${esc(p.status)}</td></tr>`).join('')}</tbody></table>` : ''}
+      </section>
+    `)
+  }
+
+  // Reproducible Scripts Appendix
   sectionsIncluded.push('PyMOL & ChimeraX Scripts')
   bodyBlocks.push(`
     <section class="card">
@@ -308,7 +360,7 @@ export function buildStructuralAssessmentHtml(opts?: { title?: string }): {
   <header>
     <div>
       <h1>${esc(reportTitle)}</h1>
-      <div class="sub">Generated by MolVision v5.4 · ${esc(stamp)} · Loaded structures: ${st.structures.map((s) => esc(s.name)).join(', ') || 'None'}</div>
+      <div class="sub">Generated by MolVision v6.3 · ${esc(stamp)} · Loaded structures: ${st.structures.map((s) => esc(s.name)).join(', ') || 'None'}</div>
     </div>
     <div class="sub">${activeData ? `${activeData.atoms.count.toLocaleString()} atoms · ${activeData.residues.length} residues · ${activeData.chains.length} chains` : ''}</div>
   </header>

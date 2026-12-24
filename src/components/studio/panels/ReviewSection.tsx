@@ -26,6 +26,7 @@ import {
   type AnnotationSeverity,
 } from '@/lib/molecular/annotations'
 import { useAutoQcStore, type AutoQcProfile } from '@/lib/molecular/auto-qc'
+import { buildDeliveryBundle, useDeliveryStore } from '@/lib/molecular/delivery-bundle'
 import { copyReviewShareLinkToClipboard } from '@/lib/molecular/share-link'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
@@ -162,8 +163,29 @@ export function ReviewSection() {
     setTimeout(() => URL.revokeObjectURL(url), 5000)
   }
 
+  const handleExportDelivery = () => {
+    const bundle = buildDeliveryBundle({ readOnly: true })
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `molvision-delivery-${new Date().toISOString().slice(0, 10)}.molvision-delivery.json`
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 5000)
+    setStatusMsg(t({ zh: '已导出只读 3D 审阅交付包（含 Auto-QC / Diff / 3D 便签）', en: 'Exported read-only 3D delivery bundle (Auto-QC / Diff / Pins)' }))
+  }
+
   const handleImport = async (file: File) => {
     const text = await file.text()
+    // 自动识别 .molvision-delivery.json 与传统 .molvision-review.json
+    if (text.includes('"molvision-delivery"')) {
+      const dRes = useDeliveryStore.getState().importDeliveryJson(text)
+      setOpen(true)
+      setStatusMsg(dRes.ok
+        ? t({ zh: `已导入只读交付包（${dRes.pinCount ?? 0} 条便签，已进入评审导览模式）`, en: `Imported delivery bundle (${dRes.pinCount ?? 0} pins; entered Review Mode)` })
+        : (dRes.error ?? 'Import failed'))
+      return
+    }
     const res = importReviewPackage(text)
     if (res.ok) {
       setOpen(true)
@@ -276,8 +298,16 @@ export function ReviewSection() {
           </button>
           <button
             type="button"
+            onClick={handleExportDelivery}
+            title={t({ zh: '一键导出只读 3D 审阅交付包 (.molvision-delivery.json)', en: 'Export read-only 3D delivery bundle (.molvision-delivery.json)' })}
+            className="rounded border border-teal-500/40 bg-teal-500/10 px-1.5 py-0.5 text-[9px] font-medium text-teal-700 hover:bg-teal-500/20 dark:text-teal-300"
+          >
+            {t({ zh: '交付包', en: 'Deliver' })}
+          </button>
+          <button
+            type="button"
             onClick={() => importRef.current?.click()}
-            title={t({ zh: '导入评审包 (.molvision-review.json)', en: 'Import review package' })}
+            title={t({ zh: '导入评审包或交付包 (.molvision-review.json / .molvision-delivery.json)', en: 'Import review or delivery bundle' })}
             className="rounded border border-border/60 p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
           >
             <Upload className="h-3 w-3" />

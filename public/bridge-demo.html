@@ -2,33 +2,36 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <title>MolVision Bridge v1 Host Demo (v6.1 Auto-QC)</title>
+  <title>MolVision Bridge v1 Host Demo (v6.3 Auto-QC + PR Diff + Sign-Off)</title>
   <style>
     body { margin: 0; font-family: system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; background: #0f172a; color: #e2e8f0; }
     header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; background: #1e293b; border-bottom: 1px solid #334155; }
     button { background: #0d9488; color: #fff; border: 0; border-radius: 6px; padding: 6px 11px; font-size: 12px; cursor: pointer; }
     button.sec { background: #334155; }
     button.qc { background: #b45309; }
-    main { flex: 1; display: grid; grid-template-columns: 1fr 340px; min-height: 0; }
+    button.diff { background: #4f46e5; }
+    main { flex: 1; display: grid; grid-template-columns: 1fr 350px; min-height: 0; }
     iframe { width: 100%; height: 100%; border: 0; background: #020617; }
     aside { border-left: 1px solid #334155; padding: 10px; overflow: auto; font-size: 12px; display: flex; flex-direction: column; gap: 10px; }
     .card { background: #1e293b; border: 1px solid #334155; border-radius: 6px; padding: 8px; }
     .badge { display: inline-block; padding: 2px 6px; border-radius: 4px; font-weight: 700; font-size: 11px; text-transform: uppercase; }
-    .badge.pass { background: #065f46; color: #a7f3d0; }
-    .badge.warn { background: #78350f; color: #fde68a; }
+    .badge.pass, .badge.approved { background: #065f46; color: #a7f3d0; }
+    .badge.warn, .badge.changes-requested { background: #78350f; color: #fde68a; }
     .badge.fail { background: #881337; color: #fecdd3; }
     pre { white-space: pre-wrap; word-break: break-all; background: #020617; padding: 8px; border-radius: 6px; font-size: 11px; margin: 6px 0 0; }
   </style>
 </head>
 <body>
   <header>
-    <strong>MolVision Bridge v1 宿主联调页</strong>
+    <strong>MolVision Bridge v1 宿主联调台</strong>
     <button id="btn-load">推入 Bundle (1CRN + Auto-QC)</button>
-    <button id="btn-qc-cryo" class="qc">运行 Cryo-EM Auto-QC</button>
-    <button id="btn-qc-med" class="qc">运行 MedChem Auto-QC</button>
-    <button id="btn-cryoem" class="sec">切换 Cryo-EM</button>
-    <button id="btn-medchem" class="sec">切换药化 SAR</button>
-    <button id="btn-focus" class="sec">聚焦残基 1-15</button>
+    <button id="btn-diff-bundle" class="diff">推入双版本 PR Diff + 卷帘 (4HHB vs 2HHB)</button>
+    <button id="btn-swipe" class="diff">切换卷帘 A|B</button>
+    <button id="btn-qc-cryo" class="qc">Cryo-EM Auto-QC</button>
+    <button id="btn-qc-med" class="qc">MedChem Auto-QC</button>
+    <button id="btn-cryoem" class="sec">Cryo-EM</button>
+    <button id="btn-medchem" class="sec">药化 SAR</button>
+    <button id="btn-focus" class="sec">聚焦 1-15</button>
   </header>
   <main>
     <iframe id="mv" src="/"></iframe>
@@ -36,6 +39,10 @@
       <div class="card">
         <div><strong>最新 Auto-QC 回执（Top-5 Draft）</strong></div>
         <div id="qc-summary" style="margin-top:6px;color:#94a3b8;">尚未收到 AUTO_QC_COMPLETED 回执</div>
+      </div>
+      <div class="card">
+        <div><strong>最新 3D Diff &amp; 专家签收回执</strong></div>
+        <div id="diff-summary" style="margin-top:6px;color:#94a3b8;">尚未收到 DIFF_COMPLETED / REVIEW_SIGNED_OFF</div>
       </div>
       <div>
         <strong>事件日志（MolVision → 宿主）</strong>
@@ -48,6 +55,8 @@
     const frame = document.getElementById('mv');
     const logEl = document.getElementById('log');
     const qcEl = document.getElementById('qc-summary');
+    const diffEl = document.getElementById('diff-summary');
+    let swipeOn = false;
     function log(label, data) {
       logEl.textContent = `[${new Date().toLocaleTimeString()}] ${label}\n${JSON.stringify(data, null, 2)}\n\n` + logEl.textContent;
     }
@@ -60,6 +69,14 @@
           `<div>${idx + 1}. [${i.severity}] ${i.title} (${i.anchorLabel})</div>`
         ).join('') || '<div>无高风险问题</div>';
         qcEl.innerHTML = `<span class="badge ${r.verdict}">${r.verdict}</span> <strong>${r.profile}</strong> · ${r.structureName} (${r.ms} ms)<div style="margin-top:6px;">${issuesHtml}</div>`;
+      }
+      if (ev.data.type === 'DIFF_COMPLETED' && ev.data.report) {
+        const d = ev.data.report;
+        diffEl.innerHTML = `<div><strong>${d.baseName} → ${d.headName}</strong></div><div>Cα RMSD ${d.globalCaRmsd} Å · 退化 ${d.regressedCount} · 修复 ${d.fixedCount} · 位移 ${d.movedCount}</div>`;
+      }
+      if (ev.data.type === 'REVIEW_SIGNED_OFF' && ev.data.receipt) {
+        const s = ev.data.receipt;
+        diffEl.innerHTML += `<div style="margin-top:6px;"><span class="badge ${s.decision}">${s.decision}</span> <strong>${s.reviewer}</strong> · ${s.comment || '无备注'}</div>`;
       }
     });
     document.getElementById('btn-load').onclick = () => {
@@ -75,6 +92,27 @@
           meta: { sourceApp: 'BridgeHostDemo', projectId: 'demo-001' }
         }
       }, '*');
+    };
+    document.getElementById('btn-diff-bundle').onclick = () => {
+      swipeOn = true;
+      frame.contentWindow.postMessage({
+        protocol: PROTOCOL,
+        type: 'LOAD_BUNDLE',
+        bundle: {
+          version: 1,
+          workspace: 'cryoem',
+          readOnly: true,
+          autoDiff: true,
+          autoSwipe: true,
+          receptor: { name: '4HHB (Base A)', pdbId: '4HHB' },
+          headReceptor: { name: '2HHB (Head B)', pdbId: '2HHB' },
+          meta: { sourceApp: 'BridgeHostDemo', projectId: 'pr-diff-001' }
+        }
+      }, '*');
+    };
+    document.getElementById('btn-swipe').onclick = () => {
+      swipeOn = !swipeOn;
+      frame.contentWindow.postMessage({ protocol: PROTOCOL, type: 'SET_SWIPE', active: swipeOn, split: 0.5 }, '*');
     };
     document.getElementById('btn-qc-cryo').onclick = () => frame.contentWindow.postMessage({ protocol: PROTOCOL, type: 'RUN_AUTO_QC', profile: 'cryoem' }, '*');
     document.getElementById('btn-qc-med').onclick = () => frame.contentWindow.postMessage({ protocol: PROTOCOL, type: 'RUN_AUTO_QC', profile: 'medchem' }, '*');

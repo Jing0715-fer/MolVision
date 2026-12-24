@@ -50,6 +50,9 @@ const requiredFiles = [
   'src/lib/molecular/sar-workbench.ts',
   'src/lib/molecular/auto-qc.ts',
   'src/lib/molecular/revision-diff.ts',
+  'src/lib/molecular/perf-lod.ts',
+  'src/lib/molecular/delivery-bundle.ts',
+  'src/lib/molecular/bridge-client.ts',
   'public/bridge-demo.html',
   'src/lib/molecular/commands/types.ts',
   'src/lib/molecular/commands/v5-analysis.ts',
@@ -120,6 +123,7 @@ assert(qscoreTs.includes("runWorkerKernel") && qscoreTs.includes("'qscore-pearso
 assert(multiCompareTs.includes("runWorkerKernel") && multiCompareTs.includes("'rmsd-pairwise'"), 'multi-compare.ts offloads pairwise Kabsch RMSD to WebWorker pool')
 assert(sarTs.includes("runWorkerKernel") && sarTs.includes("'sar-ifp'"), 'sar-workbench.ts offloads batch IFP to WebWorker pool')
 assert(bridgeTs.includes("'RUN_AUTO_QC'") && bridgeTs.includes("'AUTO_QC_COMPLETED'") && bridgeTs.includes("sp.get('autoqc')"), 'v6.1-B bridge.ts wires RUN_AUTO_QC, AUTO_QC_COMPLETED & ?autoqc= bootstrap')
+assert(bridgeTs.includes("'RUN_DIFF'") && bridgeTs.includes("'DIFF_COMPLETED'") && bridgeTs.includes("'REVIEW_SIGNED_OFF'"), 'v6.3-C bridge.ts wires RUN_DIFF, DIFF_COMPLETED & REVIEW_SIGNED_OFF')
 assert(leftPanelTs.includes('WORKSPACE_PRESETS') && analysisPanel.includes('isAnalysisSectionVisible'), 'v5.9 workspace presets wired in LeftPanel & AnalysisPanel')
 
 // 3. CLI 命令与 Agent 白名单一致性校验（含拆分后的 commands/ 子模块）
@@ -133,7 +137,7 @@ for (const h of expectedHeads) {
 
 // 4. Engine 3D 叠加层方法与 dispose 清理校验
 const engineTs = read('src/lib/molecular/engine.ts') || ''
-for (const fn of ['setMutantOverlay', 'setWaterMetalOverlay', 'setDockingPoseOverlay', 'setGlycanOverlay', 'setQScoreOverlay', 'setSwipeCompare', 'refreshMembrane', 'refreshStructureGeometry']) {
+for (const fn of ['setMutantOverlay', 'setWaterMetalOverlay', 'setDockingPoseOverlay', 'setGlycanOverlay', 'setQScoreOverlay', 'setSwipeCompare', 'setInteractiveLodEnabled', 'getGpuTelemetry', 'refreshMembrane', 'refreshStructureGeometry']) {
   assert(engineTs.includes(`${fn}(`), `engine.ts exposes ${fn}()`)
 }
 for (const grp of ['this.mutantGroup', 'this.waterMetalGroup', 'this.dockingGroup', 'this.glycanGroup', 'this.qscoreGroup']) {

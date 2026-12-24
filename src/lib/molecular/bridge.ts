@@ -6,6 +6,8 @@ import { dataRegistry, engineRef, useMolStore } from './store'
 import { evaluateSelection } from './selection'
 import { useAnnotationStore, type AnnotationSeverity, type ReviewAnnotation } from './annotations'
 import { useAutoQcStore, type AutoQcProfile, type AutoQcReceiptV1 } from './auto-qc'
+import { useRevisionDiffStore, type RevisionDiffReport } from './revision-diff'
+import { useDeliveryStore, type DeliverySignOffReceiptV1 } from './delivery-bundle'
 import { parseWorkspacePreset, useWorkspacePresetStore } from './workspace-preset'
 
 export const BRIDGE_PROTOCOL = 'molvision-bridge/v1' as const
@@ -47,6 +49,14 @@ export interface MolVisionBundleV1 {
   workspace?: 'all' | 'cryoem' | 'medchem' | 'antibody' | 'review'
   /** v6.1-B：载入完成后自动运行确定性 Auto-QC 预检并回传 AUTO_QC_COMPLETED 回执 */
   autoQc?: AutoQcProfile
+  /** v6.3-C：可选 Head (B) 修订版本受体（与 receptor Base A 配对执行 3D Revision Diff） */
+  headReceptor?: BundleReceptor
+  /** v6.3-C：载入 Base + Head 后自动运行 3D Revision Diff 并回传 DIFF_COMPLETED */
+  autoDiff?: boolean
+  /** v6.3-C：完成 Diff 后自动开启 3D 卷帘分屏对比 */
+  autoSwipe?: boolean
+  /** v6.3-C：进入只读审阅签收模式（配合顶部签收回执回传宿主） */
+  readOnly?: boolean
   receptor: BundleReceptor
   densityMap?: BundleDensityMap
   ligands?: BundleLigand[]
@@ -64,6 +74,8 @@ export type BridgeInboundMessage =
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'SET_WORKSPACE'; workspace: string }
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'TOGGLE_LIGANDS'; visibleIds: string[] }
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'RUN_AUTO_QC'; profile: AutoQcProfile }
+  | { protocol: typeof BRIDGE_PROTOCOL; type: 'RUN_DIFF'; baseName?: string; headName?: string; swipe?: boolean }
+  | { protocol: typeof BRIDGE_PROTOCOL; type: 'SET_SWIPE'; active: boolean; split?: number }
 
 export type BridgeOutboundMessage =
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'READY'; version: 1 }
@@ -71,6 +83,8 @@ export type BridgeOutboundMessage =
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'PIN_CREATED'; pin: Pick<ReviewAnnotation, 'id' | 'title' | 'body' | 'anchorLabel' | 'anchorPos' | 'severity' | 'status' | 'draft' | 'source' | 'createdAt'> }
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'SAR_NOTE_EXPORTED'; payload: unknown }
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'AUTO_QC_COMPLETED'; receipt: AutoQcReceiptV1; meta?: MolVisionBundleV1['meta'] | null }
+  | { protocol: typeof BRIDGE_PROTOCOL; type: 'DIFF_COMPLETED'; report: RevisionDiffReport; meta?: MolVisionBundleV1['meta'] | null }
+  | { protocol: typeof BRIDGE_PROTOCOL; type: 'REVIEW_SIGNED_OFF'; receipt: DeliverySignOffReceiptV1; meta?: MolVisionBundleV1['meta'] | null }
 
 const ALLOWED_ORIGINS_KEY = 'molvision-bridge-allowed-origins'
 let lastBundleMeta: MolVisionBundleV1['meta'] | null = null
@@ -115,6 +129,16 @@ export function emitSarExportToHost(payload: unknown): void {
 /** 供 v6.1-B 回传确定性 Auto-QC 结构化回执至宿主系统 */
 export function emitAutoQcReceiptToHost(receipt: AutoQcReceiptV1): void {
   postToHost({ protocol: BRIDGE_PROTOCOL, type: 'AUTO_QC_COMPLETED', receipt, meta: lastBundleMeta })
+}
+
+/** 供 v6.3-C 回传 3D Revision Diff 报告至宿主系统 */
+export function emitDiffReportToHost(report: RevisionDiffReport): void {
+  postToHost({ protocol: BRIDGE_PROTOCOL, type: 'DIFF_COMPLETED', report, meta: lastBundleMeta })
+}
+
+/** 供 v6.3-C 回传只读审阅专家签收回执至宿主系统 */
+export function emitSignOffReceiptToHost(receipt: DeliverySignOffReceiptV1): void {
+  postToHost({ protocol: BRIDGE_PROTOCOL, type: 'REVIEW_SIGNED_OFF', receipt, meta: lastBundleMeta })
 }
 
 export function parseAutoQcProfile(raw: string | null | undefined): AutoQcProfile | null {
@@ -169,7 +193,10 @@ export async function applyMolVisionBundle(bundle: MolVisionBundleV1): Promise<{
     lastBundleMeta = bundle.meta ?? null
     activeLigandMap = new Map()
 
-    // 1. 切换工作区场景预设
+    // 1. 切换工作区场景预设与只读审阅标志
+    if (bundle.readOnly) {
+      useDeliveryStore.getState().setReadOnlyReview(true)
+    }
     if (bundle.workspace === 'review') {
       useAnnotationStore.getState().setReviewMode(true)
     } else if (bundle.workspace) {
@@ -177,21 +204,27 @@ export async function applyMolVisionBundle(bundle: MolVisionBundleV1): Promise<{
       if (ws) useWorkspacePresetStore.getState().setPreset(ws, { switchPanel: ws !== 'all' })
     }
 
-    // 2. 载入受体结构
-    const rec = bundle.receptor
-    if (rec.text && rec.text.trim()) {
-      loadStructureText(rec.text, rec.name, rec.format)
-    } else if (rec.pdbId) {
-      await fetchPdbId(rec.pdbId)
-    } else if (rec.url) {
-      const res = await fetch(rec.url)
-      if (!res.ok) throw new Error(`Receptor fetch HTTP ${res.status}`)
-      const text = await res.text()
-      const fmt = rec.format ?? (/\.cif$/i.test(rec.url) ? 'cif' : 'pdb')
-      loadStructureText(text, rec.name, fmt)
-    } else {
-      throw new Error('Receptor requires text, pdbId, or url')
+    // 2. 载入 Base 受体结构（及可选 Head 修订版本受体）
+    const loadReceptorSpec = async (spec: BundleReceptor): Promise<string | null> => {
+      const beforeIds = new Set(useMolStore.getState().structures.map((s) => s.id))
+      if (spec.text && spec.text.trim()) {
+        loadStructureText(spec.text, spec.name, spec.format)
+      } else if (spec.pdbId) {
+        await fetchPdbId(spec.pdbId)
+      } else if (spec.url) {
+        const res = await fetch(spec.url)
+        if (!res.ok) throw new Error(`Receptor fetch HTTP ${res.status}`)
+        const text = await res.text()
+        const fmt = spec.format ?? (/\.cif$/i.test(spec.url) ? 'cif' : 'pdb')
+        loadStructureText(text, spec.name, fmt)
+      } else {
+        throw new Error('Receptor requires text, pdbId, or url')
+      }
+      return useMolStore.getState().structures.find((s) => !beforeIds.has(s.id))?.id ?? useMolStore.getState().activeId
     }
+    const rec = bundle.receptor
+    const baseStructId = await loadReceptorSpec(rec)
+    const headStructId = bundle.headReceptor ? await loadReceptorSpec(bundle.headReceptor) : null
 
     // 3. 批量载入可选配体结构（记录 id 映射以便 TOGGLE_LIGANDS 显隐）
     let ligandCount = 0
@@ -260,6 +293,13 @@ export async function applyMolVisionBundle(bundle: MolVisionBundleV1): Promise<{
       pinCount,
     })
 
+    if (bundle.autoDiff && baseStructId && headStructId && baseStructId !== headStructId) {
+      const rd = useRevisionDiffStore.getState()
+      const diffRep = rd.run(baseStructId, headStructId)
+      if (diffRep && bundle.autoSwipe) {
+        rd.setSwipeActive(true, 0.5)
+      }
+    }
     if (bundle.autoQc) {
       await useAutoQcStore.getState().run(bundle.autoQc)
     }
@@ -328,6 +368,25 @@ function handleInboundMessage(ev: MessageEvent): void {
   if (msg.type === 'RUN_AUTO_QC') {
     const profile = parseAutoQcProfile(msg.profile)
     if (profile) void useAutoQcStore.getState().run(profile)
+    return
+  }
+
+  if (msg.type === 'RUN_DIFF') {
+    const st = useMolStore.getState()
+    const baseId = msg.baseName
+      ? st.structures.find((s) => s.name.toLowerCase().includes(msg.baseName!.toLowerCase()))?.id
+      : undefined
+    const headId = msg.headName
+      ? st.structures.find((s) => s.name.toLowerCase().includes(msg.headName!.toLowerCase()))?.id
+      : undefined
+    const rd = useRevisionDiffStore.getState()
+    const rep = rd.run(baseId, headId)
+    if (rep && msg.swipe) rd.setSwipeActive(true, 0.5)
+    return
+  }
+
+  if (msg.type === 'SET_SWIPE' && typeof msg.active === 'boolean') {
+    useRevisionDiffStore.getState().setSwipeActive(msg.active, msg.split)
   }
 }
 
@@ -377,6 +436,26 @@ export function initMolVisionBridge(): () => void {
     }
   })
 
+  // v6.3-C：监听 3D Revision Diff 完成并自动向宿主回传 DIFF_COMPLETED
+  let lastDiffTs: string | null = useRevisionDiffStore.getState().report?.generatedAt ?? null
+  const unsubDiff = useRevisionDiffStore.subscribe((state) => {
+    const rep = state.report
+    if (rep && rep.generatedAt !== lastDiffTs) {
+      lastDiffTs = rep.generatedAt
+      emitDiffReportToHost(rep)
+    }
+  })
+
+  // v6.3-C：监听只读审阅签收完成并自动向宿主回传 REVIEW_SIGNED_OFF
+  let lastSignOffTs: string | null = useDeliveryStore.getState().lastSignOff?.signedAt ?? null
+  const unsubSignOff = useDeliveryStore.subscribe((state) => {
+    const rec = state.lastSignOff
+    if (rec && rec.signedAt !== lastSignOffTs) {
+      lastSignOffTs = rec.signedAt
+      emitSignOffReceiptToHost(rec)
+    }
+  })
+
   // 启动时消费 URL ?bundle=<url> / ?bundle64=<base64-json> 与可选 ?autoqc=cryoem|medchem
   void (async () => {
     try {
@@ -419,6 +498,8 @@ export function initMolVisionBridge(): () => void {
     window.removeEventListener('message', handleInboundMessage)
     unsubAnn()
     unsubAutoQc()
+    unsubDiff()
+    unsubSignOff()
     bridgeMounted = false
   }
 }

@@ -8,9 +8,9 @@ import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js'
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
 import { EdgeShader, srgbComponents } from './edge-shader'
 import { usePerfStore } from './perf-store'
+import { evaluateGpuMemoryPressure, evaluateInteractiveLod, LOD_RESTORE_DELAY_MS, marchingCubesLod, type GpuTelemetry, type InteractiveLodDecision } from './perf-lod'
 import { useViewportStore } from './viewport-store'
 import { AnaglyphEffect } from 'three/examples/jsm/effects/AnaglyphEffect.js'
-import { marchingCubes } from './marching-cubes'
 import { mateTransforms, orthoMatrix, symOpsFor, type CrystalCell } from './symmetry'
 import { computeAtomColors, invalidatePocketField } from './colors'
 import { elementInfo } from './chemistry'
@@ -512,6 +512,11 @@ export class MolEngine {
   private perfBaseline: { ssao: boolean; outline: boolean } | null = null
   /** 降级时的像素比乘数（恢复时回 1；applySettings 统一乘入 quality 上限） */
   private perfPrFactor = 1
+  /** v6.3-A：大复合物/双通道卷帘交互期动态 LOD（拖拽/滚轮临时旁路后处理并限幅像素比，松手 150ms 无损恢复） */
+  private interactiveLodEnabled = true
+  private interactiveLodActive = false
+  private interactiveLodDecision: InteractiveLodDecision = { active: false, suppressPostFx: false, pixelRatioCap: 2, reason: 'none' }
+  private lodRestoreTimer: ReturnType<typeof setTimeout> | null = null
   // 动画录制（WebM）
   private recorder: MediaRecorder | null = null
   // r98-f1：录制流引用（onstop 停轨道用——防反复录制累积存活的画布捕获轨道）
@@ -946,9 +951,10 @@ export class MolEngine {
         this.stereoEffect.dispose()
         this.stereoEffect = null
       }
-      // GTAO 遮蔽 / 轮廓线：经 EffectComposer 渲染；否则直接渲染
-      const wantSsao = !!this.settings?.ssao && !this.gtaoFailed
-      const wantOutline = !!this.settings?.outline && !this.edgeFailed
+      // GTAO 遮蔽 / 轮廓线：经 EffectComposer 渲染；交互期动态 LOD 激活时临时旁路（保留 composer 防恢复卡顿）
+      const suppressFx = this.interactiveLodActive && this.interactiveLodDecision.suppressPostFx
+      const wantSsao = !!this.settings?.ssao && !this.gtaoFailed && !suppressFx
+      const wantOutline = !!this.settings?.outline && !this.edgeFailed && !suppressFx
       if (wantSsao || wantOutline) {
         this.ensureComposer()
         if (this.composer && (this.gtaoPass || this.edgePass)) {
@@ -982,7 +988,7 @@ export class MolEngine {
           this.renderer.render(this.scene, cam)
         }
       } else {
-        if (this.composer) this.disposeComposer()
+        if (this.composer && !suppressFx) this.disposeComposer()
         this.renderer.render(this.scene, cam)
       }
     }
@@ -999,13 +1005,23 @@ export class MolEngine {
       this.lastWindowFps = fps
       if (this.settings?.showFps) {
         const info = this.renderer.info
+        const trisPerFrame = info.render.triangles / this.perfFrames
+        const totalAtoms = this.getTotalAtomCount()
+        const pressure = evaluateGpuMemoryPressure({
+          geometries: info.memory.geometries,
+          textures: info.memory.textures,
+          triangles: trisPerFrame,
+          totalAtoms,
+        }).level
         usePerfStore.getState().set({
           fps,
           frameMs: elapsed / this.perfFrames,
           drawCalls: info.render.calls / this.perfFrames,
-          triangles: info.render.triangles / this.perfFrames,
+          triangles: trisPerFrame,
           geometries: info.memory.geometries,
           textures: info.memory.textures,
+          totalAtoms,
+          pressure,
         })
       }
       // 自动性能模式 watchdog（与指示器独立运行）
@@ -1078,19 +1094,139 @@ export class MolEngine {
     useMolStore.getState().appendLog('out', reason)
   }
 
-  /** 像素比统一入口：quality 上限 × 自动降级因子（高画质在 1× 普屏下启用 1.5× 内部超采样保高清轮廓） */
+  /** 统计当前可见结构总原子数（用于动态 LOD 与 GPU 压力评估） */
+  private getTotalAtomCount(): number {
+    let total = 0
+    for (const v of this.views.values()) {
+      if (v.group.visible) total += v.data.atoms.count
+    }
+    return total
+  }
+
+  /** 像素比统一入口：quality 上限 × 自动降级因子，并受交互期动态 LOD 钳制 */
   private applyPixelRatio() {
     const cap = this.settings?.quality === 'high' ? 2 : this.settings?.quality === 'medium' ? 1.5 : 1
     const base = this.settings?.quality === 'high'
       ? Math.max(window.devicePixelRatio, 1.5)
       : window.devicePixelRatio
-    this.renderer.setPixelRatio(Math.min(base, cap) * this.perfPrFactor)
+    let pr = Math.min(base, cap) * this.perfPrFactor
+    if (this.interactiveLodActive) {
+      pr = Math.min(pr, this.interactiveLodDecision.pixelRatioCap)
+    }
+    this.renderer.setPixelRatio(Math.max(0.5, pr))
+  }
+
+  /** v6.3-A：开始交互（拖拽/滚轮）时评估是否启用临时动态 LOD */
+  private beginInteractiveLod(): void {
+    if (this.lodRestoreTimer !== null) {
+      clearTimeout(this.lodRestoreTimer)
+      this.lodRestoreTimer = null
+    }
+    const cap = this.settings?.quality === 'high' ? 2 : this.settings?.quality === 'medium' ? 1.5 : 1
+    const base = this.settings?.quality === 'high'
+      ? Math.max(window.devicePixelRatio, 1.5)
+      : window.devicePixelRatio
+    const decision = evaluateInteractiveLod({
+      totalAtoms: this.getTotalAtomCount(),
+      swipeActive: this.swipeCompare !== null,
+      interacting: true,
+      enabled: this.interactiveLodEnabled,
+      basePixelRatio: Math.min(base, cap) * this.perfPrFactor,
+    })
+    if (!decision.active) return
+    const changed = !this.interactiveLodActive
+      || this.interactiveLodDecision.reason !== decision.reason
+      || this.interactiveLodDecision.pixelRatioCap !== decision.pixelRatioCap
+    this.interactiveLodActive = true
+    this.interactiveLodDecision = decision
+    if (changed) {
+      this.applyPixelRatio()
+      usePerfStore.getState().setLod(true, decision.reason)
+    }
+  }
+
+  /** v6.3-A：交互结束 150ms 后恢复全画质（不修改用户持久化设置） */
+  private scheduleInteractiveLodRestore(): void {
+    if (!this.interactiveLodActive) return
+    if (this.lodRestoreTimer !== null) clearTimeout(this.lodRestoreTimer)
+    this.lodRestoreTimer = setTimeout(() => {
+      this.lodRestoreTimer = null
+      if (this.disposed || this.pointerDragging) return
+      this.interactiveLodActive = false
+      this.interactiveLodDecision = { active: false, suppressPostFx: false, pixelRatioCap: 2, reason: 'none' }
+      this.applyPixelRatio()
+      usePerfStore.getState().setLod(false, 'none')
+      this.renderOnce()
+    }, LOD_RESTORE_DELAY_MS)
+  }
+
+  /** 开关交互期动态 LOD（命令行 perf lod on|off） */
+  setInteractiveLodEnabled(enabled: boolean): void {
+    this.interactiveLodEnabled = enabled
+    if (!enabled && this.interactiveLodActive) {
+      if (this.lodRestoreTimer !== null) {
+        clearTimeout(this.lodRestoreTimer)
+        this.lodRestoreTimer = null
+      }
+      this.interactiveLodActive = false
+      this.interactiveLodDecision = { active: false, suppressPostFx: false, pixelRatioCap: 2, reason: 'none' }
+      this.applyPixelRatio()
+      usePerfStore.getState().setLod(false, 'none')
+      this.renderOnce()
+    }
+  }
+
+  /** 获取当前 GPU 渲染与显存资源快照 */
+  getGpuTelemetry(): GpuTelemetry {
+    const p = usePerfStore.getState()
+    const info = this.renderer.info
+    const totalAtoms = this.getTotalAtomCount()
+    const pressure = evaluateGpuMemoryPressure({
+      geometries: info.memory.geometries,
+      textures: info.memory.textures,
+      triangles: p.triangles,
+      totalAtoms,
+    }).level
+    return {
+      fps: this.lastWindowFps || p.fps,
+      frameMs: p.frameMs,
+      drawCalls: p.drawCalls,
+      triangles: p.triangles,
+      geometries: info.memory.geometries,
+      textures: info.memory.textures,
+      totalAtoms,
+      lodEnabled: this.interactiveLodEnabled,
+      lodActive: this.interactiveLodActive,
+      lodReason: this.interactiveLodDecision.reason,
+      degraded: p.degraded,
+      pressure,
+    }
   }
 
   /** 命令行 perf status / 恢复入口 */
-  perfStatus(): { autoPerf: boolean; degraded: boolean; fps: number } {
-    const p = usePerfStore.getState()
-    return { autoPerf: !!this.settings?.autoPerf, degraded: p.degraded, fps: this.lastWindowFps }
+  perfStatus(): {
+    autoPerf: boolean
+    degraded: boolean
+    fps: number
+    lodEnabled: boolean
+    lodActive: boolean
+    geometries: number
+    textures: number
+    totalAtoms: number
+    pressure: 'ok' | 'elevated' | 'high'
+  } {
+    const tel = this.getGpuTelemetry()
+    return {
+      autoPerf: !!this.settings?.autoPerf,
+      degraded: tel.degraded,
+      fps: tel.fps,
+      lodEnabled: tel.lodEnabled,
+      lodActive: tel.lodActive,
+      geometries: tel.geometries,
+      textures: tel.textures,
+      totalAtoms: tel.totalAtoms,
+      pressure: tel.pressure,
+    }
   }
 
   /** 手动恢复（perf restore）：按基线还原 */
@@ -1708,6 +1844,7 @@ export class MolEngine {
     this.trackballActive = false
     this.trackballPointerId = null
     this.pointerDragging = false
+    this.scheduleInteractiveLodRestore()
     this.cancelBoxSelect() // r98-f1：同上
   }
 
@@ -1739,6 +1876,7 @@ export class MolEngine {
     this.trackballVelY = 0
     // r95：拖拽交互窗口开启（旋转/平移/推拉——hover 拾取抑制至松手）
     this.pointerDragging = true
+    this.beginInteractiveLod()
     // rock 摇摆中用户拖动：以拖动后视角为新基准
     if (this.rockBase) this.rockBase = null
     // 默认旋转中心在视角中心：开始左键旋转前，沿画面中心射线将旋转中心贴合到当前视野中心处的结构深度（零画面跳动）
@@ -1838,6 +1976,8 @@ export class MolEngine {
     if (this.camAnim || this.camPath) this.camAnimCancelCount++
     this.camAnim = null
     this.camPath = null
+    this.beginInteractiveLod()
+    this.scheduleInteractiveLodRestore()
   }
 
   /** movie 序列播放器用：用户中断相机动画的累计次数 */
@@ -1856,6 +1996,7 @@ export class MolEngine {
     }
     // r95：拖拽交互窗口结束（hover 拾取恢复）
     this.pointerDragging = false
+    this.scheduleInteractiveLodRestore()
     // 中键/右键平移松手后，立即将旋转中心同步到新的视角中心（滚轮缩放/自动旋转即刻生效）
     if (e.button === 1 || e.button === 2) this.recenterPivotToViewCenter()
     // 橡皮带框选收尾：松手提交选择并清除覆盖层
@@ -4806,11 +4947,11 @@ export class MolEngine {
     // 面模式上限 60 万；网格模式上限 15 万（纯线渲染轻）；双面上限减半防内存峰值
     const cap = (l.mode === 'mesh' ? 150_000 : 600_000) / isoDefs.length
     for (const def of isoDefs) {
-      let res = marchingCubes(activeGrid, nx, ny, nz, def.level, cap)
+      let res = marchingCubesLod(activeGrid, nx, ny, nz, def.level, cap, { interactive: this.pointerDragging && this.interactiveLodEnabled })
       // 自适应上限：差图低 σ 或双层外包络等值面可远超默认上限，
       // 截断会造成大面积缺角——mesh 模式重试 8×（线缓冲较轻），surface/both 重试 2×（实体面本已高上限）
       if (res.truncated) {
-        res = marchingCubes(activeGrid, nx, ny, nz, def.level, cap * (l.mode === 'mesh' ? 8 : 2))
+        res = marchingCubesLod(activeGrid, nx, ny, nz, def.level, cap * (l.mode === 'mesh' ? 8 : 2), { interactive: this.pointerDragging && this.interactiveLodEnabled })
       }
       tris += Math.floor(res.count / 3)
       truncated = truncated || res.truncated
@@ -6915,6 +7056,7 @@ export class MolEngine {
 
   dispose() {
     this.disposed = true
+    if (this.lodRestoreTimer !== null) { clearTimeout(this.lodRestoreTimer); this.lodRestoreTimer = null }
     cancelAnimationFrame(this.raf)
     this.ro.disconnect()
     this.canvas.removeEventListener('mousedown', this.onMouseDown)

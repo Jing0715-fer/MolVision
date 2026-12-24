@@ -10,6 +10,7 @@ import { tt } from '@/i18n'
 import type { RepConfig, Settings, RigidTransform } from './types'
 import { useViewsStore, type ViewBookmark } from './views-store'
 import { useMapStore } from './map-store'
+import { useDeliveryStore } from './delivery-bundle'
 import { useAnnotationStore, type ReviewAnnotation } from './annotations'
 import { restoreSessionData, type SessionData, type SessionStructure, type SessionMap } from './session'
 import { fetchStructureTextWithFallback } from './loader'
@@ -391,9 +392,14 @@ export async function applyShareSnapshot(snap: ShareSnapshot): Promise<number> {
  *  支持 ?mode=review 自动进入评审导览模式。 */
 export async function consumeShareLinkOnBoot(): Promise<boolean> {
   if (typeof window === 'undefined') return false
-  const isReviewUrl = new URLSearchParams(location.search).get('mode') === 'review'
+  const sp = new URLSearchParams(location.search)
+  const isReviewUrl = sp.get('mode') === 'review'
+  const isReadOnly = sp.get('readonly') === '1' || sp.get('readonly') === 'true'
   if (isReviewUrl) {
     useAnnotationStore.getState().setReviewMode(true)
+  }
+  if (isReadOnly) {
+    useDeliveryStore.getState().setReadOnlyReview(true)
   }
   const snap = decodeShareLink()
   if (!snap) return false
@@ -401,6 +407,7 @@ export async function consumeShareLinkOnBoot(): Promise<boolean> {
   try {
     await applyShareSnapshot(snap)
     if (isReviewUrl) useAnnotationStore.getState().setReviewMode(true)
+    if (isReadOnly) useDeliveryStore.getState().setReadOnlyReview(true)
     return true
   } catch (e) {
     toast.error(tt({ zh: `分享链接加载失败：${e instanceof Error ? e.message : String(e)}`, en: `Share link failed to load: ${e instanceof Error ? e.message : String(e)}` }), {
