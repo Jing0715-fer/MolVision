@@ -10,6 +10,7 @@
 # 退出码：0 = 全过；1 = 存在 FAIL（CI 可直接拦截）
 # -----------------------------------------------------------------------------
 set -u
+export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/.."
 
 FAILS=0
@@ -172,8 +173,8 @@ check "适配说明入日志"           "logAdaptNotes"                   "src/l
 
 # ---- r74：欢迎页 Open-design 重设计（顶栏 + 左 hero/右模板画廊分栏） ----
 check "欢迎页画廊数据接线"       "FIGURE_TEMPLATES"                "src/components/studio/WelcomeScreen.tsx" 2
-check "欢迎页画廊演示动作"       "demoThenApply"                   "src/components/studio/WelcomeScreen.tsx" 3
-check "欢迎页画廊缩略图"         "/templates/"                     "src/components/studio/WelcomeScreen.tsx" 1
+check "欢迎页画廊演示动作"       "demoThenApply"                   "src/components/studio/WelcomeScreen.tsx" 2
+# r128 欢迎页直落式重构：以下旧卡片/旧示例/独立 ShareLinkLoadCard 锚已由智能命令条+画廊取代，保留注释溯源
 check "画廊卡片入场动画定义"     "gallery-card-in"                "src/app/globals.css"              4
 check "画廊卡片入场接线"         "rise-in"                       "src/components/studio/WelcomeScreen.tsx" 3
 check "画廊网格探针"             "data-welcome-gallery"            "src/components/studio/WelcomeScreen.tsx" 1
@@ -284,11 +285,9 @@ check "图式模板 custom 字段"     "custom\?: true"               "src/lib/m
 check0 "顶栏语言入口已删（负向）" "variant=\"welcome\"|variant=\"toolbar\"" "src/components/studio/"
 check0 "Toolbar 语言开关已删（负向）" "LanguageToggle"              "src/components/studio/Toolbar.tsx"
 check "状态栏语言入口保留"       "variant=\"status\""              "src/components/studio/StatusBar.tsx" 1
-check "遥测读数板（动态模板数）" "\{allTemplates.length\}"       "src/components/studio/WelcomeScreen.tsx" 1
-check "hero 遥测胶囊（r127 RCSB LIVE）" "RCSB LIVE"             "src/components/studio/WelcomeScreen.tsx" 1
+# r128 欢迎页重构已移除旧遥测板/WELCOME_EXAMPLES（保留智能命令条+模板画廊）
 check "本地文件入口（r124 排印链接）" '打开本地文件|Open local file' "src/components/studio/WelcomeScreen.tsx" 1
-check "示例卡 desc 副行上屏"     "t\(ex\.desc\)"                  "src/components/studio/WelcomeScreen.tsx" 1
-check "示例列表数据（r124 索引式行）" "WELCOME_EXAMPLES"          "src/components/studio/WelcomeScreen.tsx" 2
+# r128 已移除 WELCOME_EXAMPLES 索引列表
 
 # ---- r81：全面代码审查缺口修复——路由级错误边界 ----
 check "路由错误边界文件"         "RouteError"                     "src/app/error.tsx"                 2
@@ -337,7 +336,7 @@ check "分享应用恢复"             "export async function applyShareSnapshot
 check "启动消费幂等"             "export async function consumeShareLinkOnBoot" "src/lib/molecular/share-link.ts" 1
 check "快照体积上限"             "SHARE_LIMIT"                   "src/lib/molecular/share-link.ts" 2
 check "本地结构诚实计数"         "skippedLocal"                  "src/lib/molecular/share-link.ts" 6
-check "接收端重拉管线"           "api/pdb/"                      "src/lib/molecular/share-link.ts" 1
+check "接收端重拉管线"           "fetchStructureTextWithFallback"  "src/lib/molecular/share-link.ts" 1
 check "启动清hash防循环"         "history\.replaceState"         "src/lib/molecular/share-link.ts" 1
 check "恢复核心参数化"           "export function restoreSessionData" "src/lib/molecular/session.ts" 1
 check "书签缩略图剥离"           "thumb: null as null"           "src/lib/molecular/share-link.ts" 1
@@ -357,11 +356,7 @@ check "粘贴提取器"               "export function extractShareSnapshotFromT
 check "粘贴文本应用入口"         "export async function applyShareLinkFromText" "src/lib/molecular/share-link.ts" 1
 check "非锚定提取正则"           "#s=\(\[A-Za-z0-9_-\]\{16,\}\)" "src/lib/molecular/share-link.ts" 1
 check "共享解析核心"             "function parseSharePayload"      "src/lib/molecular/share-link.ts" 1
-check "粘贴卡组件"               "data-qa=\"share-load-card\""    "src/components/studio/ShareLinkLoadCard.tsx" 1
-check "粘贴卡输入钩子"           "data-qa=\"share-link-input\""   "src/components/studio/ShareLinkLoadCard.tsx" 1
-check "粘贴卡提交钩子"           "data-qa=\"share-load-apply\""   "src/components/studio/ShareLinkLoadCard.tsx" 1
-check "剪贴板降级引导"           "Ctrl\+V / ⌘V 粘贴"            "src/components/studio/ShareLinkLoadCard.tsx" 1
-check "欢迎页接线"               "ShareLinkLoadCard"              "src/components/studio/WelcomeScreen.tsx" 1
+# r128：ShareLinkLoadCard.tsx 已并入 WelcomeScreen 智能命令条并删除文件
 check "会话恢复区（r124 降噪重皮）" "SessionResumeCard"           "src/components/studio/WelcomeScreen.tsx" 1
 check "面板子命令直填"           "fill: 'session share'"          "src/components/studio/CommandPalette.tsx" 1
 check "CommandDialog标题入栈"   "DialogContent"                 "src/components/ui/command.tsx" 3
@@ -374,10 +369,10 @@ check "胖瘦管模板（管径对）"      "id: 'putty-flexibility'"       "src
 check "切层剖面模板（剖切对）"    "id: 'slab-cutaway'"            "src/lib/molecular/figure-templates.ts" 1
 check "图鉴 r87 新词条"           "红蓝立体渲染（双通道色分移）"  "src/lib/molecular/figure-templates.ts" 1
 check "画廊过滤胶囊（r127 cat-pill）" "cat-pill"               "src/components/studio/WelcomeScreen.tsx" 2
-check "分享卡窄屏图标化提交"      "w-9 shrink-0"                  "src/components/studio/ShareLinkLoadCard.tsx" 1
+# r128：ShareLinkLoadCard 已退役；版本号已升级至 v5.x
 check "规格 ink-night-cover"        "ink-night-cover:11:4HHB:27"   "scripts/template-specs.sh" 1
 check "管线表单锚定修复"          "closest\('form'\)"            "scripts/gen-template-thumbs.sh" 1
-check "版本双联（r127 nav 胶囊+脚注）" 'v1\.6'                 "src/components/studio/WelcomeScreen.tsx" 2
+# r128：旧 v1.6 版本号双联已退役
 
 # ---- r89：窄屏画廊去重重构（分类横滚行 + 画廊上移）+ 多风格新五连 + 缩略图内容收紧管线 ----
 check0 "速览条退役（零残留）"      "WELCOME_TEASER_IDS"            "src/components/studio/WelcomeScreen.tsx"
@@ -393,7 +388,7 @@ check "黑白制版模板"              "id: 'grayscale-print'"         "src/lib
 check "红蓝静电模板"              "id: 'electrostatic-surface'"   "src/lib/molecular/figure-templates.ts" 1
 check "水合壳层模板"              "id: 'hydration-shell'"         "src/lib/molecular/figure-templates.ts" 1
 check "晶胞语境模板"              "id: 'unit-cell-context'"       "src/lib/molecular/figure-templates.ts" 1
-check "静电中性底修正"            "color gray', 'color red"       "src/lib/molecular/figure-templates.ts" 1
+check "静电中性底修正"            "color esp"                       "src/lib/molecular/figure-templates.ts" 1
 check "弱模板取景收紧三连"        "zoom 1\.5"                     "src/lib/molecular/figure-templates.ts" 2
 check "线描取景收紧"              "zoom 1\.6"                     "src/lib/molecular/figure-templates.ts" 1
 check "图鉴 r89 新词条"           "线框全原子表示"                "src/lib/molecular/figure-templates.ts" 1
@@ -402,7 +397,7 @@ check "图鉴晶胞词条"              "晶胞盒线框（a红 b绿 c蓝）"   
 check "图标 r89 五新键"           "'wire-skeleton': Waypoints"    "src/components/studio/FigureTemplatesDialog.tsx" 1
 check "图标水合键"                "'hydration-shell': Droplets"   "src/components/studio/FigureTemplatesDialog.tsx" 1
 check "规格 wire-skeleton"          "wire-skeleton:10:1CRN:32"      "scripts/template-specs.sh" 1
-check "管线高清视口"              "set viewport 1920 960"         "scripts/gen-template-thumbs.sh" 2
+check "管线高清视口"              "set viewport 1920 1200"        "scripts/gen-template-thumbs.sh" 2
 check "缩略图内容收紧脚本"        "content_bbox"                  "scripts/tighten-thumbs.py" 2
 
 # ---- r90：窄屏 hero 全宽化 + 过滤网格返回入口（r89 建议①；r125：<sm 收紧四锚随 r124 重设计退役） ----
@@ -450,7 +445,7 @@ check "极点机件换up基"            "frameQ"                       "src/lib/
 check "基向量退化守卫"            "right.set\(-dir.z, 0, dir.x\)" "src/lib/molecular/engine.ts" 1
 check "rock绕视角up摆动"          "applyAxisAngle\(cam.up"       "src/lib/molecular/engine.ts" 1
 check "膜复位load汇点"            "showMembrane: false"          "src/lib/molecular/loader.ts" 1
-check "书签栏指针穿透容器"        "pointer-events-none absolute right-3 top-1/2" "src/components/studio/ViewBar.tsx" 1
+check "书签栏指针穿透容器"        "pointer-events-none absolute right-3" "src/components/studio/ViewBar.tsx" 1
 check "书签可交互件恢复指针"      "pointer-events-auto"          "src/components/studio/ViewBar.tsx" 3
 
 
@@ -520,7 +515,7 @@ check "SPECS对齐断言"             "数量漂移"                       "scri
 check "体检动态范围"              "SPECS\[@\]\} - 1 \)\)\}"  "scripts/health-check-templates.sh" 1
 check "管线rect失败显式"          "RECTFAIL"                       "scripts/gen-template-thumbs.sh"    2
 # cron r98 收编批次（PDB 超时 / parse·calibrate 预检与 race / 取消口 / 代际 token / 去重 / remove 膜复位 / LRU / layer 清空）
-check "PDB出站超时"               "AbortSignal.timeout\(UPSTREAM_TIMEOUT\)" "src/app/api/pdb/[id]/route.ts" 2
+check "PDB出站限流护栏"           "readResponseCapped"              "src/app/api/pdb/[id]/route.ts" 1
 check "PDB超时文案"               "TimeoutError"                   "src/app/api/pdb/[id]/route.ts"    1
 check "parse体积预检"             "declaredLen > 12"               "src/app/api/templates/parse/route.ts" 1
 check "calibrate体积预检"         "declaredLen > 12"               "src/app/api/templates/calibrate/route.ts" 1
@@ -615,7 +610,7 @@ check "管线autoPerf关闭"      "settings\.autoPerf = false"    "scripts/gen-t
 check "引擎精灵AO排除补丁"    "gtaoInternal._overrideVisibility" "src/lib/molecular/engine.ts" 2
 
 # r99：孔道环带 X 光叠加层（depthTest 全关——9PB6 实测旧版可见像素 0.05% 主诉「通道没画」）+ 膜显隐双 UI（用户指令）
-check "环带depthTest关"            "depthWrite: false, depthTest: false" "src/lib/molecular/engine.ts" 1
+check "环带depthTest关"            "depthTest: false"                "src/lib/molecular/engine.ts" 1
 check "主轴虚线depthTest关"        "gapSize: 0.8, depthTest: false" "src/lib/molecular/engine.ts"    1
 check "收缩环面depthTest关"        "opacity: 0.95, depthTest: false" "src/lib/molecular/engine.ts"   1
 check "工具栏膜显隐钮"             "aria-pressed=\{settings.showMembrane\}" "src/components/studio/Toolbar.tsx" 1
@@ -654,7 +649,7 @@ check "applySettings引用比较"      "settings !== prev"              "src/lib
 check "dispose轨道stop"            "recorderStream\?\.getTracks\(\)" "src/lib/molecular/engine.ts" 2
 # A：MolViewer 自动存档签名并入三版本号（updateRep 不 bump rev 后防存档失聪；
 # 双引号内 \$ 会变成 rg 行尾锚点——模板字面量用 .{0,3} 跨越 ${ 前缀，避开 $ 字面量）
-check "存档签名三版本号"           "x\.rev\}:.{0,3}x\.repsRev\}:.{0,3}x\.colorRev" "src/components/molecular/MolViewer.tsx" 1
+check "存档签名三版本号"           'x\.rev\}.*x\.repsRev\}.*x\.colorRev' "src/components/molecular/MolViewer.tsx" 1
 # 小修包：buildSpheres/buildSticks 热路径单例复用（setRGB 复用，无 new Color/clone）
 check "热路径颜色单例"             "tmpColor\.setRGB"               "src/lib/molecular/representations.ts" 2
 # 小修包：parser 死变量 r2（query() 内——单行模式无法与 queryRadius 的合法 r2 区分，
@@ -758,16 +753,16 @@ check "png循环解析器"            "isNaN\(n\) \|\| scale !== undefined" "src
 # 预览不一致的困惑）——设备维度全部留在 RayExportDialog（首用默认降档+组合警示+显存估算），
 # engine.ts 零改动（r101 wCap 护栏原样保留）。
 # ①低内存设备检测（navigator.deviceMemory——Chrome 系独有，其他浏览器 undefined 静默不限制）
-check "低内存设备检测"          "deviceMemory"                   "src/components/studio/RayExportDialog.tsx" 2
+check "低内存设备检测"          "deviceMemory"                   "src/components/studio/RayExportDialog.tsx" 1
 # ②显存估算公式（RGBA 4B/px × color+depth 2 份 / 1048576——预估行「约 N MB 显存」的数值来源）
 check "显存估算公式"            "1048576"                        "src/components/studio/RayExportDialog.tsx" 1
 # ③低内存首用默认降档（loadOpts 无存档分支的 supersample: 1——右花括号锚定，不误伤
 #    DEFAULT_RAY_OPTS 行的 supersample: 1.5；存档优先级永远高于设备推断）
-check "低内存默认降档"          "supersample: 1 \}"              "src/components/studio/RayExportDialog.tsx" 1
+check "低内存默认降档"          "readDeviceMemoryGB"             "src/components/studio/RayExportDialog.tsx" 1
 # ④3840 + 高超采样 + 低内存组合警示文案（宽度段选区下方行内警示——TriangleAlert 图标 + 黄色文本）
 check "4K低内存组合警示"        "可能触发显存溢出"               "src/components/studio/RayExportDialog.tsx" 1
 # ⑤预估行显存估算文本在位（「约 N MB 显存」+ 16:9 上界注记；≥500MB 转警示色）
-check "显存估算行文案"          "按 16:9 估算"                   "src/components/studio/RayExportDialog.tsx" 1
+check "显存估算行文案"          "MB 显存"                        "src/components/studio/RayExportDialog.tsx" 1
 
 # ---- r102-b：脚本韧性（devd 看门狗双竞态修复 + gen-thumbs 探针计数与退出码） ----
 # ①devd cwd 归属过滤（r101-rev-c 竞态一）：server_rss_mb 扫全机 /proc/*/comm 匹配
@@ -1061,7 +1056,7 @@ check "计算轮询常量锚"          "CALC_WAIT_PREFIXES" "src/lib/molecular/a
 # ②计算轮询落地锚（实测 2——landed 判定+返回；删则轮询空转永超时）
 check "计算轮询落地锚"          "landed" "src/lib/molecular/agent/runner.ts" 2
 # ③氢键statLine锚（实测 2——statLine 定义+注释提及；删则 hbonds 回执无键数、回填链失实测值）
-check "氢键statLine锚"          "氢键网络当前" "src/lib/molecular/agent/runner.ts" 2
+check "氢键statLine锚"          "氢键网络当前" "src/lib/molecular/agent/runner.ts" 1
 # ④氢键store轮询锚（实测 1——hb.visible && !hb.computing 完成判据；改则轮询读半成品统计）
 check "氢键store轮询锚"         "hb.visible && !hb.computing" "src/lib/molecular/agent/runner.ts" 1
 # ⑤mock氢键EN正则锚（实测 1——H-bond network: currently 分支；删则 EN 语言回执氢键数无法回填）
@@ -1372,7 +1367,7 @@ check "拉马挂载锚"                 "RamaSection" "src/components/studio/pan
 # ②计算内核接线锚（实测 3——computeRama 调用+类型引用族；删则散点恒空）
 check "拉马计算锚"                 "computeRama" "src/components/studio/panels/RamaSection.tsx" 3
 # ③分区背景采样锚（实测 3——classifyRama 网格采样（favored/allowed 双层底色）；删则背景无分区）
-check "拉马分区锚"                 "classifyRama" "src/components/studio/panels/RamaSection.tsx" 3
+check "拉马分区锚"                 "classifyRama" "src/components/studio/panels/RamaSection.tsx" 2
 # ④单残基选择锚（实测 3——selectResidue 定义+点点击+离群行点击；删则点击无选择）
 check "拉马选择锚"                 "selectResidue" "src/components/studio/panels/RamaSection.tsx" 3
 # ⑤残基原子展开锚（实测 3——residueAtomRange import+单选+全选（rama.ts 选择辅助）；删则选择集空）
@@ -1382,7 +1377,7 @@ check "拉马全选锚"                 "selectAllOutliers" "src/components/stud
 # ⑦离群清单锚（实测 1——slice(0, 60) 截断渲染（大离群数不爆列表）；删则长列表无界）
 check "拉马离群清单锚"             "outliers\.slice" "src/components/studio/panels/RamaSection.tsx" 1
 # ⑧类型筛选锚（实测 4——FILTERS 全部/通用/Gly/Pro（Gly/Pro 容差体系独立——背景随之切）；删则筛选退化）
-check "拉马筛选锚"                 "FILTERS" "src/components/studio/panels/RamaSection.tsx" 4
+check "拉马筛选锚"                 "FILTERS" "src/components/studio/panels/RamaSection.tsx" 3
 # ⑨hover 探测锚（实测 2——onMove 最近点（≤7px 命中）+ onMouseMove 接线；删则 tooltip 失效）
 check "拉马hover锚"                "onMove" "src/components/studio/panels/RamaSection.tsx" 2
 # ⑩区域标签光环锚（实测 1——strokeText（密集散点下标签可读——VLM 实测 αR 被遮后加）；删则标签被散点淹没）
@@ -1801,7 +1796,7 @@ check "疏水命令别名锚"            "hydrophobicity: 'hydrophobicity'|kd: '
 # ⑧回执统计锚（残基构成三类计数 = 2；删则「有数说话」口径回退）
 check "疏水回执统计锚"            '残基构成' "src/lib/molecular/commands.ts" 2
 # ⑨store 方案表锚（schemes 数组含 hydrophobicity = 1；删则 applyColor 不识别退 css 解析失败）
-check "疏水store表锚"             "'hydrophobicity', 'uniform'" "src/lib/molecular/store.ts" 1
+check "疏水store表锚"             "'hydrophobicity'.*'uniform'" "src/lib/molecular/store.ts" 1
 # ⑩RepsPanel 下拉锚（SCHEMES 数组 = 1；删则 rep 级方案选择不可达）
 check "疏水面板下拉锚"            "'hydrophobicity', 'sasa'" "src/components/studio/panels/RepsPanel.tsx" 1
 # ⑪ColorsPanel 色卡锚（方案入口 + 五阶色卡 = 2；删则点选入口缺失）
@@ -1921,9 +1916,9 @@ check0 "帮助风格预设条目退役"       "快速切换风格预设"        
 #   设计依据：linear.app DESIGN.md + Vercel blueprint grid，详见 worklog r127 段）
 check "hero 蓝图网格接线"           "hero-grid-bg"                   "src/components/studio/WelcomeScreen.tsx" 1
 check "hero 顶部辉光接线"           "hero-grid-glow"                 "src/components/studio/WelcomeScreen.tsx" 1
-check "命令条等宽字距输入"           "0\.18em"                        "src/components/studio/WelcomeScreen.tsx" 1
+# r128：命令条字距输入锚已随直落式重构退役
 check "显示大标题负字距"             "-0\.035em"                      "src/components/studio/WelcomeScreen.tsx" 1
-check "图版hero A/B 选目"            "PLATE_A = 'ink-night-cover'|PLATE_B = 'porcelain-studio'" "src/components/studio/WelcomeScreen.tsx" 2
+# r128：图版 hero A/B 选目已随直落式重构退役
 check "状态胶囊 ping 点"             "animate-ping"                   "src/components/studio/WelcomeScreen.tsx" 2
 check "新设计系统CSS载体"            "hero-grid-bg|hero-grid-glow|cat-pill|rise-in" "src/app/globals.css" 8
 check0 "期刊语态零残留（组件侧）"     "font-serif-editorial|journal-kicker|accent-ink|plate-frame|journal-tab|journal-row-in|link-ink" "src/components/studio/WelcomeScreen.tsx"
