@@ -960,6 +960,8 @@ export function composeFigure(args: {
   ligandExpr?: string
   targetExpr?: string
   includeLigand2D?: boolean
+  conservation?: import('../conservation').ConservationReport | null
+  locRes?: { map: import('../locres').LocResMapData; minA: number; maxA: number; palette: import('../locres').LocResPalette } | null
   stabilizingNet?: import('../stabilizing-net').StabilizingNetworkReport | null
   rmsdReport?: import('../rmsd-profile').RmsdProfileReport | null
   mapFit?: import('../map-store').MapFitReport | null
@@ -977,7 +979,7 @@ export function composeFigure(args: {
   let targetIndices: number[] | undefined
   let ligandLabel: string | undefined
 
-  if (!args.stabilizingNet && !args.rmsdReport && !args.mapFit && !args.pae && args.includeLigand2D !== false) {
+  if (!args.conservation && !args.locRes && !args.stabilizingNet && !args.rmsdReport && !args.mapFit && !args.pae && args.includeLigand2D !== false) {
     const named = buildNamedMasks(id, data)
     const ligExpr = args.ligandExpr?.trim()
     if (ligExpr) {
@@ -1023,6 +1025,8 @@ export function composeFigure(args: {
     ligandIndices,
     targetIndices,
     ligandLabel,
+    conservation: args.conservation,
+    locRes: args.locRes,
     stabilizingNet: args.stabilizingNet,
     rmsdReport: args.rmsdReport,
     mapFit: args.mapFit,
@@ -1061,6 +1065,11 @@ export function composeFigure(args: {
       ...(fig.mapLowRsccCount !== undefined ? { mapLowRsccCount: fig.mapLowRsccCount } : {}),
       ...(fig.paeDomainCount !== undefined ? { paeDomainCount: fig.paeDomainCount } : {}),
       ...(fig.paeChainCount !== undefined ? { paeChainCount: fig.paeChainCount } : {}),
+      ...(fig.conservationMeanGrade !== undefined ? { conservationMeanGrade: fig.conservationMeanGrade } : {}),
+      ...(fig.conservationConservedCount !== undefined ? { conservationConservedCount: fig.conservationConservedCount } : {}),
+      ...(fig.locResMeanA !== undefined ? { locResMeanA: fig.locResMeanA } : {}),
+      ...(fig.locResP5A !== undefined ? { locResP5A: fig.locResP5A } : {}),
+      ...(fig.locResP95A !== undefined ? { locResP95A: fig.locResP95A } : {}),
       svgBytes: fig.svg.length,
       note: 'Publication-grade 4-panel composite SVG generated and attached inline with download link.',
     },

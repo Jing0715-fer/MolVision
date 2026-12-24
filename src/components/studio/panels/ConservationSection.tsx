@@ -2,9 +2,10 @@
 
 // 序列保守性（ConSurf 风格）MSA 上传/粘贴/演示、HiDPI 柱状图、拖拽选中与 3D color conservation 联动面板
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, ChevronRight, Upload, Sparkles, Palette, Download, FileText, Trash2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, Upload, Sparkles, Palette, Download, FileText, Trash2, FileImage } from 'lucide-react'
 import { toast } from 'sonner'
-import { useMolStore, dataRegistry } from '@/lib/molecular/store'
+import { useMolStore, dataRegistry, engineRef } from '@/lib/molecular/store'
+import { buildCompositeFigureSvg } from '@/lib/molecular/figure-composer'
 import { conservationCssColor } from '@/lib/molecular/colors'
 import {
   computeConservationReport,
@@ -459,6 +460,29 @@ export function ConservationSection() {
                   className="rounded border border-cyan-500/30 bg-cyan-500/10 px-2 py-1 text-[10px] font-medium text-cyan-700 transition hover:bg-cyan-500/20 dark:text-cyan-300"
                 >
                   {t({ zh: '选高可变 ≤2', en: 'Select ≤2' })}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const viewportImage = engineRef.current?.capture({ scale: 1 }) ?? null
+                    const fig = buildCompositeFigureSvg(data, {
+                      title: `${data.name} — ConSurf Conservation`,
+                      viewportImage,
+                      conservation: report,
+                    })
+                    const blob = new Blob([fig.svg], { type: 'image/svg+xml;charset=utf-8' })
+                    const url = URL.createObjectURL(blob)
+                    const a = document.createElement('a')
+                    a.href = url
+                    a.download = `${data.name.replace(/\.[^.]+$/, '')}-consurf-figure.svg`
+                    a.click()
+                    setTimeout(() => URL.revokeObjectURL(url), 5000)
+                    toast.success(tt({ zh: '已导出 4 面板序列保守性出版级 SVG', en: 'Exported 4-panel ConSurf SVG figure' }))
+                  }}
+                  className="col-span-2 flex items-center justify-center gap-1 rounded border border-[#8c1d40]/35 bg-[#8c1d40]/10 px-2 py-1 text-[10px] font-medium text-[#8c1d40] transition hover:bg-[#8c1d40]/20 dark:text-[#e28ca7]"
+                >
+                  <FileImage className="h-3 w-3" />
+                  {t({ zh: '4 面板出版级 SVG', en: '4-Panel SVG Figure' })}
                 </button>
               </div>
             </div>

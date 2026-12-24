@@ -14,6 +14,7 @@ import { computeMutantOverlayGeometry, parseMutationShorthand, buildMutantPdbTex
 import { computeSurfacePotentialField } from './surface-potential'
 import { computeConservationReport, writeConservationToStructure, exportConservationCsv, generateDemoHomologMsa, useConservationStore } from './conservation'
 import { useLocResStore, type LocResPalette } from './locres'
+import { buildSceneChimeraXScript } from './cxc-export'
 import { usePoreStore } from './pore-store'
 import { useContactStore } from './contacts-store'
 import { useSasaStore } from './sasa-store'
@@ -23,7 +24,10 @@ import { computeRama } from './rama'
 import { computeBfactorProfile, exportBfactorCsv, residuesToAtomIndices } from './bfactor-profile'
 import { computeEnsembleRmsf, computeMultiStructureRmsf, computePairwiseDca, exportRmsdCsv, useRmsdStore, writeRmsdToStructure } from './rmsd-profile'
 import { computeStabilizingNetwork, exportStabilizingNetCsv, filterStabilizingInteractions, getInteractionAtomIndices, useStabilizingNetStore } from './stabilizing-net'
-import { runFitInMap, useFitInMapStore } from './fit-in-map'
+import { runFitInMap, useFitInMapStore, runLocalRealSpaceFit, revertLocalRealSpaceFit } from './fit-in-map'
+import { fitMembranePlane, useMembraneFitStore } from './membrane-fit'
+import { annotateAntibody, useAntibodyStore } from './antibody'
+import { useMultiCompareStore } from './multi-compare'
 import { subsetStructure } from './parser'
 import type { StructureData } from './parser'
 import { structureToPdbText } from './pdbwriter'
@@ -187,6 +191,7 @@ export const COMMAND_HELP: { cmd: string; cmdEn?: string; desc: DualText; exampl
   { cmd: 'map locres [range <min> <max>|palette <名>|off] / locres', desc: { zh: 'Cryo-EM 局部分辨率图（Å）等值面着色控制：调整 Å 范围、切换色板（chimerax/rainbow/viridis/rdbu）或清除', en: 'Cryo-EM local resolution (Å) surface coloring control: range, palette (chimerax/rainbow/viridis/rdbu), or clear' }, example: 'locres · locres range 2.5 5.5 · locres palette rainbow · locres off' },
   { cmd: 'mutate <链:原位新> | mutate rotamer <序号> | mutate save | mutate off', desc: { zh: '原位点突变 3D 侧链与碰撞预检，支持切换 χ1 旋转异构体序号、多点组合及导出突变体 PDB', en: 'In-silico mutagenesis 3D overlay & clash check with χ1 rotamer switching and mutant PDB export' }, example: 'mutate A:H58W · mutate rotamer 2 · mutate save · mutate off' },
   { cmd: 'conservation [demo|color|conserved|variable|csv|off] / color conservation', desc: { zh: 'ConSurf 1–9 序列保守性 3D 着色：一键演示 MSA、按保守性着色、筛选高保守/高可变残基与导出 CSV', en: 'ConSurf 1–9 sequence conservation 3D mapping: demo MSA, color conservation, select conserved/variable & export CSV' }, example: 'conservation demo · color conservation · conservation conserved · conservation csv' },
+  { cmd: 'cxc [文件名.cxc]', desc: { zh: '导出当前 3D 场景与 Cryo-EM 密度设置为 UCSF ChimeraX 脚本 (.cxc)', en: 'Export current 3D scene & Cryo-EM map state as a UCSF ChimeraX script (.cxc)' }, example: 'cxc · cxc figure1.cxc' },
   { cmd: 'contacts <exprA> | <exprB> [n]', desc: { zh: '界面接触检测（残基对+连线）', en: 'Interface contact detection (residue pairs + lines)' }, example: 'contacts chain A | chain B 4.0' },
   { cmd: 'interface <链A> <链B> [n]', cmdEn: 'interface <chainA> <chainB> [n]', desc: { zh: '链间界面快捷命令', en: 'Inter-chain interface shortcut' }, example: 'interface A B' },
   { cmd: 'xcontacts <A>:<expr> | <B>:<expr> [n]', desc: { zh: '跨结构接触（复合物界面，建议先 superpose）', en: 'Cross-structure contacts (complex interface; superpose first recommended)' }, example: 'xcontacts 1UBQ:chain A | 1D3Z:chain A 5.0' },
@@ -1092,11 +1097,26 @@ export function runCommand(raw: string): void {
     return ok(on ? tt({ zh: '相机摇摆开启（±26°，R 切换）', en: 'Camera rocking on (±26°, R toggles)' }) : tt({ zh: '相机摇摆关闭', en: 'Camera rocking off' }))
   }
 
-  if (cmd === 'slab') {
+  if (cmd === 'slab' || cmd === 'clip') {
     const arg = (parts[1] ?? '').toLowerCase()
     if (arg === 'off' || arg === '0') {
       useMolStore.getState().updateSettings({ slab: false })
       return ok(tt({ zh: '裁剪关闭', en: 'Clipping off' }))
+    }
+    if (arg === 'on' || arg === '') {
+      useMolStore.getState().updateSettings({ slab: true })
+      return ok(tt({ zh: '剖面裁剪开启（支持 camera/x/y/z 轴向、invert 反转与 cap 封口）', en: 'Clipping enabled (supports camera/x/y/z axis, invert, and cap)' }))
+    }
+    if (arg === 'camera' || arg === 'cam' || arg === 'view' || arg === 'x' || arg === 'y' || arg === 'z') {
+      const axis = (arg === 'cam' || arg === 'view' ? 'camera' : arg) as 'camera' | 'x' | 'y' | 'z'
+      useMolStore.getState().updateSettings({ slab: true, slabAxis: axis })
+      return ok(tt({ zh: `剖切轴向 → ${axis.toUpperCase()}`, en: `Clipping axis → ${axis.toUpperCase()}` }))
+    }
+    if (arg === 'invert' || arg === 'flip') {
+      const cur = useMolStore.getState().settings
+      const inv = !cur.slabInvert
+      useMolStore.getState().updateSettings({ slab: true, slabInvert: inv })
+      return ok(tt({ zh: `剖切方向已${inv ? '反转' : '恢复正向'}`, en: `Clipping direction ${inv ? 'inverted' : 'normal'}` }))
     }
     if (arg === 'cap') {
       const sub = (parts[2] ?? '').toLowerCase()
@@ -1111,19 +1131,19 @@ export function runCommand(raw: string): void {
         : tt({ zh: '切层截面封盖关闭（剖面为开放式空壳）', en: 'Slab caps off (open cross-sections)' }))
     }
     if (arg === 'center' || arg === 'reset') {
-      useMolStore.getState().updateSettings({ slab: true, slabOffset: 0 })
-      return ok(tt({ zh: '切层已回到环绕目标中心（偏移 0 Å）', en: 'Slab recentered on the orbit target (offset 0 Å)' }))
+      useMolStore.getState().updateSettings({ slab: true, slabOffset: 0, slabAxis: 'camera', slabInvert: false })
+      return ok(tt({ zh: '切层已回到环绕目标中心（偏移 0 Å，视线轴向）', en: 'Slab recentered on the orbit target (offset 0 Å, camera axis)' }))
     }
     if (arg === 'move') {
       const d = parseFloat(parts[2] ?? '')
-      if (isNaN(d) || d === 0) return err(tt({ zh: '用法：slab move <±Å>（沿视线移动切层中心；正 = 远离相机）', en: 'Usage: slab move <±Å> (moves the slab center along the view axis; positive = away from camera)' }))
+      if (isNaN(d) || d === 0) return err(tt({ zh: '用法：slab move <±Å>（沿剖切轴移动中心）', en: 'Usage: slab move <±Å> (moves the slab center along the clipping axis)' }))
       const cur = useMolStore.getState().settings
       const off = Math.max(-80, Math.min(80, (cur.slabOffset ?? 0) + d))
       useMolStore.getState().updateSettings({ slab: true, slabOffset: off })
       return ok(tt({ zh: `切层位置 → ${off > 0 ? '+' : ''}${off.toFixed(1)} Å（slab move ${d > 0 ? '+' : ''}${d}）`, en: `Slab position → ${off > 0 ? '+' : ''}${off.toFixed(1)} Å (slab move ${d > 0 ? '+' : ''}${d})` }))
     }
     const n = parseFloat(arg)
-    if (isNaN(n) || n <= 0) return err(tt({ zh: '用法：slab <厚度Å> | slab off | slab move <±Å> | slab center | slab cap on|off', en: 'Usage: slab <thickness Å> | slab off | slab move <±Å> | slab center | slab cap on|off' }))
+    if (isNaN(n) || n <= 0) return err(tt({ zh: '用法：clip/slab <厚度Å> | off | camera|x|y|z | invert | move <±Å> | center | cap on|off', en: 'Usage: clip/slab <thickness Å> | off | camera|x|y|z | invert | move <±Å> | center | cap on|off' }))
     useMolStore.getState().updateSettings({ slab: true, slabThickness: n })
     return ok(tt({ zh: `裁剪厚度 → ${n} Å（切层中心在环绕目标处；slab move ± 调整位置）`, en: `Slab thickness → ${n} Å (centered on the orbit target; slab move ± adjusts position)` }))
   }
@@ -2222,7 +2242,7 @@ export function runCommand(raw: string): void {
   }
 
   if (cmd === 'membrane' || cmd === 'lipid' || cmd === 'bilayer') {
-    // membrane [厚度Å] | off（脂双层示意板；厚度 20-60，默认 34）
+    // membrane [厚度Å | fit | select tm|extra|intra | off]
     const rest = parts.slice(1)
     const arg = (rest[0] ?? '').toLowerCase()
     const s = useMolStore.getState()
@@ -2231,9 +2251,39 @@ export function runCommand(raw: string): void {
       return ok(tt({ zh: '脂双层板已关闭', en: 'Lipid bilayer slab off' }))
     }
     if (!s.activeId) return err(tt({ zh: '当前没有结构——先加载膜蛋白（如 load 1bl8 KcsA / load 1fx8 GlpF / load 1pho PhoE porin）', en: 'No structure loaded — load a membrane protein first (e.g. load 1bl8 KcsA / load 1fx8 GlpF / load 1pho PhoE porin)' }))
+    if (arg === 'fit' || arg === 'auto') {
+      const data = dataRegistry.get(s.activeId)
+      if (!data) return err(tt({ zh: '未找到结构数据', en: 'Structure data not found' }))
+      const res = fitMembranePlane(s.activeId, data)
+      if (!res.ok) return err(res.error)
+      useMembraneFitStore.getState().setFit(res.fit)
+      s.updateSettings({ showMembrane: true, membraneThickness: Math.round(res.fit.thickness) })
+      engineRef.current?.refreshMembrane()
+      return ok(tt({
+        zh: `膜平面自动拟合完成（${res.fit.ms}ms，置信度 ${res.fit.confidence}%）：厚度 ${res.fit.thickness.toFixed(1)} Å · 胞外 ${res.fit.extraResidues} / 跨膜 ${res.fit.tmResidues} / 胞内 ${res.fit.intraResidues} 残基 · Trp/Tyr 界面环 ${res.fit.aromaticBeltCount} 个（可用 membrane select tm|extra|intra 一键选区）`,
+        en: `Membrane plane fitted (${res.fit.ms}ms, confidence ${res.fit.confidence}%): thickness ${res.fit.thickness.toFixed(1)} Å · Extra ${res.fit.extraResidues} / TM ${res.fit.tmResidues} / Intra ${res.fit.intraResidues} res · Trp/Tyr belt ${res.fit.aromaticBeltCount} (use membrane select tm|extra|intra)`,
+      }))
+    }
+    if (arg === 'select' || arg === 'sel') {
+      const zoneArg = (rest[1] ?? 'tm').toLowerCase()
+      let fit = useMembraneFitStore.getState().fit
+      if (!fit || fit.structureId !== s.activeId) {
+        const data = dataRegistry.get(s.activeId)
+        if (!data) return err(tt({ zh: '未找到结构数据', en: 'Structure data not found' }))
+        const res = fitMembranePlane(s.activeId, data)
+        if (!res.ok) return err(res.error)
+        fit = res.fit
+        useMembraneFitStore.getState().setFit(fit)
+      }
+      const indices = zoneArg.startsWith('ex') ? fit.extraAtomIndices : zoneArg.startsWith('in') ? fit.intraAtomIndices : fit.tmAtomIndices
+      const labelZh = zoneArg.startsWith('ex') ? '胞外区' : zoneArg.startsWith('in') ? '胞内区' : '跨膜区'
+      const labelEn = zoneArg.startsWith('ex') ? 'extracellular' : zoneArg.startsWith('in') ? 'intracellular' : 'transmembrane'
+      s.setSelection(s.activeId, indices)
+      return ok(tt({ zh: `已选中膜蛋白${labelZh}（${indices.length} 个原子）`, en: `Selected ${labelEn} zone (${indices.length} atoms)` }))
+    }
     const th = !isNaN(parseFloat(rest[0])) ? clampNum(parseFloat(rest[0]), 20, 60, 34) : 34
     s.updateSettings({ showMembrane: true, membraneThickness: th })
-    return ok(tt({ zh: `脂双层板已开启（厚度 ${th.toFixed(0)} Å：橙色磷脂头基双板 + 灰疏水核心；膜法线 = 通道/装配对称轴三级检测，膜心锚定跨膜腰窗/疏水带）——典型生物膜 ~30-40 Å；orient membrane 可得水平膜侧视`, en: `Lipid bilayer on (thickness ${th.toFixed(0)} Å: orange headgroup slabs + gray hydrophobic core; normal via 3-tier axis detection, center anchored to the TM waist / hydrophobic belt) — typical biomembranes ~30-40 Å; orient membrane for the horizontal side view` }))
+    return ok(tt({ zh: `脂双层板已开启（厚度 ${th.toFixed(0)} Å：橙色磷脂头基双板 + 灰疏水核心；membrane fit 可定量自动拟合膜法向量与跨膜区）`, en: `Lipid bilayer on (thickness ${th.toFixed(0)} Å; run membrane fit for quantitative hydrophobic-moment plane fitting)` }))
   }
 
   if (cmd === 'symmetry' || cmd === 'symmates') {
@@ -3596,6 +3646,22 @@ export function runCommand(raw: string): void {
     const sid = s.activeId
     if (!sid) return err(tt({ zh: '没有加载原子模型，请先加载 PDB 结构', en: 'No atomic model loaded; load a PDB structure first' }))
     const arg1 = (parts[1] ?? '').toLowerCase()
+    if (arg1 === 'local') {
+      const sub = (parts[2] ?? '').toLowerCase()
+      if (sub === 'reset' || sub === 'undo') {
+        const okRevert = revertLocalRealSpaceFit()
+        return okRevert
+          ? ok(tt({ zh: '已撤销局部实空间拟合坐标修改', en: 'Reverted local real-space fit coordinates' }))
+          : err(tt({ zh: '当前没有可撤销的局部拟合记录', en: 'No local real-space fit to revert' }))
+      }
+      const res = runLocalRealSpaceFit(sid)
+      if (!res.ok) return err(res.error)
+      const r = res.result
+      return ok(tt({
+        zh: `局部实空间拟合完成（${r.targetLabel}，${r.ms}ms）：均 σ ${r.beforeMeanSigma.toFixed(2)} → ${r.afterMeanSigma.toFixed(2)} · RSCC ${r.beforeRscc.toFixed(2)} → ${r.afterRscc.toFixed(2)} · Clash ${r.beforeClashes} → ${r.afterClashes}（fitinmap local reset 撤销）`,
+        en: `Local real-space fit (${r.targetLabel}, ${r.ms}ms): mean σ ${r.beforeMeanSigma.toFixed(2)} → ${r.afterMeanSigma.toFixed(2)} · RSCC ${r.beforeRscc.toFixed(2)} → ${r.afterRscc.toFixed(2)} · Clashes ${r.beforeClashes} → ${r.afterClashes}`,
+      }))
+    }
     if (arg1 === 'reset' || arg1 === 'undo') {
       const res = engineRef.current?.resetTransform(sid)
       if (!res?.ok) return err(res?.message || 'Reset failed')
@@ -3609,6 +3675,33 @@ export function runCommand(raw: string): void {
     return ok(tt({
       zh: `Fit-in-Map 完成（${r.ms}ms，${r.iterations} 次评估）：均 σ ${r.beforeMeanSigma.toFixed(2)} → ${r.afterMeanSigma.toFixed(2)}（${dSig >= 0 ? '+' : ''}${dSig.toFixed(2)}σ）· 等值面内 ${r.beforeInContourPct.toFixed(0)}% → ${r.afterInContourPct.toFixed(0)}% · Δt ${r.deltaTranslation.toFixed(2)}Å / Δθ ${r.deltaAngleDeg.toFixed(2)}°（fitinmap reset 撤销）`,
       en: `Fit-in-Map (${r.ms}ms, ${r.iterations} evals): mean σ ${r.beforeMeanSigma.toFixed(2)} → ${r.afterMeanSigma.toFixed(2)} (${dSig >= 0 ? '+' : ''}${dSig.toFixed(2)}σ) · in-contour ${r.beforeInContourPct.toFixed(0)}% → ${r.afterInContourPct.toFixed(0)}% · Δt ${r.deltaTranslation.toFixed(2)}Å / Δθ ${r.deltaAngleDeg.toFixed(2)}°`,
+    }))
+  }
+
+  if (cmd === 'antibody' || cmd === 'cdr') {
+    const sid = s.activeId
+    if (!sid) return err(tt({ zh: '没有加载结构，请先加载抗体或抗原-抗体复合物', en: 'No structure loaded; load an antibody or complex first' }))
+    const data = dataRegistry.get(sid)
+    if (!data) return err(tt({ zh: '未找到结构数据', en: 'Structure data not found' }))
+    const res = annotateAntibody(sid, data)
+    if (!res.ok) return err(res.error)
+    const rep = res.report
+    useAntibodyStore.getState().setReport(rep)
+    const allCdrAtoms = rep.chains.flatMap((c) => c.allCdrAtomIndices)
+    if (allCdrAtoms.length > 0) s.setSelection(sid, allCdrAtoms)
+    const chainSummary = rep.chains.map((c) => `${c.chainId}(${c.kind})`).join(', ')
+    return ok(tt({
+      zh: `抗体 CDR 注释完成（${rep.ms}ms）：识别 ${chainSummary} · 抗原链 ${rep.antigenChains.join(',') || '无'} · 互补位 ${rep.paratopeResCount} / 表位 ${rep.epitopeResCount} 残基 · 估算 ΔBSA ~${rep.estimatedInterfaceBsaA2} Å²（已高亮选中全部 CDR 环）`,
+      en: `Antibody CDR annotation (${rep.ms}ms): ${chainSummary} · Antigen ${rep.antigenChains.join(',') || 'none'} · Paratope ${rep.paratopeResCount} / Epitope ${rep.epitopeResCount} res · est. ΔBSA ~${rep.estimatedInterfaceBsaA2} Å² (all CDR loops selected)`,
+    }))
+  }
+
+  if (cmd === 'matrix' || cmd === 'rmsdmatrix') {
+    const res = useMultiCompareStore.getState().run()
+    if (!res) return err(tt({ zh: '需要同屏加载至少 2 个结构才能计算两两 RMSD 矩阵', en: 'Load at least 2 structures to compute the pairwise RMSD matrix' }))
+    return ok(tt({
+      zh: `多结构对比矩阵完成（${res.ids.length} 个结构，${res.computeMs}ms）：两两 Cα RMSD 范围 ${res.minRmsd.toFixed(2)}–${res.maxRmsd.toFixed(2)} Å（均值 ${res.meanRmsd.toFixed(2)} Å），已在分析面板展开热图与口袋表`,
+      en: `Multi-structure matrix (${res.ids.length} structures, ${res.computeMs}ms): pairwise Cα RMSD ${res.minRmsd.toFixed(2)}–${res.maxRmsd.toFixed(2)} Å (mean ${res.meanRmsd.toFixed(2)} Å); see Analysis panel`,
     }))
   }
 
@@ -3639,6 +3732,23 @@ export function runCommand(raw: string): void {
     return ok(tt({
       zh: `Map Diff 当前模式：${ds.normMode === 'zscore' ? 'Z-score σ' : 'Raw'}（在 Maps 面板上传对比图 B 开始做差；支持 mapdiff zscore|raw|reset）`,
       en: `Map Diff mode: ${ds.normMode === 'zscore' ? 'Z-score σ' : 'Raw'} (upload map B in Maps panel; supports "mapdiff zscore|raw|reset")`,
+    }))
+  }
+
+  if (cmd === 'cxc') {
+    const rawName = parts[1]?.trim() || `${useMolStore.getState().structures[0]?.name || 'molvision'}-chimerax.cxc`
+    const fileName = rawName.toLowerCase().endsWith('.cxc') ? rawName : `${rawName}.cxc`
+    const { script, lineCount } = buildSceneChimeraXScript()
+    const blob = new Blob([script], { type: 'text/plain;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = fileName
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 5000)
+    return ok(tt({
+      zh: `已导出 ChimeraX 脚本：${fileName}（${lineCount} 条有效命令）`,
+      en: `Exported ChimeraX script: ${fileName} (${lineCount} commands)`,
     }))
   }
 

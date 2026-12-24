@@ -3,7 +3,7 @@
 // 交互式点突变与 χ1 Rotamer Clash 预检面板（AnalysisPanel 子区块）
 // 支持选中残基一键填入、20 种氨基酸快速切换、全部 χ1 旋转异构体实时 3D 预览与碰撞/氢键得失对比、突变体 PDB 导出
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ChevronDown, ChevronRight, Crosshair, Download, Dna, AlertTriangle, CheckCircle2, Trash2, Sparkles } from 'lucide-react'
+import { ChevronDown, ChevronRight, Crosshair, Download, Dna, AlertTriangle, CheckCircle2, Trash2, Sparkles, Plus, Layers, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { useMolStore, dataRegistry, engineRef } from '@/lib/molecular/store'
 import {
@@ -114,10 +114,16 @@ export function MutagenesisSection() {
       return
     }
     mutStore.setMutation(activeId, out.result, out.rotamers, 0)
-    engineRef.current?.setMutantOverlay(out.overlay)
+    const comboOverlays = (mutStore.structureId === activeId ? mutStore.combo : [])
+      .filter(e => e.siteKey !== `${out.result.chain.toUpperCase()}:${out.result.resSeq}`)
+      .map(e => e.rotamer.overlay)
+    engineRef.current?.setMutantOverlay([...comboOverlays, out.overlay])
+    const chiStr = out.result.bestRotamerChi2Deg !== null
+      ? `χ1=${out.result.bestRotamerChi1Deg ?? '—'}°/χ2=${out.result.bestRotamerChi2Deg}°`
+      : `χ1=${out.result.bestRotamerChi1Deg ?? '—'}°`
     appendLog('out', tt({
-      zh: `点突变 ${out.result.mutationLabel}：扫描 ${out.rotamers.length} 个 χ1 旋转异构体，最优 χ1=${out.result.bestRotamerChi1Deg ?? '—'}°，碰撞 ${out.result.clashCount}（严重 ${out.result.severeClashCount}）`,
-      en: `Mutation ${out.result.mutationLabel}: scanned ${out.rotamers.length} χ1 rotamers, best χ1=${out.result.bestRotamerChi1Deg ?? '—'}°, clashes ${out.result.clashCount} (severe ${out.result.severeClashCount})`,
+      zh: `点突变 ${out.result.mutationLabel}：评估 ${out.result.rotamersEvaluated} 个构象，最优 ${chiStr}，经验 ΔΔG=${out.result.estimatedDdG >= 0 ? '+' : ''}${out.result.estimatedDdG} kcal/mol，碰撞 ${out.result.clashCount}`,
+      en: `Mutation ${out.result.mutationLabel}: evaluated ${out.result.rotamersEvaluated} rotamers, best ${chiStr}, est. ΔΔG=${out.result.estimatedDdG >= 0 ? '+' : ''}${out.result.estimatedDdG} kcal/mol, clashes ${out.result.clashCount}`,
     }))
     if (shouldFocus) {
       const targetRes = data.residues.find(r => r.polymer && r.chain === chain && r.seq === num)
@@ -134,8 +140,41 @@ export function MutagenesisSection() {
     const rot = mutStore.rotamers[idx]
     if (!rot) return
     mutStore.selectRotamer(idx)
-    engineRef.current?.setMutantOverlay(rot.overlay)
+    const activeSite = mutStore.result ? `${mutStore.result.chain.toUpperCase()}:${mutStore.result.resSeq}` : ''
+    const others = mutStore.combo.filter(e => e.siteKey !== activeSite).map(e => e.rotamer.overlay)
+    engineRef.current?.setMutantOverlay([...others, rot.overlay])
   }, [mutStore])
+
+  const handleAddToCombo = useCallback(() => {
+    if (!activeId || !mutStore.result || !mutStore.rotamers.length) return
+    const activeRot = mutStore.rotamers[mutStore.activeRotamerIdx] ?? mutStore.rotamers[0]
+    mutStore.addToCombo(activeId, mutStore.result, activeRot)
+    const nextCombo = useMutationStore.getState().combo
+    engineRef.current?.setMutantOverlay(nextCombo.map(e => e.rotamer.overlay))
+    toast.success(tt({
+      zh: `已将 ${mutStore.result.mutationLabel} 加入组合（共 ${nextCombo.length} 位点）`,
+      en: `Added ${mutStore.result.mutationLabel} to combo (${nextCombo.length} sites)`,
+    }))
+  }, [activeId, mutStore])
+
+  const handleRemoveFromCombo = useCallback((siteKey: string) => {
+    mutStore.removeFromCombo(siteKey)
+    const nextCombo = useMutationStore.getState().combo
+    engineRef.current?.setMutantOverlay(nextCombo.length ? nextCombo.map(e => e.rotamer.overlay) : null)
+  }, [mutStore])
+
+  const handleDownloadComboPdb = useCallback(() => {
+    if (!data || !mutStore.combo.length) return
+    const pdbText = buildMutantPdbText(data, mutStore.combo.map(e => e.rotamer.overlay))
+    const blob = new Blob([pdbText], { type: 'text/plain;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${data.name.replace(/\.[^.]+$/, '')}_combo_${mutStore.combo.length}mut.pdb`
+    a.click()
+    URL.revokeObjectURL(url)
+    toast.success(tt({ zh: `已导出 ${mutStore.combo.length} 位点组合突变体 PDB`, en: `Exported ${mutStore.combo.length}-site combo mutant PDB` }))
+  }, [data, mutStore])
 
   const handleClear = useCallback(() => {
     mutStore.clear()
@@ -289,6 +328,15 @@ export function MutagenesisSection() {
                   </button>
                   <button
                     type="button"
+                    onClick={handleAddToCombo}
+                    title={t({ zh: '加入多点组合突变叠层', en: 'Add site to multi-mutant combo' })}
+                    className="flex h-6 items-center gap-0.5 rounded border border-pink-500/40 bg-pink-500/10 px-1.5 text-[9.5px] font-medium text-pink-600 transition hover:bg-pink-500/20 dark:text-pink-300"
+                  >
+                    <Plus className="h-2.5 w-2.5" />
+                    {t({ zh: '组合', en: 'Combo' })}
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleDownloadPdb}
                     title={t({ zh: '导出当前 Rotamer 突变体 PDB', en: 'Export mutant PDB with active rotamer' })}
                     className="flex h-6 w-6 items-center justify-center rounded border border-border text-muted-foreground hover:border-primary/50 hover:text-primary"
@@ -306,28 +354,40 @@ export function MutagenesisSection() {
                 </div>
               </div>
 
-              {/* 理化变化 3 联 KPI */}
-              <div className="grid grid-cols-3 gap-1 text-center font-mono text-[10px]">
-                <div className="rounded bg-muted/60 px-1.5 py-1">
-                  <div className="text-[8.5px] text-muted-foreground">ΔVol</div>
-                  <div className="font-semibold">{res.deltaVolumeA3 > 0 ? `+${res.deltaVolumeA3}` : res.deltaVolumeA3} Å³</div>
+              {/* 理化变化 4 联 KPI（含经验 ΔΔG 估算） */}
+              <div className="grid grid-cols-4 gap-1 text-center font-mono text-[9.5px]">
+                <div className="rounded bg-muted/60 px-1 py-1">
+                  <div className="text-[8px] text-muted-foreground">ΔΔG</div>
+                  <div className={cn(
+                    'font-bold',
+                    activeRot.estimatedDdG > 2.0 ? 'text-rose-500' : activeRot.estimatedDdG > 0.8 ? 'text-amber-500' : activeRot.estimatedDdG < -0.3 ? 'text-emerald-500' : 'text-foreground',
+                  )}>
+                    {activeRot.estimatedDdG >= 0 ? `+${activeRot.estimatedDdG}` : activeRot.estimatedDdG}
+                  </div>
                 </div>
-                <div className="rounded bg-muted/60 px-1.5 py-1">
-                  <div className="text-[8.5px] text-muted-foreground">ΔCharge</div>
+                <div className="rounded bg-muted/60 px-1 py-1">
+                  <div className="text-[8px] text-muted-foreground">ΔVol</div>
+                  <div className="font-semibold">{res.deltaVolumeA3 > 0 ? `+${res.deltaVolumeA3}` : res.deltaVolumeA3}</div>
+                </div>
+                <div className="rounded bg-muted/60 px-1 py-1">
+                  <div className="text-[8px] text-muted-foreground">ΔQ</div>
                   <div className="font-semibold">{res.deltaCharge > 0 ? `+${res.deltaCharge}` : res.deltaCharge}</div>
                 </div>
-                <div className="rounded bg-muted/60 px-1.5 py-1">
-                  <div className="text-[8.5px] text-muted-foreground">ΔKD</div>
+                <div className="rounded bg-muted/60 px-1 py-1">
+                  <div className="text-[8px] text-muted-foreground">ΔKD</div>
                   <div className="font-semibold">{res.deltaHydropathy > 0 ? `+${res.deltaHydropathy}` : res.deltaHydropathy}</div>
                 </div>
               </div>
 
-              {/* χ1 Rotamer 切换列表 */}
+              {/* χ1 / χ2 双二面角 Rotamer 切换列表 */}
               <div>
                 <div className="mb-1 flex items-center justify-between text-[10px] text-muted-foreground">
                   <span className="flex items-center gap-1">
                     <Sparkles className="h-3 w-3 text-pink-500" />
-                    {t({ zh: `χ1 旋转异构体 (${mutStore.rotamers.length} 个，按碰撞排序)`, en: `χ1 Rotamers (${mutStore.rotamers.length}, ranked)` })}
+                    {t({
+                      zh: `χ1${activeRot.chi2Deg !== null ? '/χ2' : ''} 旋转异构体 (Top ${mutStore.rotamers.length}/${res.rotamersEvaluated})`,
+                      en: `χ1${activeRot.chi2Deg !== null ? '/χ2' : ''} Rotamers (Top ${mutStore.rotamers.length}/${res.rotamersEvaluated})`,
+                    })}
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-1">
@@ -351,7 +411,10 @@ export function MutagenesisSection() {
                         )}
                       >
                         <span>#{rot.rank}</span>
-                        <span>{rot.chi1Deg != null ? `${rot.chi1Deg}°` : '0°'}</span>
+                        <span>
+                          {rot.chi1Deg != null ? `${rot.chi1Deg}°` : '0°'}
+                          {rot.chi2Deg != null ? `/${rot.chi2Deg}°` : ''}
+                        </span>
                         <span className={cn('rounded px-1 text-[8.5px] font-semibold', badgeTone)}>
                           {rot.clashCount === 0 ? 'OK' : `${rot.clashCount}c`}
                         </span>
@@ -404,6 +467,73 @@ export function MutagenesisSection() {
               </div>
             </div>
           )}
+
+          {/* 多点组合突变叠加面板 */}
+          {mutStore.structureId === activeId && mutStore.combo.length > 0 && (() => {
+            const totalDdG = Number(mutStore.combo.reduce((s, e) => s + e.rotamer.estimatedDdG, 0).toFixed(2))
+            const totalVol = mutStore.combo.reduce((s, e) => s + e.result.deltaVolumeA3, 0)
+            const totalQ = Number(mutStore.combo.reduce((s, e) => s + e.result.deltaCharge, 0).toFixed(1))
+            return (
+              <div className="space-y-1.5 rounded-md border border-pink-500/35 bg-pink-500/5 p-2">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="flex items-center gap-1 text-[10.5px] font-semibold text-foreground">
+                    <Layers className="h-3 w-3 text-pink-500" />
+                    {t({ zh: `多点组合突变 (${mutStore.combo.length} 位点)`, en: `Multi-Site Combo (${mutStore.combo.length})` })}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={handleDownloadComboPdb}
+                      className="flex items-center gap-0.5 rounded border border-pink-500/40 bg-background px-1.5 py-0.5 text-[9.5px] font-medium text-pink-600 transition hover:bg-pink-500/10 dark:text-pink-300"
+                    >
+                      <Download className="h-2.5 w-2.5" />
+                      PDB
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        mutStore.clearCombo()
+                        engineRef.current?.setMutantOverlay(activeRot ? activeRot.overlay : null)
+                      }}
+                      className="rounded px-1 py-0.5 text-[9px] text-muted-foreground hover:text-destructive"
+                    >
+                      {t({ zh: '清空', en: 'Clear' })}
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {mutStore.combo.map(entry => (
+                    <span
+                      key={entry.siteKey}
+                      className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[9.5px] text-foreground"
+                    >
+                      <span>{entry.result.mutationLabel}</span>
+                      <span className="text-[8.5px] text-muted-foreground">
+                        ({entry.rotamer.estimatedDdG >= 0 ? '+' : ''}{entry.rotamer.estimatedDdG})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveFromCombo(entry.siteKey)}
+                        className="text-muted-foreground hover:text-destructive"
+                        aria-label="remove"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+                <div className="flex items-center justify-between font-mono text-[9.5px] text-muted-foreground">
+                  <span>
+                    ΣΔΔG:{' '}
+                    <strong className={cn(totalDdG > 2.5 ? 'text-rose-500' : totalDdG < -0.3 ? 'text-emerald-500' : 'text-foreground')}>
+                      {totalDdG >= 0 ? `+${totalDdG}` : totalDdG} kcal/mol
+                    </strong>
+                  </span>
+                  <span>ΣΔVol {totalVol >= 0 ? `+${totalVol}` : totalVol}Å³ · ΣΔQ {totalQ >= 0 ? `+${totalQ}` : totalQ}</span>
+                </div>
+              </div>
+            )
+          })()}
         </div>
       )}
     </div>

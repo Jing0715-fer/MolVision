@@ -7,10 +7,11 @@ import { Activity, BarChart3, Box, Crosshair, Download, Grid3x3, Layers, LayoutG
 import { toast } from 'sonner'
 import { useMapStore } from '@/lib/molecular/map-store'
 import { useClashStore } from '@/lib/molecular/clash-store'
-import { runFitInMap, useFitInMapStore } from '@/lib/molecular/fit-in-map'
+import { runFitInMap, useFitInMapStore, runLocalRealSpaceFit, revertLocalRealSpaceFit, useLocalFitStore } from '@/lib/molecular/fit-in-map'
+import { MapOrthoSliceSection } from './MapOrthoSliceSection'
 import { useMapDiffStore } from '@/lib/molecular/map-diff'
 import { useLocResStore, locResCssGradient, type LocResPalette } from '@/lib/molecular/locres'
-import { fetchAndComputeMap, fetchAndLoadEmdbMap, removeMap, setMapLook, loadMapBuffer, loadAndComputeMapDiff, restoreBaseMapFromDiff, loadLocalResolutionMap, updateLocalResolutionStyle, clearLocalResolutionMap, setMapZoneFromIndices, clearMapZone, setMapColorZoneFromStructure, clearMapColorZone, evaluateMapModelFit, applyMapFitColoring, setMapFitColorMetric, clearMapFit, exportMapFitCsv } from '@/lib/molecular/map-load'
+import { fetchAndComputeMap, fetchAndLoadEmdbMap, removeMap, setMapLook, loadMapBuffer, loadAndComputeMapDiff, restoreBaseMapFromDiff, loadLocalResolutionMap, updateLocalResolutionStyle, clearLocalResolutionMap, getActiveLocResMapData, setMapZoneFromIndices, clearMapZone, setMapColorZoneFromStructure, clearMapColorZone, evaluateMapModelFit, applyMapFitColoring, setMapFitColorMetric, clearMapFit, exportMapFitCsv } from '@/lib/molecular/map-load'
 import { buildCompositeFigureSvg } from '@/lib/molecular/figure-composer'
 import { downloadSvg } from '@/lib/molecular/svg-export'
 import { mapFitCssColor } from '@/lib/molecular/colors'
@@ -68,6 +69,8 @@ export function MapsPanel() {
   const computeMsg = useMapStore(s => s.computeMsg)
   const fitReport = useMapStore(s => s.fitReport)
   const fitInMapResult = useFitInMapStore(s => s.lastResult)
+  const localFitResult = useLocalFitStore(s => s.lastResult)
+  const localFitSnapshot = useLocalFitStore(s => s.snapshot)
   const activeDiff = useMapDiffStore(s => s.activeDiff)
   const diffNormMode = useMapDiffStore(s => s.normMode)
   const setDiffNormMode = useMapDiffStore(s => s.setNormMode)
@@ -1070,6 +1073,28 @@ export function MapsPanel() {
                         <div className="font-semibold text-rose-600 dark:text-rose-400">{locRes.p95A} Å</div>
                       </div>
                     </div>
+                    {activeEntry && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const d = dataRegistry.get(activeEntry.id)
+                          const lrMap = getActiveLocResMapData()
+                          if (!d || !lrMap) return
+                          const viewportImage = engineRef.current?.capture({ scale: 1 }) ?? null
+                          const fig = buildCompositeFigureSvg(d, {
+                            title: `${d.name} — Cryo-EM Local Resolution`,
+                            viewportImage,
+                            locRes: { map: lrMap, minA: locRes.minA, maxA: locRes.maxA, palette: locRes.palette },
+                          })
+                          downloadSvg(fig.svg, `${d.name.replace(/\.[^.]+$/, '')}-locres-figure.svg`)
+                          toast.success(tt({ zh: '已导出 4 面板局部分辨率出版级 SVG', en: 'Exported 4-panel local resolution SVG' }))
+                        }}
+                        className="flex w-full items-center justify-center gap-1 rounded border border-sky-500/35 bg-sky-500/10 py-1 text-[10px] font-medium text-sky-700 transition hover:bg-sky-500/20 dark:text-sky-300"
+                      >
+                        <LayoutGrid className="h-3 w-3" />
+                        {t({ zh: '4 面板出版级 SVG', en: '4-Panel SVG Figure' })}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -1166,8 +1191,89 @@ export function MapsPanel() {
                     </div>
                   </div>
                 )}
+
+                {/* 配体 / 单残基局部实空间拟合（Local Real-Space Fit） */}
+                <div className="space-y-1.5 border-t border-border/60 pt-2">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[10.5px] font-semibold text-foreground">
+                      {t({ zh: '局部实空间拟合 (配体 / 单残基)', en: 'Local Real-Space Fit (Ligand / Residue)' })}
+                    </span>
+                    {localFitSnapshot && localFitSnapshot.structureId === activeEntry.id && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (revertLocalRealSpaceFit()) {
+                            toast.success(tt({ zh: '已撤销局部拟合，恢复原坐标', en: 'Reverted local real-space fit' }))
+                          }
+                        }}
+                        className="flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[9px] font-medium text-muted-foreground transition hover:border-primary/40 hover:text-foreground"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5" />
+                        {t({ zh: '撤销局部', en: 'Undo local' })}
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const selIdx = selection.structureId === activeEntry.id && selection.indices.length > 0 ? selection.indices : undefined
+                      const res = runLocalRealSpaceFit(activeEntry.id, selIdx)
+                      if (!res.ok) {
+                        toast.error(res.error)
+                        return
+                      }
+                      const r = res.result
+                      const dSig = r.afterMeanSigma - r.beforeMeanSigma
+                      toast.success(tt({
+                        zh: `局部拟合完成 [${r.targetLabel}]（${r.ms}ms）：σ ${r.beforeMeanSigma.toFixed(2)}→${r.afterMeanSigma.toFixed(2)}（${dSig >= 0 ? '+' : ''}${dSig.toFixed(2)}σ）· Clash ${r.beforeClashes}→${r.afterClashes}`,
+                        en: `Local fit [${r.targetLabel}] (${r.ms}ms): σ ${r.beforeMeanSigma.toFixed(2)}→${r.afterMeanSigma.toFixed(2)} (${dSig >= 0 ? '+' : ''}${dSig.toFixed(2)}σ) · Clashes ${r.beforeClashes}→${r.afterClashes}`,
+                      }))
+                    }}
+                    className="flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 text-[10px] font-medium text-emerald-700 transition hover:bg-emerald-500/20 dark:text-emerald-300"
+                  >
+                    <Crosshair className="h-3 w-3" />
+                    {selection.structureId === activeEntry.id && selection.indices.length > 0
+                      ? t({ zh: `拟合当前选区 (${selection.indices.length} 原子)`, en: `Fit selection (${selection.indices.length} atoms)` })
+                      : t({ zh: '自动拟合首个配体 (6-DOF)', en: 'Auto-fit first ligand (6-DOF)' })}
+                  </button>
+                  {localFitResult && localFitResult.structureId === activeEntry.id && (
+                    <div className="space-y-1 rounded border border-border/60 bg-background/80 p-1.5 text-[9px]">
+                      <div className="flex items-center justify-between font-mono text-[9.5px] font-semibold text-foreground">
+                        <span className="truncate">{localFitResult.targetLabel}</span>
+                        <span className="text-muted-foreground">
+                          {localFitResult.mode === 'sidechain'
+                            ? `χ1 ${localFitResult.deltaChi1Deg ?? 0}°${localFitResult.deltaChi2Deg !== undefined ? ` / χ2 ${localFitResult.deltaChi2Deg}°` : ''}`
+                            : `${localFitResult.deltaTranslation?.toFixed(1) ?? 0}Å / ${localFitResult.deltaAngleDeg?.toFixed(1) ?? 0}°`}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1 text-center">
+                        <div>
+                          <div className="text-muted-foreground">σ</div>
+                          <div className="font-mono font-bold text-foreground">
+                            {localFitResult.beforeMeanSigma.toFixed(2)}→<span className="text-emerald-600 dark:text-emerald-400">{localFitResult.afterMeanSigma.toFixed(2)}</span>
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-muted-foreground">RSCC</div>
+                          <div className="font-mono font-bold text-foreground">
+                            {Number.isFinite(localFitResult.beforeRscc) ? localFitResult.beforeRscc.toFixed(2) : '—'}→{Number.isFinite(localFitResult.afterRscc) ? localFitResult.afterRscc.toFixed(2) : '—'}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-muted-foreground">Clash</div>
+                          <div className="font-mono font-bold text-foreground">
+                            {localFitResult.beforeClashes}→<span className={localFitResult.afterClashes <= localFitResult.beforeClashes ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}>{localFitResult.afterClashes}</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
+
+            {/* 2D 正交密度切片器（XY / XZ / YZ Ortho-Slice） */}
+            <MapOrthoSliceSection />
 
             {/* 残基级 Map-to-Model 电子密度拟合打分与弱密度定位 */}
             {activeEntry && (

@@ -172,6 +172,10 @@ export interface Settings {
   slabThickness: number
   /** 切层中心沿视线的偏移（Å；0 = 环绕目标处，正 = 远离相机） */
   slabOffset: number
+  /** 剖面裁切轴向：camera（随相机视线）或世界坐标 X / Y / Z 轴固定剖面 */
+  slabAxis?: 'camera' | 'x' | 'y' | 'z'
+  /** 反转剖面方向（单面/双面裁切法向取反，便于从反侧观察深埋口袋） */
+  slabInvert?: boolean
   /** 切层截面封闭（cap）：背面渲染统一平面色，剖面呈实心（出版级截面图） */
   slabCap: boolean
   /** 截面封盖颜色（CSS hex；随会话持久化） */
@@ -245,6 +249,8 @@ export function defaultSettings(): Settings {
     slab: false,
     slabThickness: 18,
     slabOffset: 0,
+    slabAxis: 'camera',
+    slabInvert: false,
     slabCap: true,
     capColor: '#ccd2d9',
     capShading: true,

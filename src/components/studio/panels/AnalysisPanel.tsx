@@ -23,6 +23,9 @@ import { RmsdProfileSection } from './RmsdProfileSection'
 import { StabilizingNetSection } from './StabilizingNetSection'
 import { MutagenesisSection } from './MutagenesisSection'
 import { ConservationSection } from './ConservationSection'
+import { MembraneSection } from './MembraneSection'
+import { AntibodySection } from './AntibodySection'
+import { MultiCompareSection } from './MultiCompareSection'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 
@@ -962,6 +965,9 @@ export function AnalysisPanel() {
           <StabilizingNetSection />
           <MutagenesisSection />
           <ConservationSection />
+          <MembraneSection />
+          <AntibodySection />
+          <MultiCompareSection />
         </>
       )}
 

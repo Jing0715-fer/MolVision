@@ -341,6 +341,40 @@ export function ScenePanel() {
                 <Switch aria-label={t({ zh: '封闭截面封盖', en: 'Slab cap' })} checked={settings.slabCap} onCheckedChange={v => updateSettings({ slabCap: v })} />
               </div>
             </div>
+            {/* 剖切轴向（随相机 / 世界 X / Y / Z）+ 方向反转 */}
+            <div className="flex items-center justify-between gap-2 rounded-md border border-border/50 bg-muted/30 px-2.5 py-1.5">
+              <span className="text-[11px] text-muted-foreground">{t({ zh: '剖切轴向', en: 'Clip axis' })}</span>
+              <div className="flex items-center gap-1">
+                {(['camera', 'x', 'y', 'z'] as const).map(ax => (
+                  <button
+                    key={ax}
+                    type="button"
+                    onClick={() => updateSettings({ slabAxis: ax })}
+                    className={cn(
+                      'rounded px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase transition',
+                      (settings.slabAxis ?? 'camera') === ax
+                        ? 'bg-primary text-primary-foreground'
+                        : 'border border-border/70 bg-background text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {ax === 'camera' ? t({ zh: '视线', en: 'Cam' }) : ax.toUpperCase()}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => updateSettings({ slabInvert: !settings.slabInvert })}
+                  title={t({ zh: '反转剖切方向', en: 'Invert clipping direction' })}
+                  className={cn(
+                    'rounded px-1.5 py-0.5 text-[10px] font-medium transition',
+                    settings.slabInvert
+                      ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400'
+                      : 'border border-border/70 bg-background text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {t({ zh: '反转', en: 'Inv' })}
+                </button>
+              </div>
+            </div>
             {settings.slabCap && (
               <div className="flex items-center justify-between rounded-md border border-border/50 bg-muted/30 px-2.5 py-2">
                 <span className="flex items-center gap-1.5 text-xs text-muted-foreground">

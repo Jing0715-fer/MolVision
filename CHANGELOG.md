@@ -2,6 +2,24 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [5.3.0] — 2026-12-24
+
+Adds **2D Cryo-EM orthogonal density slicer (XY/XZ/YZ)**, **local ligand & single-residue real-space refinement (`fitinmap local`)**, **χ1+χ2 multi-site combinatorial mutagenesis with empirical ΔΔG**, **OPM-style membrane plane auto-fitting (`membrane fit`)**, **local antibody VH/VL & CDR-H1–L3 annotation (`antibody` / `cdr`)**, **multi-axis clipping plane + surface cap (`clip x|y|z|invert`)**, **multi-structure pairwise Cα RMSD heatmap & pocket comparison matrix (`matrix`)**, plus **SequenceBar ConSurf/ΔCα tracks**, **4-panel ConSurf/LocRes publication SVG**, and **ChimeraX `.cxc` script export (`save scene.cxc`)** — still with zero extra npm dependencies.
+
+### Cryo-EM Ortho-Slice & Local Real-Space Fit
+- **2D Orthogonal Density Slicer (`MapOrthoSliceSection.tsx`, `MapsPanel.tsx`)**: pure Canvas 2D XY/XZ/YZ slice viewer reading the active volume grid with ±σ contrast control, Gray/Viridis/RdBu palettes, interactive voxel/σ crosshair probe, and PNG export.
+- **Local Real-Space Refinement (`fit-in-map.ts`, `engine.ts`, `MapsPanel.tsx`, `commands.ts`)**: auto-detects single-residue side-chain χ1/χ2 torsion scan vs. ligand/selection 6-DOF rigid-body refinement with receptor clash penalty, live before/after σ, local RSCC, and Clash comparison card, 1-click undo, and `fitinmap local [reset]` CLI.
+
+### Combinatorial Mutagenesis, Membrane Auto-Fit & Antibody CDR Annotation
+- **χ1 + χ2 Rotamers, Empirical ΔΔG & Multi-Site Combo (`mutation.ts`, `MutagenesisSection.tsx`)**: adds simplified Dunbrack χ1/χ2 rotamer sampling for long side chains, empirical ΔΔG estimation (kcal/mol), multi-site combo stacking with summed `ΣΔΔG / ΣΔVol / ΣΔQ`, simultaneous multi-mutant 3D overlay, and 1-click multi-mutant `.pdb` export.
+- **Membrane Plane Auto-Fit (`membrane-fit.ts`, `MembraneSection.tsx`, `engine.ts`, `AnalysisPanel.tsx`, `commands.ts`)**: OPM-inspired hydrophobic-moment + Trp/Tyr aromatic belt optimization for membrane normal, center, and thickness; 1-click **Extracellular / Transmembrane / Intracellular** zone selection (`membrane fit`, `membrane select tm|extra|intra`).
+- **Antibody CDR & Paratope Annotation (`antibody.ts`, `AntibodySection.tsx`, `AnalysisPanel.tsx`, `commands.ts`, `route.ts`)**: local IMGT/Chothia anchor detection for VH/VL and CDR-H1/H2/H3, CDR-L1/L2/L3 with per-CDR 1-click selection, antigen-antibody 4.5 Å paratope/epitope contacts, and estimated ΔBSA (`antibody` / `cdr`).
+
+### Multi-Axis Clipping, Multi-Structure Matrix & Publication Workflow
+- **Multi-Axis Clipping Plane + Surface Cap (`types.ts`, `engine.ts`, `ScenePanel.tsx`, `commands.ts`, `route.ts`)**: extends slab clipping with `camera / x / y / z` axis selector and direction invert (`clip [on|off|camera|x|y|z|invert|cap]`).
+- **Multi-Structure Pairwise RMSD Heatmap & Pocket Matrix (`multi-compare.ts`, `MultiCompareSection.tsx`, `AnalysisPanel.tsx`, `commands.ts`, `route.ts`)**: computes all-vs-all Cα RMSD heatmap (click any cell to superpose in 3D), binding pocket volume/hydrophobicity/ligand-contact comparison table, and CSV export (`matrix` / `rmsdmatrix`).
+- **SequenceBar Tracks, 4-Panel ConSurf/LocRes SVG & ChimeraX `.cxc` Export (`SequenceBar.tsx`, `figure-composer.ts`, `cxc-export.ts`, `ConservationSection.tsx`, `AgentPanel.tsx`)**: adds ConSurf (`conservation`) and ΔCα/RMSF (`rmsd`) coloring tracks to `SequenceBar`, ConSurf & Local Resolution modes to 4-panel publication SVG, and 1-click ChimeraX `.cxc` script export (`cxc` / `save scene.cxc`).
+
 ## [5.2.0] — 2026-12-24
 
 Adds **Cryo-EM local resolution surface coloring (`locres`)**, **interactive in-silico mutagenesis & χ1 rotamer clash explorer (`MutagenesisSection`)**, and **ConSurf-style MSA sequence conservation 3D mapping (`color conservation`)** — still with zero extra npm dependencies.

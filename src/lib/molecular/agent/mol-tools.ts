@@ -11,7 +11,9 @@ import { buildSkillDirective } from './skills'
 import { findAgentSkillById, getAllAgentSkills } from './custom-skills'
 import { useMolStore, engineRef, dataRegistry } from '../store'
 import { useMapStore } from '../map-store'
-import { evaluateMapModelFit } from '../map-load'
+import { evaluateMapModelFit, getActiveLocResMapData } from '../map-load'
+import { useLocResStore } from '../locres'
+import { useConservationStore } from '../conservation'
 import { useClashStore } from '../clash-store'
 import {
   computeEnsembleRmsf, computeMultiStructureRmsf, computePairwiseDca, useRmsdStore,
@@ -956,6 +958,8 @@ export const MOL_AGENT_TOOLS: MolAgentTool[] = [
         ligandExpr: { type: 'string', description: 'Optional ligand selection for Panel B 2D LigPlot (e.g. "resn HEM and chain A"). Auto-detects first ligand if omitted.' },
         targetExpr: { type: 'string', description: 'Optional receptor selection for Panel B (e.g. "chain A and polymer").' },
         includeLigand2D: { type: 'boolean', description: 'Set false to force Apo pocket bar chart in Panel B even if a ligand exists (default true).' },
+        includeConservation: { type: 'boolean', description: 'Set true to render ConSurf 1–9 per-residue sequence conservation bar chart & top conserved sites in Panel B (reuses cached MSA conservation report).' },
+        includeLocRes: { type: 'boolean', description: 'Set true to render Cryo-EM local resolution (Å) histogram & P5/Mean/P95 KPI in Panel B (when a local resolution map is loaded).' },
         includeStabilizingNet: { type: 'boolean', description: 'Set true to render whole-protein stabilizing interaction network (disulfide S–S, salt bridge, π-π stacking intra- vs inter-chain stacked bar chart & top pairs) in Panel B (reuses cached scan or auto-scans). Auto-enabled when a network scan is cached and no ligandExpr/includeRmsd/includeMapFit/includePae is set.' },
         includeRmsd: { type: 'boolean', description: 'Set true to render per-residue ΔCα shift / Cα RMSF conformational change curve & top switch-loop bars in Panel B (reuses cached report or auto-computes pairwise ΔCα / multi-state or ensemble RMSF). Auto-enabled when a ΔCα/RMSF report is already computed and neither ligandExpr, includeStabilizingNet, includeMapFit, nor includePae is set.' },
         compareModel: { type: 'string', description: 'Optional comparison structure name for Panel B ΔCα curve when includeRmsd=true and no cached report exists.' },
@@ -991,13 +995,26 @@ export const MOL_AGENT_TOOLS: MolAgentTool[] = [
       const targetId = targetEntry?.id ?? null
       const targetData = targetId ? dataRegistry.get(targetId) ?? null : null
 
+      // 可选序列保守性 ConSurf 面板与 Cryo-EM 局部分辨率直方图面板
+      const consState = useConservationStore.getState()
+      const existingCons = targetId && consState.structureId === targetId ? consState.report : null
+      const wantCons = args.includeConservation === true
+        || (args.includeConservation !== false && args.includeLocRes !== true && args.includeStabilizingNet !== true && args.includeRmsd !== true && args.includeMapFit !== true && args.includePae !== true && !args.ligandExpr && Boolean(existingCons))
+      const conservation = wantCons ? existingCons : null
+
+      const lrState = useLocResStore.getState()
+      const lrMap = getActiveLocResMapData()
+      const wantLocRes = !conservation && (args.includeLocRes === true
+        || (args.includeLocRes !== false && args.includeStabilizingNet !== true && args.includeRmsd !== true && args.includeMapFit !== true && args.includePae !== true && !args.ligandExpr && lrState.active && Boolean(lrMap)))
+      const locRes = wantLocRes && lrMap ? { map: lrMap, minA: lrState.minA, maxA: lrState.maxA, palette: lrState.palette } : null
+
       // 可选稳定化相互作用网络面板：显式 includeStabilizingNet=true 自动扫描或复用缓存；未传时若已有匹配报告且无其他显式模式则自动启用
       const netState = useStabilizingNetStore.getState()
       const existingNet = targetId && netState.report?.structureId === targetId ? netState.report : null
-      const wantNet = args.includeStabilizingNet === true
-        || (args.includeStabilizingNet !== false && args.includeRmsd !== true && args.includeMapFit !== true && args.includePae !== true && !args.ligandExpr && Boolean(existingNet))
+      const wantNet = !conservation && !locRes && (args.includeStabilizingNet === true
+        || (args.includeStabilizingNet !== false && args.includeRmsd !== true && args.includeMapFit !== true && args.includePae !== true && !args.ligandExpr && Boolean(existingNet)))
       let stabilizingNet = wantNet ? existingNet : null
-      if (!stabilizingNet && args.includeStabilizingNet === true && targetData) {
+      if (!stabilizingNet && !conservation && !locRes && args.includeStabilizingNet === true && targetData) {
         stabilizingNet = computeStabilizingNetwork(targetData)
       }
 
@@ -1072,6 +1089,8 @@ export const MOL_AGENT_TOOLS: MolAgentTool[] = [
         ligandExpr: typeof args.ligandExpr === 'string' ? args.ligandExpr : undefined,
         targetExpr: typeof args.targetExpr === 'string' ? args.targetExpr : undefined,
         includeLigand2D: typeof args.includeLigand2D === 'boolean' ? args.includeLigand2D : undefined,
+        conservation,
+        locRes,
         stabilizingNet,
         rmsdReport,
         mapFit: mapFitReport,
@@ -1081,9 +1100,13 @@ export const MOL_AGENT_TOOLS: MolAgentTool[] = [
         footnote: typeof args.footnote === 'string' ? args.footnote : undefined,
       })
       const isError = Boolean(res.error)
-      const modeTag = stabilizingNet
-        ? '4-panel Stabilizing Net SVG'
-        : rmsdReport
+      const modeTag = conservation
+        ? '4-panel ConSurf Conservation SVG'
+        : locRes
+          ? '4-panel Local Resolution SVG'
+          : stabilizingNet
+            ? '4-panel Stabilizing Net SVG'
+            : rmsdReport
           ? (rmsdReport.mode === 'rmsf' ? '4-panel RMSF SVG' : '4-panel ΔCα SVG')
           : mapFitReport
             ? '4-panel Cryo-EM RSCC SVG'

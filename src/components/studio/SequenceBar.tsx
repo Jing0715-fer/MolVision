@@ -12,8 +12,10 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { dataRegistry, engineRef, useMolStore, buildNamedMasks } from '@/lib/molecular/store'
 import { useViewportStore } from '@/lib/molecular/viewport-store'
 import { useMapStore } from '@/lib/molecular/map-store'
+import { useConservationStore } from '@/lib/molecular/conservation'
+import { useRmsdStore } from '@/lib/molecular/rmsd-profile'
 import { hydropathy, KD_MAX, KD_MIN, residueOneLetter } from '@/lib/molecular/chemistry'
-import { mapFitCssColor, readableInk, residueCssColor, ssCssColor, type ColorScheme } from '@/lib/molecular/colors'
+import { conservationCssColor, mapFitCssColor, readableInk, residueCssColor, rmsdCssColor, RMSD_DEFAULT_MAX, ssCssColor, type ColorScheme } from '@/lib/molecular/colors'
 import { evaluateSelection, maskToIndices } from '@/lib/molecular/selection'
 import type { NamedSelection } from '@/lib/molecular/types'
 import { useI18n, tt, type DualText } from '@/i18n'
@@ -42,7 +44,7 @@ const SEQ_CELL_LIMIT = 2000
 const SEQ_CELL_HARD = 10000
 
 type DragMode = 'replace' | 'add' | 'remove'
-type SeqColorMode = 'residue' | 'ss' | 'bfactor' | 'plddt' | 'hydrophobicity' | 'mapfit'
+type SeqColorMode = 'residue' | 'ss' | 'bfactor' | 'plddt' | 'hydrophobicity' | 'mapfit' | 'conservation' | 'rmsd'
 
 const SEQ_COLOR_MODES: { id: SeqColorMode; label: DualText; scheme3D: ColorScheme }[] = [
   { id: 'residue', label: { zh: '属性', en: 'Type' }, scheme3D: 'residue' },
@@ -51,6 +53,8 @@ const SEQ_COLOR_MODES: { id: SeqColorMode; label: DualText; scheme3D: ColorSchem
   { id: 'plddt', label: { zh: 'pLDDT', en: 'pLDDT' }, scheme3D: 'bfactor' },
   { id: 'hydrophobicity', label: { zh: '疏水', en: 'Hydro' }, scheme3D: 'hydrophobicity' },
   { id: 'mapfit', label: { zh: '密度拟合', en: 'Map Fit' }, scheme3D: 'mapfit' },
+  { id: 'conservation', label: { zh: '保守性', en: 'ConSurf' }, scheme3D: 'conservation' },
+  { id: 'rmsd', label: { zh: 'ΔCα/RMSF', en: 'Shift' }, scheme3D: 'rmsd' },
 ]
 
 /** 线性插值 RGB 并返回 hex */
@@ -124,18 +128,33 @@ export function SequenceBar() {
   const vpStructureId = useViewportStore(s => s.structureId)
   const vpVisible = useViewportStore(s => s.visible)
   const fitReport = useMapStore(s => s.fitReport)
+  const consReport = useConservationStore(s => s.report)
+  const consStructureId = useConservationStore(s => s.structureId)
+  const rmsdReport = useRmsdStore(s => s.report)
 
   const [searchOpen, setSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [seqColorMode, setSeqColorMode] = useState<SeqColorMode>('residue')
   const activeFit = fitReport && fitReport.structureId === activeId ? fitReport : null
+  const activeCons = consReport && consStructureId === activeId ? consReport : null
+  const activeRmsd = rmsdReport && rmsdReport.refStructureId === activeId ? rmsdReport : null
 
-  // 每次生成当前结构的电子密度拟合报告时，自动切换序列条为密度拟合着色以联动定位弱密度区
+  // 每次生成当前结构的电子密度拟合/保守性/构象位移报告时，自动切换序列条对应轨道
   useEffect(() => {
     if (fitReport && fitReport.structureId === activeId) {
       setSeqColorMode('mapfit')
     }
   }, [fitReport, activeId])
+  useEffect(() => {
+    if (consReport && consStructureId === activeId) {
+      setSeqColorMode('conservation')
+    }
+  }, [consReport, consStructureId, activeId])
+  useEffect(() => {
+    if (rmsdReport && rmsdReport.refStructureId === activeId) {
+      setSeqColorMode('rmsd')
+    }
+  }, [rmsdReport, activeId])
   const bodyRef = useRef<HTMLDivElement>(null)
 
   // —— 拖拽批量选取（事件委托 + ref 交互态，state 仅驱动预览/提示）——
@@ -629,6 +648,16 @@ export function SequenceBar() {
                 {' · '}{t({ zh: `弱 ${activeFit.weakCount}`, en: `weak ${activeFit.weakCount}` })}
               </span>
             )}
+            {seqColorMode === 'conservation' && activeCons && (
+              <span className="hidden shrink-0 rounded bg-[#8c1d40]/15 px-1.5 py-0.5 font-mono text-[9px] tabular-nums text-[#8c1d40] dark:text-[#e28ca7] lg:inline">
+                ConSurf {activeCons.meanGrade.toFixed(1)}/9 · {t({ zh: `保守 ${activeCons.conservedCount}`, en: `cons ${activeCons.conservedCount}` })}
+              </span>
+            )}
+            {seqColorMode === 'rmsd' && activeRmsd && (
+              <span className="hidden shrink-0 rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[9px] tabular-nums text-muted-foreground lg:inline">
+                {activeRmsd.mode === 'rmsf' ? 'RMSF' : 'ΔCα'} {activeRmsd.mean.toFixed(1)}–{activeRmsd.max.toFixed(1)} Å
+              </span>
+            )}
             <Popover open={libOpen} onOpenChange={setLibOpen}>
               <PopoverTrigger asChild>
                 <button
@@ -991,6 +1020,9 @@ export function SequenceBar() {
                         const fitSigma = activeFit ? activeFit.residueSigma[ri] : Number.NaN
                         const fitRscc = activeFit ? activeFit.residueRscc[ri] : Number.NaN
                         const fitMetric = activeFit?.colorMetric ?? 'sigma'
+                        const consGrade = data.conservationValues ? data.conservationValues[r.atomStart] : Number.NaN
+                        const rmsdVal = data.rmsdValues ? data.rmsdValues[r.atomStart] : Number.NaN
+                        const rmsdHi = data.rmsdMax ?? RMSD_DEFAULT_MAX
                         const cellColor = seqColorMode === 'ss'
                           ? ssCssColor(r.ss)
                           : seqColorMode === 'bfactor'
@@ -1001,16 +1033,24 @@ export function SequenceBar() {
                                 ? hydroCssColor(r.resName)
                                 : seqColorMode === 'mapfit'
                                   ? mapFitCssColor(fitMetric === 'rscc' ? fitRscc : fitSigma, fitMetric)
-                                  : residueCssColor(r.resName)
+                                  : seqColorMode === 'conservation'
+                                    ? conservationCssColor(consGrade)
+                                    : seqColorMode === 'rmsd'
+                                      ? rmsdCssColor(rmsdVal, rmsdHi)
+                                      : residueCssColor(r.resName)
                         const metricSuffix = seqColorMode === 'mapfit'
                           ? (activeFit
                               ? (Number.isFinite(fitSigma)
                                   ? ` · ${fitSigma.toFixed(2)}σ${Number.isFinite(fitRscc) ? ` · RSCC ${fitRscc.toFixed(2)}` : ''}`
                                   : t({ zh: ' · 图外', en: ' · out of map' }))
                               : t({ zh: ' · 未评分', en: ' · unscored' }))
-                          : seqColorMode === 'plddt'
-                            ? ` · pLDDT ${bVal.toFixed(1)}`
-                            : ` · B=${bVal.toFixed(1)}`
+                          : seqColorMode === 'conservation'
+                            ? (Number.isFinite(consGrade) ? ` · ConSurf ${consGrade}/9` : t({ zh: ' · 未计算保守性', en: ' · no conservation' }))
+                            : seqColorMode === 'rmsd'
+                              ? (Number.isFinite(rmsdVal) ? ` · ${data.rmsdMode === 'rmsf' ? 'RMSF' : 'ΔCα'} ${rmsdVal.toFixed(2)} Å` : t({ zh: ' · 未对齐', en: ' · unaligned' }))
+                              : seqColorMode === 'plddt'
+                                ? ` · pLDDT ${bVal.toFixed(1)}`
+                                : ` · B=${bVal.toFixed(1)}`
                         return (
                           <ResidueCell
                             key={ri}

@@ -9,7 +9,9 @@ import {
   computeChainInterfacePae, detectPaeDomains, extractPaeChains,
   PAE_DOMAIN_PALETTE, renderPaeHeatmapDataUrl, type PaeMatrix,
 } from './pae'
-import { rmsdCssColor } from './colors'
+import { conservationCssColor, rmsdCssColor } from './colors'
+import type { ConservationReport } from './conservation'
+import { LOCRES_PALETTES, type LocResMapData, type LocResPalette } from './locres'
 import type { MapFitReport } from './map-store'
 import type { RmsdProfileReport } from './rmsd-profile'
 import type { StabilizingNetworkReport } from './stabilizing-net'
@@ -24,6 +26,10 @@ export interface CompositeFigureOptions {
   ligandIndices?: number[]
   targetIndices?: number[]
   ligandLabel?: string
+  /** 若提供序列保守性 ConSurf 报告，Panel B 渲染逐残基 ConSurf 1–9 柱状图与高保守区段 */
+  conservation?: ConservationReport | null
+  /** 若提供 Cryo-EM 局部分辨率图，Panel B 渲染局部分辨率 Å 分布直方图与 P5/均值/P95 KPI */
+  locRes?: { map: LocResMapData; minA: number; maxA: number; palette: LocResPalette } | null
   /** 若提供稳定化相互作用网络报告，Panel B 渲染 S–S / 盐桥 / π-π 链内与界面分布堆叠柱状图 */
   stabilizingNet?: StabilizingNetworkReport | null
   /** 若提供 ΔCα 位移 / Cα RMSF 报告，Panel B 渲染构象变化曲线 + Top 开关环柱状图 */
@@ -67,6 +73,11 @@ export interface CompositeFigureResult {
   mapLowRsccCount?: number
   paeDomainCount?: number
   paeChainCount?: number
+  conservationMeanGrade?: number
+  conservationConservedCount?: number
+  locResMeanA?: number
+  locResP5A?: number
+  locResP95A?: number
   svg: string
   dataUrl: string
 }
@@ -121,10 +132,17 @@ export function buildCompositeFigureSvg(
   // ---------- Panel B: 稳定化相互作用网络 / ΔCα/RMSF 曲线 / Cryo-EM 按链 RSCC / AlphaFold PAE 热图 / 2D LigPlot / Apo 口袋柱状图 ----------
   let panelBContent = ''
   let panelBTitle = '2D Ligand Interactions'
+  let consSummaryLine = ''
+  let locResSummaryLine = ''
   let netSummaryLine = ''
   let rmsdSummaryLine = ''
   let paeSummaryLine = ''
   let mapFitSummaryLine = ''
+  let conservationMeanGrade: number | undefined
+  let conservationConservedCount: number | undefined
+  let locResMeanA: number | undefined
+  let locResP5A: number | undefined
+  let locResP95A: number | undefined
   let netTotal: number | undefined
   let netDisulfide: number | undefined
   let netSaltBridge: number | undefined
@@ -141,7 +159,124 @@ export function buildCompositeFigureSvg(
   let mapMeanSigma: number | undefined
   let mapLowRsccCount: number | undefined
 
-  if (opts.stabilizingNet) {
+  if (opts.conservation) {
+    const cr = opts.conservation
+    conservationMeanGrade = Number(cr.meanGrade.toFixed(2))
+    conservationConservedCount = cr.conservedCount
+    panelBTitle = `Sequence Conservation (ConSurf · Chain ${cr.chainId})`
+    panels.push(`B: ${panelBTitle} (${cr.msaCount} seqs, mean ${cr.meanGrade.toFixed(1)}/9)`)
+    const resList = cr.residues.filter(r => r.chain === cr.chainId)
+    const px0 = 688, py0 = 108, pw = 396, ph = 152
+    const parts: string[] = []
+    parts.push(`<rect x="${px0}" y="${py0}" width="${pw}" height="${ph}" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>`)
+    for (const g of [9, 7, 5, 3, 1]) {
+      const y = py0 + ph - ((g - 1) / 8) * ph
+      parts.push(`<line x1="${px0}" y1="${y.toFixed(1)}" x2="${px0 + pw}" y2="${y.toFixed(1)}" stroke="#e2e8f0" stroke-dasharray="2,2"/>`)
+      parts.push(`<text x="${px0 - 5}" y="${(y + 3).toFixed(1)}" text-anchor="end" font-size="8" fill="#64748b">${g}</text>`)
+    }
+    const n = Math.max(1, resList.length)
+    const bw = pw / n
+    for (let i = 0; i < resList.length; i++) {
+      const r = resList[i]
+      const bh = Math.max(2, (r.grade / 9) * ph)
+      const x = px0 + i * bw
+      const y = py0 + ph - bh
+      parts.push(`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(1, bw - (bw > 2.5 ? 0.4 : 0)).toFixed(1)}" height="${bh.toFixed(1)}" fill="${conservationCssColor(r.grade)}"/>`)
+    }
+    if (resList.length > 0) {
+      parts.push(`<text x="${px0}" y="${py0 + ph + 13}" font-size="8.5" fill="#64748b">${resList[0].resSeq}</text>`)
+      parts.push(`<text x="${px0 + pw / 2}" y="${py0 + ph + 13}" text-anchor="middle" font-size="8.5" fill="#475569">Residue Index (Chain ${escapeXml(cr.chainId)} · ${cr.metric.toUpperCase()})</text>`)
+      parts.push(`<text x="${px0 + pw}" y="${py0 + ph + 13}" text-anchor="end" font-size="8.5" fill="#64748b">${resList[resList.length - 1].resSeq}</text>`)
+    }
+    // ConSurf 1-9 色标条 + KPI 卡片
+    const barY = 286
+    for (let g = 1; g <= 9; g++) {
+      const x = px0 + ((g - 1) / 9) * 180
+      parts.push(`<rect x="${x.toFixed(1)}" y="${barY}" width="20" height="10" fill="${conservationCssColor(g)}"/>`)
+    }
+    parts.push(`<text x="${px0}" y="${barY + 21}" font-size="8" fill="#0891b2">1 Variable</text>`)
+    parts.push(`<text x="${px0 + 90}" y="${barY + 21}" text-anchor="middle" font-size="8" fill="#64748b">5 Avg</text>`)
+    parts.push(`<text x="${px0 + 180}" y="${barY + 21}" text-anchor="end" font-size="8" fill="#8c1d40">9 Conserved</text>`)
+    // 右侧 KPI 摘要
+    parts.push(`<rect x="884" y="280" width="200" height="112" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>`)
+    parts.push(`<text x="896" y="299" font-size="9.5" font-weight="700" fill="#0f172a">MSA Summary (${cr.msaCount} seqs)</text>`)
+    parts.push(`<text x="896" y="318" font-size="9" fill="#475569">Mean Grade: <tspan font-weight="700" fill="#0f172a">${cr.meanGrade.toFixed(2)} / 9</tspan></text>`)
+    parts.push(`<text x="896" y="336" font-size="9" fill="#475569">Conserved (≥8): <tspan font-weight="700" fill="#8c1d40">${cr.conservedCount} res</tspan></text>`)
+    parts.push(`<text x="896" y="354" font-size="9" fill="#475569">Variable (≤2): <tspan font-weight="700" fill="#0891b2">${cr.variableCount} res</tspan></text>`)
+    parts.push(`<text x="896" y="372" font-size="8.5" fill="#64748b">Applied: ${escapeXml(cr.appliedChains.join(', '))} · ID ${cr.identityPct}%</text>`)
+    // 左下 Top 保守残基列表
+    const topCons = [...resList].sort((a, b) => b.score - a.score).slice(0, 4)
+    parts.push(`<text x="${px0}" y="326" font-size="9" font-weight="700" fill="#0f172a">Top Conserved Sites</text>`)
+    topCons.forEach((r, idx) => {
+      parts.push(`<text x="${px0}" y="${342 + idx * 13}" font-size="8.5" fill="#334155">${escapeXml(r.chain)}:${escapeXml(r.resName)}${r.resSeq} · G=${r.grade} · ${escapeXml(r.consensusAa)} (${Math.round(r.consensusFreq * 100)}%)</text>`)
+    })
+    panelBContent = parts.join('')
+    consSummaryLine = `${cr.sourceName} (${cr.msaCount} seqs, ${cr.metric.toUpperCase()}) · Chains ${cr.appliedChains.join(',')} · Mean ${cr.meanGrade.toFixed(1)}/9 · Conserved ≥8: ${cr.conservedCount} · Variable ≤2: ${cr.variableCount}`
+  } else if (opts.locRes) {
+    const { map: lr, minA, maxA, palette } = opts.locRes
+    locResMeanA = Number(lr.meanA.toFixed(2))
+    locResP5A = Number(lr.p5A.toFixed(2))
+    locResP95A = Number(lr.p95A.toFixed(2))
+    panelBTitle = `Cryo-EM Local Resolution (${lr.name.slice(0, 22)})`
+    panels.push(`B: ${panelBTitle} (mean ${lr.meanA.toFixed(2)} Å, P5–P95 ${lr.p5A.toFixed(1)}–${lr.p95A.toFixed(1)} Å)`)
+    // 构建 12 档局部分辨率直方图
+    const nBins = 12
+    const bins = new Uint32Array(nBins)
+    const span = Math.max(0.2, maxA - minA)
+    const step = Math.max(1, Math.floor(lr.data.length / 120000))
+    for (let i = 0; i < lr.data.length; i += step) {
+      const v = lr.data[i]
+      if (!Number.isFinite(v) || v < 0.5 || v > 45) continue
+      const bi = Math.max(0, Math.min(nBins - 1, Math.floor(((v - minA) / span) * nBins)))
+      bins[bi]++
+    }
+    const maxBin = Math.max(1, ...Array.from(bins))
+    const stops = LOCRES_PALETTES[palette]?.stops ?? LOCRES_PALETTES.chimerax.stops
+    const pickStopHex = (t: number): string => {
+      const u = Math.max(0, Math.min(1, t))
+      let best = stops[0][1]
+      let bestD = Infinity
+      for (const [st, hex] of stops) {
+        const d = Math.abs(st - u)
+        if (d < bestD) { bestD = d; best = hex }
+      }
+      return best
+    }
+    const px0 = 684, py0 = 108, pw = 400, ph = 160
+    const parts: string[] = []
+    parts.push(`<rect x="${px0}" y="${py0}" width="${pw}" height="${ph}" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>`)
+    const bw = pw / nBins
+    for (let b = 0; b < nBins; b++) {
+      const bh = Math.max(2, (bins[b] / maxBin) * (ph - 12))
+      const x = px0 + b * bw + 2
+      const y = py0 + ph - bh
+      const col = pickStopHex((b + 0.5) / nBins)
+      parts.push(`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(4, bw - 4).toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${col}" opacity="0.88"/>`)
+    }
+    // 均值竖线
+    const meanX = px0 + Math.max(0, Math.min(1, (lr.meanA - minA) / span)) * pw
+    parts.push(`<line x1="${meanX.toFixed(1)}" y1="${py0}" x2="${meanX.toFixed(1)}" y2="${py0 + ph}" stroke="#0f172a" stroke-width="1.4" stroke-dasharray="3,2"/>`)
+    parts.push(`<text x="${Math.min(px0 + pw - 36, Math.max(px0 + 4, meanX + 4)).toFixed(1)}" y="${py0 + 13}" font-size="8.5" font-weight="700" fill="#0f172a">μ=${lr.meanA.toFixed(2)} Å</text>`)
+    parts.push(`<text x="${px0}" y="${py0 + ph + 14}" font-size="8.5" fill="#1d4ed8">${minA.toFixed(1)} Å (High)</text>`)
+    parts.push(`<text x="${px0 + pw / 2}" y="${py0 + ph + 14}" text-anchor="middle" font-size="8.5" fill="#475569">Local Resolution (Å)</text>`)
+    parts.push(`<text x="${px0 + pw}" y="${py0 + ph + 14}" text-anchor="end" font-size="8.5" fill="#dc2626">${maxA.toFixed(1)} Å (Low)</text>`)
+    // 底部 4 联 KPI 卡片
+    const kpis: Array<[string, string, string]> = [
+      ['P5 (Core)', `${lr.p5A.toFixed(2)} Å`, '#1d4ed8'],
+      ['Mean', `${lr.meanA.toFixed(2)} Å`, '#0f172a'],
+      ['P95 (Flex)', `${lr.p95A.toFixed(2)} Å`, '#dc2626'],
+      ['Valid Voxels', `${(lr.validVoxels / 1000).toFixed(0)}k`, '#475569'],
+    ]
+    kpis.forEach(([lbl, val, col], idx) => {
+      const kx = 674 + idx * 104
+      parts.push(`<rect x="${kx}" y="304" width="96" height="56" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>`)
+      parts.push(`<text x="${kx + 48}" y="323" text-anchor="middle" font-size="8.5" fill="#64748b">${lbl}</text>`)
+      parts.push(`<text x="${kx + 48}" y="345" text-anchor="middle" font-size="12" font-weight="700" fill="${col}">${val}</text>`)
+    })
+    parts.push(`<text x="674" y="382" font-size="8.5" fill="#64748b">Palette: ${palette} · Range ${minA.toFixed(1)}–${maxA.toFixed(1)} Å · Grid ${lr.dims.join('×')}</text>`)
+    panelBContent = parts.join('')
+    locResSummaryLine = `${lr.name} · Mean ${lr.meanA.toFixed(2)} Å · P5–P95 ${lr.p5A.toFixed(2)}–${lr.p95A.toFixed(2)} Å · Display ${minA.toFixed(1)}–${maxA.toFixed(1)} Å (${palette})`
+  } else if (opts.stabilizingNet) {
     const net = opts.stabilizingNet
     netTotal = net.counts.total
     netDisulfide = net.counts.disulfide
@@ -751,6 +886,18 @@ export function buildCompositeFigureSvg(
             ? `<text x="36" y="676" font-size="10" fill="#0f766e"><tspan font-weight="700">Note:</tspan> ${escapeXml(line)}</text>`
             : `<text x="36" y="692" font-size="10" fill="#0f766e">${escapeXml(line)}</text>`,
         )
+      : consSummaryLine
+        ? wrapFootnote(consSummaryLine, 84, 2).map((line, i) =>
+            i === 0
+              ? `<text x="36" y="676" font-size="10" fill="#8c1d40"><tspan font-weight="700">ConSurf:</tspan> ${escapeXml(line)}</text>`
+              : `<text x="36" y="692" font-size="10" fill="#8c1d40">${escapeXml(line)}</text>`,
+          )
+      : locResSummaryLine
+        ? wrapFootnote(locResSummaryLine, 84, 2).map((line, i) =>
+            i === 0
+              ? `<text x="36" y="676" font-size="10" fill="#1d4ed8"><tspan font-weight="700">Local Res:</tspan> ${escapeXml(line)}</text>`
+              : `<text x="36" y="692" font-size="10" fill="#1d4ed8">${escapeXml(line)}</text>`,
+          )
       : netSummaryLine
         ? wrapFootnote(netSummaryLine, 84, 2).map((line, i) =>
             i === 0
@@ -805,6 +952,11 @@ export function buildCompositeFigureSvg(
     ...(mapLowRsccCount !== undefined ? { mapLowRsccCount } : {}),
     ...(paeDomainCount !== undefined ? { paeDomainCount } : {}),
     ...(paeChainCount !== undefined ? { paeChainCount } : {}),
+    ...(conservationMeanGrade !== undefined ? { conservationMeanGrade } : {}),
+    ...(conservationConservedCount !== undefined ? { conservationConservedCount } : {}),
+    ...(locResMeanA !== undefined ? { locResMeanA } : {}),
+    ...(locResP5A !== undefined ? { locResP5A } : {}),
+    ...(locResP95A !== undefined ? { locResP95A } : {}),
     svg,
     dataUrl: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`,
   }

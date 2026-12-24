@@ -280,7 +280,7 @@ const KNOWN_CMD_HEADS = new Set([
   'xbsa', 'xburied', 'dssp', 'secstr',
   'superpose', 'match', 'align', 'mm', 'untransform', 'unpose',
   'measure', 'dist', 'morph', 'movie', 'ensemble', 'ens', 'record', 'rec',
-  'map', 'mapdiff', 'locres', 'localres', 'volume', 'vol', 'save', 'png', 'ray', 'svg',
+  'map', 'mapdiff', 'locres', 'localres', 'volume', 'vol', 'save', 'cxc', 'png', 'ray', 'svg',
   'mutate', 'mut', 'conservation', 'consurf',
   'help', 'history', 'perf', 'session', 'tour', 'demo',
   'close', 'clear', 'reset', 'delete',
@@ -288,6 +288,7 @@ const KNOWN_CMD_HEADS = new Set([
   'isolate', 'chains', 'deselect', 'desel',
   // r105：膜与孔道（与 runner.ts AUTO_PREFIXES 同步——技能流程命令可被打捞）
   'membrane', 'lipid', 'bilayer', 'pore', 'pae',
+  'clip', 'antibody', 'cdr', 'matrix', 'rmsdmatrix',
 ])
 
 /** commands 字段兼容：数组或字符串（"set a 1; set b 2" 形式——实测 LLM 偶发用字符串） */

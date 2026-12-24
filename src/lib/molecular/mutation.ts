@@ -33,6 +33,8 @@ export interface MutationSimulationResult {
   neighborHeavyAtomsWithin6A: number
   rotamersEvaluated: number
   bestRotamerChi1Deg: number | null
+  bestRotamerChi2Deg: number | null
+  estimatedDdG: number
   clashCount: number
   severeClashCount: number
   worstOverlapAngstrom: number
@@ -245,6 +247,83 @@ const norm = (a: Vec3): Vec3 => {
   return [a[0] / l, a[1] / l, a[2] / l]
 }
 
+/** Rodrigues 绕任意轴旋转（局部坐标系内用于 χ2 二面角采样） */
+function rotateAroundAxis(pt: Vec3, origin: Vec3, axisUnit: Vec3, rad: number): Vec3 {
+  const v = sub(pt, origin)
+  const c = Math.cos(rad)
+  const s = Math.sin(rad)
+  const kDotV = dot(axisUnit, v)
+  const kCrossV = cross(axisUnit, v)
+  return [
+    origin[0] + v[0] * c + kCrossV[0] * s + axisUnit[0] * kDotV * (1 - c),
+    origin[1] + v[1] * c + kCrossV[1] * s + axisUnit[1] * kDotV * (1 - c),
+    origin[2] + v[2] * c + kCrossV[2] * s + axisUnit[2] * kDotV * (1 - c),
+  ]
+}
+
+/** 简化 Dunbrack χ2 典型旋转异构体角度（度） */
+const CHI2_ANGLES: Record<string, number[]> = {
+  PHE: [90, 0, -90],
+  TYR: [90, 0, -90],
+  HIS: [90, 0, -90],
+  TRP: [90, -90, 0, 180],
+  ASP: [-30, 0, 30, 90],
+  ASN: [-30, 0, 30, 90],
+  GLU: [-60, 180, 60],
+  GLN: [-60, 180, 60],
+  LEU: [-60, 180, 60],
+  ILE: [-60, 180, 60],
+  MET: [-60, 180, 60],
+  LYS: [-60, 180, 60],
+  ARG: [-60, 180, 60],
+}
+
+/** 经验稳定性 ΔΔG 估算（kcal/mol；正值=去稳定，负值=稳定） */
+function estimateEmpiricalDdG(params: {
+  burialState: MutationSimulationResult['burialState']
+  wtRes: string
+  mutRes: string
+  deltaVolumeA3: number
+  deltaHydropathy: number
+  clashCount: number
+  severeClashCount: number
+  worstOverlapAngstrom: number
+  lostInteractions: ResidueInteraction[]
+  gainedInteractions: ResidueInteraction[]
+}): number {
+  const mild = Math.max(0, params.clashCount - params.severeClashCount)
+  let ddg = params.severeClashCount * 1.8 + mild * 0.55 + params.worstOverlapAngstrom * 1.2
+
+  // 埋藏核心空腔惩罚
+  if (params.burialState === 'buried' && params.deltaVolumeA3 < -25) {
+    ddg += Math.abs(params.deltaVolumeA3) * 0.025
+  } else if (params.burialState === 'partially_buried' && params.deltaVolumeA3 < -35) {
+    ddg += Math.abs(params.deltaVolumeA3) * 0.012
+  }
+
+  // 氢键 / 盐桥 / 金属配位得失
+  for (const l of params.lostInteractions) {
+    ddg += (l.kind === 'salt_bridge' || l.kind === 'metal') ? 1.35 : 0.85
+  }
+  for (const g of params.gainedInteractions) {
+    ddg -= (g.kind === 'salt_bridge' || g.kind === 'metal') ? 0.70 : 0.45
+  }
+
+  // 疏水核心引入净电荷惩罚
+  const wtQ = Math.abs(AA_CHARGE[params.wtRes] ?? 0)
+  const mutQ = Math.abs(AA_CHARGE[params.mutRes] ?? 0)
+  if (params.burialState === 'buried' && mutQ >= 0.9 && wtQ < 0.5) {
+    ddg += 1.6
+  }
+
+  // 无严重碰撞时的核心疏水堆积增益
+  if (params.burialState === 'buried' && params.deltaHydropathy > 0 && params.severeClashCount === 0) {
+    ddg -= params.deltaHydropathy * 0.22
+  }
+
+  return Number(Math.max(-4.5, Math.min(12.0, ddg)).toFixed(2))
+}
+
 export function normalizeTargetAa(raw: string): string | null {
   const t = raw.trim().toUpperCase()
   if (t.length === 1 && AA1_TO_3[t]) return AA1_TO_3[t]
@@ -407,11 +486,17 @@ function simulatePointMutationCore(
   }
   const wtInteractions = evalInteractions(wtSideAtoms, wtRes)
 
-  // 采样突变体 χ1 旋转异构体
+  // 采样突变体 χ1 × χ2 双二面角旋转异构体（Dunbrack 风格）
   const template = SIDECHAIN_TEMPLATES[mutRes]
+  const chi2Angles = CHI2_ANGLES[mutRes] ?? null
   const chi1Angles = template.length <= 1 || mutRes === 'PRO'
     ? [0]
-    : [-60, 180, 60, -90, -30, 150, -150, 30, 90]
+    : chi2Angles
+      ? [-60, 180, 60, -90, 150, -150]
+      : [-60, 180, 60, -90, -30, 150, -150, 30, 90]
+  const cgTemplateIdx = chi2Angles
+    ? template.findIndex(sp => sp.name === 'CG' || sp.name === 'CG1')
+    : -1
 
   const wt1 = AA3_TO_1[wtRes] ?? wtRes
   const mut1 = AA3_TO_1[mutRes] ?? mutRes
@@ -435,101 +520,127 @@ function simulatePointMutationCore(
     return bonds
   }
 
-  const rawCandidates: Array<Omit<RotamerCandidate, 'rank'>> = []
-
-  for (const deg of chi1Angles) {
-    const rad = (deg * Math.PI) / 180
-    const cosA = Math.cos(rad)
-    const sinA = Math.sin(rad)
-    const placed = template.map(sp => {
-      const lx = sp.pos[0] * cosA - sp.pos[1] * sinA
-      const ly = sp.pos[0] * sinA + sp.pos[1] * cosA
-      const lz = sp.pos[2]
-      const world: Vec3 = [
-        pCB[0] + lx * eX[0] + ly * eY[0] + lz * eZ[0],
-        pCB[1] + lx * eX[1] + ly * eY[1] + lz * eZ[1],
-        pCB[2] + lx * eX[2] + ly * eY[2] + lz * eZ[2],
-      ]
-      return { name: sp.name, el: sp.el, pos: world, vdw: elementInfo(sp.el).vdw || 1.7 }
-    })
-
-    const clashes: ClashDetail[] = []
-    const clashSegs: Array<{ a: Vec3; b: Vec3; severe: boolean; distance: number }> = []
-    let penalty = 0
-    for (const ma of placed) {
-      // CB 与原生主链天然相接，只检测 CB 之后的侧链原子（GLY 无侧链，ALA 仅检测 CB 对非邻近残基）
-      for (const ea of envAtoms) {
-        if (ea.isAdjPeptide) continue
-        if (ma.name === 'CB' && ea.resIdx === resIdx) continue
-        const d = Math.hypot(ma.pos[0] - ea.pos[0], ma.pos[1] - ea.pos[1], ma.pos[2] - ea.pos[2])
-        // 允许 0.55 Å 柔性与极性氢键缩短（氢键允许到 2.55 Å 不算碰撞）
-        const isPolarPair = POLAR_ELS.has(ma.el) && POLAR_ELS.has(ea.el)
-        const allow = isPolarPair ? 0.85 : 0.55
-        const minAllowed = ma.vdw + ea.vdw - allow
-        const overlap = minAllowed - d
-        if (overlap > 0.15) {
-          const severe = overlap > 0.6 || d < 2.2
-          clashes.push({
-            selfAtom: ma.name,
-            partnerResidue: ea.resLabel,
-            partnerAtom: ea.atomName,
-            distance: Number(d.toFixed(2)),
-            overlap: Number(overlap.toFixed(2)),
-            severe,
-          })
-          clashSegs.push({ a: ma.pos, b: ea.pos, severe, distance: Number(d.toFixed(2)) })
-          penalty += severe ? overlap * 12 : overlap * 3
-        }
-      }
-    }
-
-    clashes.sort((a, b) => b.overlap - a.overlap)
-    const mutInt = evalInteractions(placed, mutRes)
-    const totalScore = penalty - mutInt.length * 1.5
-    const placedSlim = placed.map(p => ({ name: p.name, el: p.el, pos: p.pos }))
-    const mutKeys = new Set(mutInt.map(x => `${x.partnerResidue}:${x.kind}`))
-    const lostInt = wtInteractions.filter(x => !mutKeys.has(`${x.partnerResidue}:${x.kind}`))
-    const gainedInt = mutInt.filter(x => !wtKeys.has(`${x.partnerResidue}:${x.kind}`))
-    const severeCount = clashes.filter(c => c.severe).length
-
-    rawCandidates.push({
-      chi1Deg: template.length <= 1 ? null : deg,
-      score: Number(totalScore.toFixed(2)),
-      clashCount: clashes.length,
-      severeClashCount: severeCount,
-      worstOverlapAngstrom: clashes[0]?.overlap ?? 0,
-      clashes: clashes.slice(0, 12),
-      interactions: mutInt,
-      lostInteractions: lostInt,
-      gainedInteractions: gainedInt,
-      overlay: {
-        mutationLabel,
-        chain: res.chainId,
-        resSeq: res.resSeq,
-        mutResName: mutRes,
-        caPos: pCA,
-        atoms: placedSlim,
-        bonds: buildBonds(placedSlim),
-        clashes: clashSegs.slice(0, 24),
-      },
-    })
-  }
-
-  rawCandidates.sort((a, b) => a.score - b.score)
-  const rotamers: RotamerCandidate[] = rawCandidates.map((c, idx) => ({ ...c, rank: idx + 1 }))
-  const best = rotamers[0]
-
   const deltaVolumeA3 = (AA_VOLUME[mutRes] ?? 130) - (AA_VOLUME[wtRes] ?? 130)
   const deltaCharge = Number(((AA_CHARGE[mutRes] ?? 0) - (AA_CHARGE[wtRes] ?? 0)).toFixed(1))
   const deltaHydropathy = Number(((AA_KD[mutRes] ?? 0) - (AA_KD[wtRes] ?? 0)).toFixed(1))
   const burialState: MutationSimulationResult['burialState'] =
     neighbors6A >= 42 ? 'buried' : neighbors6A >= 22 ? 'partially_buried' : 'exposed'
 
+  const rawCandidates: Array<Omit<RotamerCandidate, 'rank'>> = []
+  const chi2Loop = chi2Angles && cgTemplateIdx >= 0 ? chi2Angles : [null]
+  const cgLocalPos: Vec3 | null = cgTemplateIdx >= 0 ? template[cgTemplateIdx].pos : null
+  const chi2LocalAxis: Vec3 | null = cgLocalPos ? norm(cgLocalPos) : null
+
+  for (const deg1 of chi1Angles) {
+    const rad1 = (deg1 * Math.PI) / 180
+    const cosA = Math.cos(rad1)
+    const sinA = Math.sin(rad1)
+    for (const deg2 of chi2Loop) {
+      const rad2 = deg2 !== null ? (deg2 * Math.PI) / 180 : 0
+      const placed = template.map((sp, spIdx) => {
+        let pLocal: Vec3 = sp.pos
+        // 对 CG/CG1 之后的远端原子施加 χ2 旋转（排除 ILE 的 CG2 分支）
+        if (deg2 !== null && cgLocalPos && chi2LocalAxis && spIdx > cgTemplateIdx && sp.name !== 'CG2') {
+          pLocal = rotateAroundAxis(sp.pos, cgLocalPos, chi2LocalAxis, rad2)
+        }
+        const lx = pLocal[0] * cosA - pLocal[1] * sinA
+        const ly = pLocal[0] * sinA + pLocal[1] * cosA
+        const lz = pLocal[2]
+        const world: Vec3 = [
+          pCB[0] + lx * eX[0] + ly * eY[0] + lz * eZ[0],
+          pCB[1] + lx * eX[1] + ly * eY[1] + lz * eZ[1],
+          pCB[2] + lx * eX[2] + ly * eY[2] + lz * eZ[2],
+        ]
+        return { name: sp.name, el: sp.el, pos: world, vdw: elementInfo(sp.el).vdw || 1.7 }
+      })
+
+      const clashes: ClashDetail[] = []
+      const clashSegs: Array<{ a: Vec3; b: Vec3; severe: boolean; distance: number }> = []
+      let penalty = 0
+      for (const ma of placed) {
+        for (const ea of envAtoms) {
+          if (ea.isAdjPeptide) continue
+          if (ma.name === 'CB' && ea.resIdx === resIdx) continue
+          const d = Math.hypot(ma.pos[0] - ea.pos[0], ma.pos[1] - ea.pos[1], ma.pos[2] - ea.pos[2])
+          const isPolarPair = POLAR_ELS.has(ma.el) && POLAR_ELS.has(ea.el)
+          const allow = isPolarPair ? 0.85 : 0.55
+          const minAllowed = ma.vdw + ea.vdw - allow
+          const overlap = minAllowed - d
+          if (overlap > 0.15) {
+            const severe = overlap > 0.6 || d < 2.2
+            clashes.push({
+              selfAtom: ma.name,
+              partnerResidue: ea.resLabel,
+              partnerAtom: ea.atomName,
+              distance: Number(d.toFixed(2)),
+              overlap: Number(overlap.toFixed(2)),
+              severe,
+            })
+            clashSegs.push({ a: ma.pos, b: ea.pos, severe, distance: Number(d.toFixed(2)) })
+            penalty += severe ? overlap * 12 : overlap * 3
+          }
+        }
+      }
+
+      clashes.sort((a, b) => b.overlap - a.overlap)
+      const mutInt = evalInteractions(placed, mutRes)
+      const totalScore = penalty - mutInt.length * 1.5
+      const placedSlim = placed.map(p => ({ name: p.name, el: p.el, pos: p.pos }))
+      const mutKeys = new Set(mutInt.map(x => `${x.partnerResidue}:${x.kind}`))
+      const lostInt = wtInteractions.filter(x => !mutKeys.has(`${x.partnerResidue}:${x.kind}`))
+      const gainedInt = mutInt.filter(x => !wtKeys.has(`${x.partnerResidue}:${x.kind}`))
+      const severeCount = clashes.filter(c => c.severe).length
+      const worstOverlap = clashes[0]?.overlap ?? 0
+      const estimatedDdG = estimateEmpiricalDdG({
+        burialState,
+        wtRes,
+        mutRes,
+        deltaVolumeA3,
+        deltaHydropathy,
+        clashCount: clashes.length,
+        severeClashCount: severeCount,
+        worstOverlapAngstrom: worstOverlap,
+        lostInteractions: lostInt,
+        gainedInteractions: gainedInt,
+      })
+
+      rawCandidates.push({
+        chi1Deg: template.length <= 1 ? null : deg1,
+        chi2Deg: deg2,
+        estimatedDdG,
+        score: Number(totalScore.toFixed(2)),
+        clashCount: clashes.length,
+        severeClashCount: severeCount,
+        worstOverlapAngstrom: worstOverlap,
+        clashes: clashes.slice(0, 12),
+        interactions: mutInt,
+        lostInteractions: lostInt,
+        gainedInteractions: gainedInt,
+        overlay: {
+          mutationLabel,
+          chain: res.chainId,
+          resSeq: res.resSeq,
+          mutResName: mutRes,
+          caPos: pCA,
+          atoms: placedSlim,
+          bonds: buildBonds(placedSlim),
+          clashes: clashSegs.slice(0, 24),
+        },
+      })
+    }
+  }
+
+  const totalEvaluated = rawCandidates.length
+  rawCandidates.sort((a, b) => a.score - b.score)
+  // 保留前 12 个最优构象（覆盖 χ1/χ2 主导低能盆地，保持 UI 简洁）
+  const rotamers: RotamerCandidate[] = rawCandidates.slice(0, 12).map((c, idx) => ({ ...c, rank: idx + 1 }))
+  const best = rotamers[0]
+
   let verdict: MutationSimulationResult['verdict'] = 'neutral_or_tolerated'
   let rationale = 'Minimal steric clash and preserved local interaction network; likely tolerated.'
   if (best.severeClashCount > 0 || best.worstOverlapAngstrom >= 0.6) {
     verdict = 'destabilizing_clash'
-    rationale = `Severe steric clash (${best.severeClashCount} severe, max overlap ${best.worstOverlapAngstrom} Å) remains even in the best χ1 rotamer; likely destabilizing unless backbone relaxes.`
+    rationale = `Severe steric clash (${best.severeClashCount} severe, max overlap ${best.worstOverlapAngstrom} Å) remains even in the best χ1/χ2 rotamer; likely destabilizing unless backbone relaxes.`
   } else if (best.lostInteractions.length > best.gainedInteractions.length && (best.lostInteractions.some(i => i.kind === 'metal' || i.kind === 'salt_bridge') || best.lostInteractions.length >= 2)) {
     verdict = 'destabilizing_hbond_or_cavity'
     rationale = `Disrupts ${best.lostInteractions.length} native polar/coordination interaction(s) (${best.lostInteractions.map(i => `${i.partnerResidue} ${i.kind}`).join(', ')}); likely impairs stability or binding.`
@@ -550,8 +661,10 @@ function simulatePointMutationCore(
     mutationLabel,
     burialState,
     neighborHeavyAtomsWithin6A: neighbors6A,
-    rotamersEvaluated: chi1Angles.length,
+    rotamersEvaluated: totalEvaluated,
     bestRotamerChi1Deg: best.chi1Deg,
+    bestRotamerChi2Deg: best.chi2Deg,
+    estimatedDdG: best.estimatedDdG,
     clashCount: best.clashCount,
     severeClashCount: best.severeClashCount,
     worstOverlapAngstrom: best.worstOverlapAngstrom,
@@ -576,6 +689,8 @@ export interface RotamerCandidate {
   /** 1-based 排序（1 = 最优低碰撞构象） */
   rank: number
   chi1Deg: number | null
+  chi2Deg: number | null
+  estimatedDdG: number
   score: number
   clashCount: number
   severeClashCount: number
@@ -610,14 +725,25 @@ export function computeMutantOverlayGeometry(
   return r
 }
 
+export interface ComboMutationEntry {
+  /** 唯一位点键：CHAIN:RESSEQ */
+  siteKey: string
+  result: MutationSimulationResult
+  rotamer: RotamerCandidate
+}
+
 /** 交互式点突变与 Rotamer 浏览器全局状态（供 MutagenesisSection 与 CLI 共享同步） */
 export interface MutationStoreState {
   structureId: string | null
   result: MutationSimulationResult | null
   rotamers: RotamerCandidate[]
   activeRotamerIdx: number
+  combo: ComboMutationEntry[]
   setMutation: (structureId: string, result: MutationSimulationResult, rotamers: RotamerCandidate[], activeIdx?: number) => void
   selectRotamer: (idx: number) => void
+  addToCombo: (structureId: string, result: MutationSimulationResult, rotamer: RotamerCandidate) => void
+  removeFromCombo: (siteKey: string) => void
+  clearCombo: () => void
   clear: () => void
 }
 
@@ -626,11 +752,28 @@ export const useMutationStore = create<MutationStoreState>((set) => ({
   result: null,
   rotamers: [],
   activeRotamerIdx: 0,
+  combo: [],
   setMutation: (structureId, result, rotamers, activeIdx = 0) =>
-    set({ structureId, result, rotamers, activeRotamerIdx: Math.max(0, Math.min(activeIdx, Math.max(0, rotamers.length - 1))) }),
+    set(s => ({
+      structureId,
+      result,
+      rotamers,
+      activeRotamerIdx: Math.max(0, Math.min(activeIdx, Math.max(0, rotamers.length - 1))),
+      combo: s.structureId === structureId ? s.combo : [],
+    })),
   selectRotamer: (idx) =>
     set(s => ({ activeRotamerIdx: Math.max(0, Math.min(idx, Math.max(0, s.rotamers.length - 1))) })),
-  clear: () => set({ structureId: null, result: null, rotamers: [], activeRotamerIdx: 0 }),
+  addToCombo: (structureId, result, rotamer) =>
+    set(s => {
+      const base = s.structureId === structureId ? s.combo : []
+      const siteKey = `${result.chain.toUpperCase()}:${result.resSeq}`
+      const next = [...base.filter(e => e.siteKey !== siteKey), { siteKey, result, rotamer }]
+      return { structureId, combo: next }
+    }),
+  removeFromCombo: (siteKey) =>
+    set(s => ({ combo: s.combo.filter(e => e.siteKey !== siteKey) })),
+  clearCombo: () => set({ combo: [] }),
+  clear: () => set({ structureId: null, result: null, rotamers: [], activeRotamerIdx: 0, combo: [] }),
 }))
 
 /** V5-B：将单点或多点最优旋转异构体突变侧链坐标回写到原结构，导出标准 PDB 文本（可供下游对接 / AF3 / Boltz 复核） */

@@ -25,6 +25,7 @@ import {
 import { AGENT_SKILLS, matchSkill, isSkillReport, buildReportFillPrompt, reportSectionJumpCmd, previewExprFromJumpCmd, type AgentSkill } from '@/lib/molecular/agent/skills'
 import { findAgentSkillById, matchAllSkills, useCustomSkillsStore } from '@/lib/molecular/agent/custom-skills'
 import { buildReproduciblePmlScript, buildSessionHtmlReport, downloadTextFile, extractMessageCommands } from '@/lib/molecular/agent/workflow-export'
+import { buildReproducibleCxcScript, buildSceneChimeraXScript } from '@/lib/molecular/cxc-export'
 // r107-b 运行时补充数值源：氢键网络实时计数（状态徽章同源——回执文本之外的数值补充）
 import { useHBondStore } from '@/lib/molecular/hbond-store'
 import { ProviderSettingsDialog, type ProviderInfo } from './ProviderSettingsDialog'
@@ -1381,6 +1382,26 @@ ${tt({ zh: '出错：', en: 'Error: ' })}${msg}` : `${tt({ zh: '出错了：', e
               <FileCode2 className="h-3.5 w-3.5" />
             </button>
           )}
+          <button
+            onClick={() => {
+              const activeSess = useAgentChatStore.getState().sessions.find(s => s.id === useAgentChatStore.getState().activeId)
+              const structures = useMolStore.getState().structures.map(s => s.name)
+              const cxcSess = msgs.length > 0 ? buildReproducibleCxcScript(msgs, { sessionTitle: activeSess?.title, structures }) : null
+              const useSess = cxcSess && cxcSess.commandCount > 0
+              const script = useSess ? cxcSess.script : buildSceneChimeraXScript().script
+              const slug = (activeSess?.title || structures[0] || 'molvision').replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '-').slice(0, 24)
+              downloadTextFile(`${slug || 'molvision'}-chimerax.cxc`, script)
+              toast.success(tt({
+                zh: useSess ? `已导出 ChimeraX 复现脚本 .cxc（${cxcSess.commandCount} 条命令）` : '已导出当前场景 ChimeraX 脚本 (.cxc)',
+                en: useSess ? `Exported ChimeraX .cxc script (${cxcSess.commandCount} commands)` : 'Exported current scene as ChimeraX .cxc script',
+              }))
+            }}
+            aria-label={t({ zh: '导出 ChimeraX 脚本 (.cxc)', en: 'Export ChimeraX script (.cxc)' })}
+            title={t({ zh: '导出 UCSF ChimeraX 可复现脚本 (.cxc)', en: 'Export UCSF ChimeraX script (.cxc)' })}
+            className="flex h-6 items-center justify-center rounded px-1 font-mono text-[9.5px] font-semibold text-muted-foreground transition hover:bg-accent hover:text-foreground"
+          >
+            .cxc
+          </button>
           {msgs.length > 0 && (
             <button
               onClick={() => {

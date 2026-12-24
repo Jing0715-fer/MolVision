@@ -25,6 +25,7 @@ import { contactColor } from './contacts'
 import { useContactStore } from './contacts-store'
 import { usePoreStore } from './pore-store'
 import { poreZoneColor, poreAxis, membraneWaist, membraneBeltCenter } from './pore'
+import { useMembraneFitStore } from './membrane-fit'
 import { computeOrthoScaleBar, drawScaleBarOnCanvas } from './scale-bar'
 import { sampleLocResAtWorld, locResToLinearRgb, type LocResMapData, type LocResPalette } from './locres'
 import { superposeStructures, applyRigidTransform, recomputeBbox, type SuperposeResult } from './superpose'
@@ -867,13 +868,19 @@ export class MolEngine {
         fog.far = dist * (k + 2.2 - this.settings.fogStrength * 1.2)
       }
     }
-    // 裁剪（slab）：中心 = 环绕目标沿视线偏移 slabOffset（PyMOL clip 风格切层）
+    // 裁剪（slab）：支持随相机视线（camera）或世界固定轴（X/Y/Z）交互剖切 + 方向反转
     if (this.settings?.slab) {
-      // r98：复用 TMP 向量（原 new Vector3() 每帧分配）
-      const dir = TMP_SLAB_DIR.subVectors(this.controls.target, cam.position).normalize()
+      const axis = this.settings.slabAxis ?? 'camera'
+      const dir = TMP_SLAB_DIR
+      if (axis === 'x') dir.set(1, 0, 0)
+      else if (axis === 'y') dir.set(0, 1, 0)
+      else if (axis === 'z') dir.set(0, 0, 1)
+      else dir.subVectors(this.controls.target, cam.position).normalize()
+      if (this.settings.slabInvert) dir.negate()
       const half = this.settings.slabThickness / 2
-      // 基准点 = 相机沿视线前进 |target-cam|（即环绕目标），再叠加偏移
-      const base = dir.dot(cam.position) + dist + (this.settings.slabOffset ?? 0)
+      const base = axis === 'camera'
+        ? (dir.dot(this.controls.target) + (this.settings.slabOffset ?? 0))
+        : (dir.dot(this.controls.target) + (this.settings.slabOffset ?? 0))
       // 可见条件 n·p + c ≥ 0：near 平面保留 base-half 之前方，far 平面保留 base+half 之后方
       this.clippingPlanes[0].normal.copy(dir)
       this.clippingPlanes[0].constant = -(base - half)
@@ -2939,10 +2946,18 @@ export class MolEngine {
    * 沿活动结构主轴（通道轴）定向，中心取蛋白沿轴中点，平面尺寸贴合蛋白投影包围盒 +8Å。
    * 键控重建（settings/活动结构/结构 rev 变化才重建），与晶胞盒同模式。
    */
+  /** 外部（如膜平面自动拟合）触发脂双层重建 */
+  refreshMembrane() {
+    this.membraneKey = ''
+    this.updateMembrane(useMolStore.getState())
+  }
+
   private updateMembrane(state: { structures: StructureEntry[]; activeId: string | null; settings: Settings }) {
     const active = state.structures.find(x => x.id === state.activeId)
+    const customFit = useMembraneFitStore.getState().fit
+    const fitOverride = customFit && active && customFit.structureId === active.id ? customFit : null
     const key = state.settings.showMembrane && active
-      ? `on|${state.settings.membraneThickness}|${state.activeId}|${active.rev}`
+      ? `on|${state.settings.membraneThickness}|${state.activeId}|${active.rev}|${fitOverride ? fitOverride.version : 0}`
       : 'off'
     if (key === this.membraneKey) return
     this.membraneKey = key
@@ -2950,16 +2965,12 @@ export class MolEngine {
     if (!state.settings.showMembrane || !active) { this.membraneBox = null; return }
     const data = dataRegistry.get(state.activeId!)
     if (!data) { this.membraneKey = 'off'; this.membraneBox = null; return }
-    // r100：膜法线 = 通道轴（对称轴优先，PCA 兜底）；膜心 = 跨膜腰心（双向收窄的
-    // 横向半径局部最小窗），无腰回落盒中点（KcsA 短跨膜蛋白/非膜蛋白与 r99 一致）。
-    // 9P6B 全长 TRPV1 实证：PCA 主轴歪 18°（特征值简并）且盒中点偏离跨膜区 31Å
-    // （膜插进 ARD 胞内域）——对称轴 + 腰心双修后膜板对准跨膜螺旋束。
-    // r126：轴三级（+BIOMT 生物装配元数据：1PHO 单链 porin 三聚体实测 PCA 歪
-    // 25.8°）；膜心第三级 = 跨膜疏水带中位（7AHL 无双向腰盒心偏 13.1Å 的根修）。
-    const { origin, dir } = poreAxis(data)
-    const waist = membraneWaist(data, origin, dir)
-    const belt = waist ? null : membraneBeltCenter(data, origin, dir)
-    const n = new THREE.Vector3(dir[0], dir[1], dir[2])
+    // 若用户运行了膜蛋白自动膜平面拟合，则优先采用定量拟合的法向量与膜中心；否则回落通道轴 + 腰心/疏水带
+    const baseAxis = fitOverride ? { origin: fitOverride.center, dir: fitOverride.normal } : poreAxis(data)
+    const { origin, dir } = baseAxis
+    const waist = fitOverride ? null : membraneWaist(data, origin, dir)
+    const belt = fitOverride || waist ? null : membraneBeltCenter(data, origin, dir)
+    const n = new THREE.Vector3(dir[0], dir[1], dir[2]).normalize()
     const up = Math.abs(n.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0)
     const u = new THREE.Vector3().crossVectors(n, up).normalize()
     const v = new THREE.Vector3().crossVectors(n, u).normalize()
@@ -3000,7 +3011,7 @@ export class MolEngine {
     // r126：无腰时第三级回落疏水带中位（belt）——短跨膜蛋白（1PHO/1BL8）与无双向
     // 腰的蘑菇形（7AHL：帽大柄长，盒心偏进帽区 13Å）的跨膜区直接物理证据；
     // 带检测失败（非膜蛋白/带不紧致）保持盒中（与 r99 一致）。
-    const tc = waist ? waist.center : (belt ?? (tLo + tHi) / 2)
+    const tc = fitOverride ? 0 : (waist ? waist.center : (belt ?? (tLo + tHi) / 2))
     const uc = (uLo + uHi) / 2
     const vc = (vLo + vHi) / 2
     const T = state.settings.membraneThickness
@@ -3361,6 +3372,14 @@ export class MolEngine {
         this.rebuildSymmetry(entry, data, view, symKey, entrySym.radius)
       }
     }
+  }
+
+  /** 局部坐标修改（如配体/单残基实空间拟合）后对外公开的场景重建入口 */
+  refreshStructureGeometry(structureId: string): boolean {
+    const data = dataRegistry.get(structureId)
+    if (!data) return false
+    this.rebuildStructureVisuals(data)
+    return true
   }
 
   // ---------- 晶体对称伴侣（PyMOL symmetry / ChimeraX symmates） ----------

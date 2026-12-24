@@ -1489,3 +1489,8 @@ export function clearLocalResolutionMap(): boolean {
   eng.setMapLocalResolution(null)
   return true
 }
+
+/** 获取当前已加载的局部分辨率体素数据（供 4 面板出版级 SVG 直方图使用） */
+export function getActiveLocResMapData(): LocResMapData | null {
+  return _locResMap
+}
