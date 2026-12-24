@@ -52,7 +52,10 @@ function yieldTick(delayMs: number): Promise<void> {
 
 export async function runProgressiveMarchingCubes(
   input: AsyncMcInput,
-  callbacks?: { onCoarse?: (res: AsyncMcResult) => void },
+  callbacks?: {
+    onCoarse?: (res: AsyncMcResult) => void
+    onFine?: (res: AsyncMcResult) => void
+  },
 ): Promise<AsyncMcResult> {
   const jobId = ++activeMcJobId
   const maxTri = input.maxTriangles ?? 500_000
@@ -87,13 +90,95 @@ export async function runProgressiveMarchingCubes(
     interactive: false,
   })
   const superseded = jobId !== activeMcJobId
-  return {
+  const fineRes: AsyncMcResult = {
     ...fineRaw,
     pass: 'fine',
     ms: Math.max(0.1, Math.round((performance.now() - t1) * 10) / 10),
     jobId,
     superseded,
   }
+  if (!superseded) {
+    callbacks?.onFine?.(fineRes)
+  }
+  return fineRes
+}
+
+export interface AsyncMcBatchResult {
+  results: AsyncMcResult[]
+  pass: 'coarse' | 'fine'
+  jobId: number
+  superseded: boolean
+}
+
+/**
+ * 多等值面批处理渐进式 Marching Cubes（差图 ±σ 双面或 Cryo-EM 双层核心+外包络）：
+ * 共享同一个单调递增 jobId，确保双面同步先出 Coarse 粗预览、再无缝整体切换 Fine 精网格，不会互相抢占取消。
+ */
+export async function runProgressiveMarchingCubesBatch(
+  inputs: AsyncMcInput[],
+  callbacks?: {
+    onCoarse?: (results: AsyncMcResult[]) => void
+    onFine?: (results: AsyncMcResult[]) => void
+  },
+): Promise<AsyncMcBatchResult> {
+  const jobId = ++activeMcJobId
+  if (!inputs.length) {
+    return { results: [], pass: 'fine', jobId, superseded: false }
+  }
+  const useProgressive = inputs.some(
+    (inp) => Boolean(inp.forceProgressive || inp.nx * inp.ny * inp.nz > LOD_MAP_VOXEL_THRESHOLD),
+  )
+  const yieldMs = inputs[0].yieldDelayMs ?? 16
+
+  if (useProgressive) {
+    const coarseList: AsyncMcResult[] = []
+    for (const inp of inputs) {
+      const t0 = performance.now()
+      const raw = marchingCubesLod(inp.data, inp.nx, inp.ny, inp.nz, inp.iso, inp.maxTriangles ?? 500_000, {
+        interactive: true,
+      })
+      coarseList.push({
+        ...raw,
+        pass: 'coarse',
+        ms: Math.max(0.1, Math.round((performance.now() - t0) * 10) / 10),
+        jobId,
+        superseded: jobId !== activeMcJobId,
+      })
+    }
+    if (jobId === activeMcJobId) {
+      callbacks?.onCoarse?.(coarseList)
+    }
+
+    await yieldTick(yieldMs)
+    if (jobId !== activeMcJobId) {
+      return {
+        results: coarseList.map((r) => ({ ...r, superseded: true })),
+        pass: 'coarse',
+        jobId,
+        superseded: true,
+      }
+    }
+  }
+
+  const fineList: AsyncMcResult[] = []
+  for (const inp of inputs) {
+    const t1 = performance.now()
+    const raw = marchingCubesLod(inp.data, inp.nx, inp.ny, inp.nz, inp.iso, inp.maxTriangles ?? 500_000, {
+      interactive: false,
+    })
+    fineList.push({
+      ...raw,
+      pass: 'fine',
+      ms: Math.max(0.1, Math.round((performance.now() - t1) * 10) / 10),
+      jobId,
+      superseded: jobId !== activeMcJobId,
+    })
+  }
+  const superseded = jobId !== activeMcJobId
+  if (!superseded) {
+    callbacks?.onFine?.(fineList)
+  }
+  return { results: fineList, pass: 'fine', jobId, superseded }
 }
 
 export function benchmarkSyntheticMarchingCubes(gridDim = 48, iso = 0.45): IsosurfaceBenchResult {

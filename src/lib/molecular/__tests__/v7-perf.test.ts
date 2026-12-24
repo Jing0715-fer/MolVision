@@ -14,6 +14,7 @@ import {
   benchmarkSyntheticMarchingCubes,
   cancelPendingMcJobs,
   runProgressiveMarchingCubes,
+  runProgressiveMarchingCubesBatch,
   type AsyncMcResult,
 } from '../mc-worker'
 import { buildBenchmarkMarkdown, evaluateBenchmarkGate, summarizeFrameSamples, type PerfBenchmarkReport } from '../perf-benchmark'
@@ -123,6 +124,32 @@ describe('v7.0-C Progressive Async Marching Cubes', () => {
     cancelPendingMcJobs()
     const cancelled = await pending
     expect(cancelled.superseded).toBe(true)
+  })
+
+  test('runProgressiveMarchingCubesBatch runs dual-contour/difference maps under one shared jobId', async () => {
+    const n = 18
+    const vol = makeGaussianVolume(n)
+    const coarseBatches: AsyncMcResult[][] = []
+    const fineBatches: AsyncMcResult[][] = []
+
+    const res = await runProgressiveMarchingCubesBatch(
+      [
+        { data: vol, nx: n, ny: n, nz: n, iso: 0.65, forceProgressive: true, yieldDelayMs: 5 },
+        { data: vol, nx: n, ny: n, nz: n, iso: 0.35, forceProgressive: true, yieldDelayMs: 5 },
+      ],
+      {
+        onCoarse: (list) => coarseBatches.push(list),
+        onFine: (list) => fineBatches.push(list),
+      },
+    )
+    expect(res.superseded).toBe(false)
+    expect(coarseBatches.length).toBe(1)
+    expect(coarseBatches[0].length).toBe(2)
+    expect(fineBatches.length).toBe(1)
+    expect(fineBatches[0].length).toBe(2)
+    expect(fineBatches[0][0].jobId).toBe(fineBatches[0][1].jobId)
+    expect(fineBatches[0][0].count).toBeGreaterThan(0)
+    expect(fineBatches[0][1].count).toBeGreaterThan(0)
   })
 
   test('benchmarkSyntheticMarchingCubes & buildBenchmarkMarkdown report v7.0-C acceleration metrics', () => {

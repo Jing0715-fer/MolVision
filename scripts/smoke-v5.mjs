@@ -166,6 +166,8 @@ for (const grp of ['this.mutantGroup', 'this.waterMetalGroup', 'this.dockingGrou
 }
 assert(engineTs.includes('createSphereImpostorMesh('), 'engine.ts wires WebGL2 createSphereImpostorMesh in spacefill path')
 assert(engineTs.includes('syncImpostorRuntime('), 'engine.ts reports Sphere Impostor runtime state')
+assert(engineTs.includes('runProgressiveMarchingCubes('), 'engine.ts wires progressive Marching Cubes in density map path')
+assert(engineTs.includes('cancelPendingMcJobs('), 'engine.ts cancels stale Marching Cubes jobs on rebuild/remove/dispose')
 const statusBarTs = read('src/components/studio/StatusBar.tsx') || ''
 assert(statusBarTs.includes('useImpostorStore'), 'StatusBar.tsx displays WebGL2 Sphere Impostor status badge')
 const molViewerTs = read('src/components/molecular/MolViewer.tsx') || ''

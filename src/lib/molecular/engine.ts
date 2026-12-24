@@ -10,6 +10,8 @@ import { EdgeShader, srgbComponents } from './edge-shader'
 import { usePerfStore } from './perf-store'
 import { evaluateGpuMemoryPressure, evaluateInteractiveLod, LOD_RESTORE_DELAY_MS, marchingCubesLod, type GpuTelemetry, type InteractiveLodDecision } from './perf-lod'
 import { createSphereImpostorMesh, pickSphereImpostorRay, shouldUseSphereImpostor, useImpostorStore } from './impostor-shader'
+import { cancelPendingMcJobs, runProgressiveMarchingCubes, runProgressiveMarchingCubesBatch, type AsyncMcResult } from './mc-worker'
+import { useMapStore } from './map-store'
 import { useViewportStore } from './viewport-store'
 import { AnaglyphEffect } from 'three/examples/jsm/effects/AnaglyphEffect.js'
 import { mateTransforms, orthoMatrix, symOpsFor, type CrystalCell } from './symmetry'
@@ -477,6 +479,7 @@ export class MolEngine {
   // 电子密度图层（单个；isomesh + isosurface）
   private mapGroup = new THREE.Group()
   private mapLayer: MapLayerState | null = null
+  private mapRebuildSeq = 0
   // 对称伴侣克隆组（structureId → 克隆容器；几何/材质与原 rep 共享）
   private symmetryGroups = new Map<string, THREE.Group>()
   // GTAO / 轮廓线后处理管线（ssao 或 outline 开启时懒建；gtaoFailed/edgeFailed 构建失败后永久回退）
@@ -4539,6 +4542,8 @@ export class MolEngine {
 
   /** 移除密度图层 */
   removeDensityMap() {
+    this.mapRebuildSeq++
+    cancelPendingMcJobs()
     this.disposeMapGeometry()
     // r98 P0：仅清几何不清 layer 会让整张 CCP4 体数据（最高 256MB）常驻内存，
     // 且残留 layer 上 getMapInfo 返回陈旧信息、setMapAppearance 可从残留 grid 重建出已「移除」的图
@@ -4934,51 +4939,22 @@ export class MolEngine {
     }
   }
 
-  /** marching cubes 等值面/网格重建：常规 mean+iso·rms；双层嵌套核心+外包络；差图 ±iso·rms 正负双面；支持选区局部裁剪 */
-  private rebuildMapMesh() {
-    const l = this.mapLayer
-    if (!l) return
+  /** 将 Marching Cubes 结果提交至 Three.js 密度图层几何（Coarse 粗预览与 Fine 精网格共用） */
+  private commitMapMeshResults(
+    l: MapLayerState,
+    isoDefs: { level: number; color: string; role: 'pos' | 'neg' | 'core' | 'outer'; opacity: number; solid: boolean; allowWire: boolean; renderOrder: number }[],
+    results: AsyncMcResult[],
+    m: THREE.Matrix4,
+    syncStore: boolean,
+  ) {
     this.disposeMapGeometry()
-    const isoDefs: { level: number; color: string; role: 'pos' | 'neg' | 'core' | 'outer'; opacity: number; solid: boolean; allowWire: boolean; renderOrder: number }[] = l.difference
-      ? [
-          { level: l.mean + l.iso * l.rms, color: l.color, role: 'pos', opacity: l.opacity, solid: false, allowWire: true, renderOrder: 4 },
-          { level: l.mean - l.isoNeg * l.rms, color: l.negColor, role: 'neg', opacity: l.opacity, solid: false, allowWire: true, renderOrder: 4 },
-        ]
-      : l.dualContour
-        ? [
-            // 高阈值实心核心（先渲染并写入深度，呈现清晰高分辨二级结构/侧链骨架）
-            { level: l.mean + l.iso * l.rms, color: l.color, role: 'core', opacity: l.opacity, solid: l.opacity >= 0.92, allowWire: true, renderOrder: 3 },
-            // 低阈值半透明外包络（后渲染不写深度，展现柔性区域/胶束/整体轮廓）
-            { level: l.mean + l.outerIso * l.rms, color: l.outerColor, role: 'outer', opacity: l.outerOpacity, solid: false, allowWire: false, renderOrder: 5 },
-          ]
-        : [{ level: l.mean + l.iso * l.rms, color: l.color, role: 'pos', opacity: l.opacity, solid: false, allowWire: true, renderOrder: 4 }]
-
-    const carved = this.buildCarvedSubgrid(l)
-    const activeGrid = carved ? carved.grid : l.grid
-    const [nx, ny, nz] = carved ? carved.dims : l.dims
-    const [fx, fy, fz] = carved ? carved.fracOrigin : l.fracOrigin
-
-    // grid 索引 → 世界笛卡尔（PDB 正交化）：cart = O·(fracOrigin + step·grid)
-    const o = orthoMatrix(l.cell).o
-    const [sx, sy, sz] = l.fracStep
-    const m = new THREE.Matrix4().set(
-      o[0] * sx, o[1] * sy, o[2] * sz, o[0] * fx + o[1] * fy + o[2] * fz,
-      o[3] * sx, o[4] * sy, o[5] * sz, o[3] * fx + o[4] * fy + o[5] * fz,
-      o[6] * sx, o[7] * sy, o[8] * sz, o[6] * fx + o[7] * fy + o[8] * fz,
-      0, 0, 0, 1,
-    )
     let tris = 0
     let truncated = false
     let skipWire = false
-    // 面模式上限 60 万；网格模式上限 15 万（纯线渲染轻）；双面上限减半防内存峰值
-    const cap = (l.mode === 'mesh' ? 150_000 : 600_000) / isoDefs.length
-    for (const def of isoDefs) {
-      let res = marchingCubesLod(activeGrid, nx, ny, nz, def.level, cap, { interactive: this.pointerDragging && this.interactiveLodEnabled })
-      // 自适应上限：差图低 σ 或双层外包络等值面可远超默认上限，
-      // 截断会造成大面积缺角——mesh 模式重试 8×（线缓冲较轻），surface/both 重试 2×（实体面本已高上限）
-      if (res.truncated) {
-        res = marchingCubesLod(activeGrid, nx, ny, nz, def.level, cap * (l.mode === 'mesh' ? 8 : 2), { interactive: this.pointerDragging && this.interactiveLodEnabled })
-      }
+    for (let idx = 0; idx < isoDefs.length; idx++) {
+      const def = isoDefs[idx]
+      const res = results[idx]
+      if (!res) continue
       tris += Math.floor(res.count / 3)
       truncated = truncated || res.truncated
       if (!res.count) continue
@@ -5043,6 +5019,112 @@ export class MolEngine {
     l.truncated = truncated
     if ((l.colorZone || l.localRes) && !l.difference) {
       this.applyMapColorZoneToAll()
+    }
+    if (syncStore) {
+      const ms = useMapStore.getState()
+      if (ms.info && (ms.info.triangles !== l.triangles || ms.info.truncated !== l.truncated)) {
+        ms.setInfo({ ...ms.info, triangles: l.triangles, truncated: l.truncated })
+      }
+    }
+  }
+
+  /** marching cubes 等值面/网格重建（v7.0-C 渐进式双阶段 Coarse→Fine 异步调度；支持单面/双层/差图/选区局部裁剪） */
+  private rebuildMapMesh() {
+    const l = this.mapLayer
+    if (!l) return
+    const rebuildSeq = ++this.mapRebuildSeq
+    cancelPendingMcJobs()
+    const isoDefs: { level: number; color: string; role: 'pos' | 'neg' | 'core' | 'outer'; opacity: number; solid: boolean; allowWire: boolean; renderOrder: number }[] = l.difference
+      ? [
+          { level: l.mean + l.iso * l.rms, color: l.color, role: 'pos', opacity: l.opacity, solid: false, allowWire: true, renderOrder: 4 },
+          { level: l.mean - l.isoNeg * l.rms, color: l.negColor, role: 'neg', opacity: l.opacity, solid: false, allowWire: true, renderOrder: 4 },
+        ]
+      : l.dualContour
+        ? [
+            // 高阈值实心核心（先渲染并写入深度，呈现清晰高分辨二级结构/侧链骨架）
+            { level: l.mean + l.iso * l.rms, color: l.color, role: 'core', opacity: l.opacity, solid: l.opacity >= 0.92, allowWire: true, renderOrder: 3 },
+            // 低阈值半透明外包络（后渲染不写深度，展现柔性区域/胶束/整体轮廓）
+            { level: l.mean + l.outerIso * l.rms, color: l.outerColor, role: 'outer', opacity: l.outerOpacity, solid: false, allowWire: false, renderOrder: 5 },
+          ]
+        : [{ level: l.mean + l.iso * l.rms, color: l.color, role: 'pos', opacity: l.opacity, solid: false, allowWire: true, renderOrder: 4 }]
+
+    const carved = this.buildCarvedSubgrid(l)
+    const activeGrid = carved ? carved.grid : l.grid
+    const [nx, ny, nz] = carved ? carved.dims : l.dims
+    const [fx, fy, fz] = carved ? carved.fracOrigin : l.fracOrigin
+
+    // grid 索引 → 世界笛卡尔（PDB 正交化）：cart = O·(fracOrigin + step·grid)
+    const o = orthoMatrix(l.cell).o
+    const [sx, sy, sz] = l.fracStep
+    const m = new THREE.Matrix4().set(
+      o[0] * sx, o[1] * sy, o[2] * sz, o[0] * fx + o[1] * fy + o[2] * fz,
+      o[3] * sx, o[4] * sy, o[5] * sz, o[3] * fx + o[4] * fy + o[5] * fz,
+      o[6] * sx, o[7] * sy, o[8] * sz, o[6] * fx + o[7] * fy + o[8] * fz,
+      0, 0, 0, 1,
+    )
+    // 面模式上限 60 万；网格模式上限 15 万（纯线渲染轻）；双面上限减半防内存峰值
+    const cap = (l.mode === 'mesh' ? 150_000 : 600_000) / isoDefs.length
+    const retryCap = cap * (l.mode === 'mesh' ? 8 : 2)
+    const forceProgressive = this.pointerDragging && this.interactiveLodEnabled
+    const isStillCurrent = () => !this.disposed && this.mapRebuildSeq === rebuildSeq && this.mapLayer === l
+
+    const expandTruncated = (results: AsyncMcResult[]): AsyncMcResult[] =>
+      results.map((res, idx) => {
+        if (!res.truncated) return res
+        // 自适应上限：差图低 σ 或双层外包络等值面截断时重试扩容
+        const retry = marchingCubesLod(activeGrid, nx, ny, nz, isoDefs[idx].level, retryCap, { interactive: false })
+        return { ...retry, pass: res.pass, ms: res.ms, jobId: res.jobId, superseded: false }
+      })
+
+    let didCoarse = false
+    if (isoDefs.length === 1) {
+      void runProgressiveMarchingCubes(
+        {
+          data: activeGrid,
+          nx,
+          ny,
+          nz,
+          iso: isoDefs[0].level,
+          maxTriangles: cap,
+          forceProgressive,
+          yieldDelayMs: 16,
+        },
+        {
+          onCoarse: (coarse) => {
+            if (!isStillCurrent()) return
+            didCoarse = true
+            this.commitMapMeshResults(l, isoDefs, [coarse], m, false)
+          },
+          onFine: (fine) => {
+            if (!isStillCurrent() || fine.superseded) return
+            this.commitMapMeshResults(l, isoDefs, expandTruncated([fine]), m, didCoarse)
+          },
+        },
+      )
+    } else {
+      void runProgressiveMarchingCubesBatch(
+        isoDefs.map((def) => ({
+          data: activeGrid,
+          nx,
+          ny,
+          nz,
+          iso: def.level,
+          maxTriangles: cap,
+          forceProgressive,
+          yieldDelayMs: 16,
+        })),
+        {
+          onCoarse: (coarseList) => {
+            if (!isStillCurrent()) return
+            didCoarse = true
+            this.commitMapMeshResults(l, isoDefs, coarseList, m, false)
+          },
+          onFine: (fineList) => {
+            if (!isStillCurrent()) return
+            this.commitMapMeshResults(l, isoDefs, expandTruncated(fineList), m, didCoarse)
+          },
+        },
+      )
     }
   }
 
@@ -7223,6 +7305,8 @@ export class MolEngine {
     this.clearGroupChildren(this.pickMarkerGroup)
     this.clearGroupChildren(this.hbondGroup)
     this.clearGroupChildren(this.contactGroup)
+    this.mapRebuildSeq++
+    cancelPendingMcJobs()
     this.disposeMapGeometry()
     this.stereoEffect?.dispose()
     this.stereoEffect = null
