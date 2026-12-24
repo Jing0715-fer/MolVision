@@ -13,10 +13,15 @@ import {
 import {
   benchmarkSyntheticMarchingCubes,
   cancelPendingMcJobs,
+  clearMcWorkerVolume,
+  getMcWorkerStats,
   runProgressiveMarchingCubes,
   runProgressiveMarchingCubesBatch,
+  setMcWorkerInstanceForTest,
   type AsyncMcResult,
+  type McWorkerLike,
 } from '../mc-worker'
+import type { McWorkerRequest, McWorkerResponse } from '../mc-isosurface.worker'
 import { buildBenchmarkMarkdown, evaluateBenchmarkGate, summarizeFrameSamples, type PerfBenchmarkReport } from '../perf-benchmark'
 
 describe('v7.0-C WebGL2 Instanced Sphere Impostor', () => {
@@ -150,6 +155,104 @@ describe('v7.0-C Progressive Async Marching Cubes', () => {
     expect(fineBatches[0][0].jobId).toBe(fineBatches[0][1].jobId)
     expect(fineBatches[0][0].count).toBeGreaterThan(0)
     expect(fineBatches[0][1].count).toBeGreaterThan(0)
+  })
+
+  test('true Web Worker backend caches resident volume once with Transferable copy without detaching main-thread grid', async () => {
+    const n = 12
+    const vol = makeGaussianVolume(n)
+    const received: Array<{ msg: McWorkerRequest; transfer?: Transferable[] }> = []
+    let residentLen = 0
+
+    const mockWorker: McWorkerLike = {
+      onmessage: null,
+      onerror: null,
+      terminate: () => {},
+      postMessage(msg, transfer) {
+        received.push({ msg, transfer })
+        if (msg.type === 'set-volume') {
+          residentLen = msg.data.length
+        } else if (msg.type === 'clear-volume') {
+          residentLen = 0
+        } else if (msg.type === 'extract') {
+          const emit = (payload: McWorkerResponse) => {
+            mockWorker.onmessage?.({ data: payload } as MessageEvent<McWorkerResponse>)
+          }
+          queueMicrotask(() => {
+            emit({
+              type: 'pass',
+              jobId: msg.jobId,
+              pass: 'coarse',
+              results: msg.items.map(() => ({
+                positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+                normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+                count: 1,
+                truncated: false,
+                lodStride: 2,
+                ms: 1.2,
+              })),
+            })
+            emit({
+              type: 'pass',
+              jobId: msg.jobId,
+              pass: 'fine',
+              results: msg.items.map(() => ({
+                positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1]),
+                normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+                count: 2,
+                truncated: false,
+                lodStride: 1,
+                ms: 2.5,
+              })),
+            })
+          })
+        }
+      },
+    }
+
+    setMcWorkerInstanceForTest(mockWorker)
+    try {
+      const coarseSeen: AsyncMcResult[] = []
+      const fine1 = await runProgressiveMarchingCubes(
+        { data: vol, nx: n, ny: n, nz: n, iso: 0.5, volumeKey: 'emd_test|12x12x12', forceProgressive: true },
+        { onCoarse: (c) => coarseSeen.push(c) },
+      )
+      expect(coarseSeen.length).toBe(1)
+      expect(coarseSeen[0].lodStride).toBe(2)
+      expect(fine1.pass).toBe('fine')
+      expect(fine1.count).toBe(2)
+      expect(residentLen).toBe(n * n * n)
+      expect(vol.byteLength).toBe(n * n * n * 4)
+
+      const setVolCalls = received.filter((r) => r.msg.type === 'set-volume')
+      expect(setVolCalls.length).toBe(1)
+      expect(setVolCalls[0].transfer?.length).toBe(1)
+      expect(setVolCalls[0].transfer?.[0]).not.toBe(vol.buffer)
+
+      const fine2 = await runProgressiveMarchingCubes({
+        data: vol,
+        nx: n,
+        ny: n,
+        nz: n,
+        iso: 0.35,
+        volumeKey: 'emd_test|12x12x12',
+        forceProgressive: true,
+      })
+      expect(fine2.pass).toBe('fine')
+      expect(received.filter((r) => r.msg.type === 'set-volume').length).toBe(1)
+
+      const stats = getMcWorkerStats()
+      expect(stats.backend).toBe('worker')
+      expect(stats.residentVolumeKey).toBe('emd_test|12x12x12')
+      expect(stats.residentVoxels).toBe(n * n * n)
+      expect(stats.volumeUploads).toBe(1)
+      expect(stats.jobsCompleted).toBe(2)
+
+      clearMcWorkerVolume()
+      expect(received.some((r) => r.msg.type === 'clear-volume')).toBe(true)
+      expect(getMcWorkerStats().residentVolumeKey).toBeNull()
+    } finally {
+      setMcWorkerInstanceForTest(null)
+    }
   })
 
   test('benchmarkSyntheticMarchingCubes & buildBenchmarkMarkdown report v7.0-C acceleration metrics', () => {

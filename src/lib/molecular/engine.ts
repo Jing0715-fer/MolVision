@@ -10,7 +10,7 @@ import { EdgeShader, srgbComponents } from './edge-shader'
 import { usePerfStore } from './perf-store'
 import { evaluateGpuMemoryPressure, evaluateInteractiveLod, LOD_RESTORE_DELAY_MS, marchingCubesLod, type GpuTelemetry, type InteractiveLodDecision } from './perf-lod'
 import { createSphereImpostorMesh, pickSphereImpostorRay, shouldUseSphereImpostor, useImpostorStore } from './impostor-shader'
-import { cancelPendingMcJobs, runProgressiveMarchingCubes, runProgressiveMarchingCubesBatch, type AsyncMcResult } from './mc-worker'
+import { cancelPendingMcJobs, clearMcWorkerVolume, runProgressiveMarchingCubes, runProgressiveMarchingCubesBatch, terminateMcWorker, type AsyncMcResult } from './mc-worker'
 import { useMapStore } from './map-store'
 import { useViewportStore } from './viewport-store'
 import { AnaglyphEffect } from 'three/examples/jsm/effects/AnaglyphEffect.js'
@@ -4544,6 +4544,7 @@ export class MolEngine {
   removeDensityMap() {
     this.mapRebuildSeq++
     cancelPendingMcJobs()
+    clearMcWorkerVolume()
     this.disposeMapGeometry()
     // r98 P0：仅清几何不清 layer 会让整张 CCP4 体数据（最高 256MB）常驻内存，
     // 且残留 layer 上 getMapInfo 返回陈旧信息、setMapAppearance 可从残留 grid 重建出已「移除」的图
@@ -5066,17 +5067,14 @@ export class MolEngine {
     const cap = (l.mode === 'mesh' ? 150_000 : 600_000) / isoDefs.length
     const retryCap = cap * (l.mode === 'mesh' ? 8 : 2)
     const forceProgressive = this.pointerDragging && this.interactiveLodEnabled
+    const volumeKey = `${l.name}|${nx}x${ny}x${nz}|${carved ? `z:${l.zone?.radius ?? 0}:${l.zone?.atomCount ?? 0}` : 'full'}`
     const isStillCurrent = () => !this.disposed && this.mapRebuildSeq === rebuildSeq && this.mapLayer === l
 
-    const expandTruncated = (results: AsyncMcResult[]): AsyncMcResult[] =>
-      results.map((res, idx) => {
-        if (!res.truncated) return res
-        // 自适应上限：差图低 σ 或双层外包络等值面截断时重试扩容
-        const retry = marchingCubesLod(activeGrid, nx, ny, nz, isoDefs[idx].level, retryCap, { interactive: false })
-        return { ...retry, pass: res.pass, ms: res.ms, jobId: res.jobId, superseded: false }
-      })
+    const commitPass = (results: AsyncMcResult[], syncStore: boolean) => {
+      if (!isStillCurrent()) return
+      this.commitMapMeshResults(l, isoDefs, results, m, syncStore)
+    }
 
-    let didCoarse = false
     if (isoDefs.length === 1) {
       void runProgressiveMarchingCubes(
         {
@@ -5086,19 +5084,14 @@ export class MolEngine {
           nz,
           iso: isoDefs[0].level,
           maxTriangles: cap,
+          retryMaxTriangles: retryCap,
+          volumeKey,
           forceProgressive,
           yieldDelayMs: 16,
         },
         {
-          onCoarse: (coarse) => {
-            if (!isStillCurrent()) return
-            didCoarse = true
-            this.commitMapMeshResults(l, isoDefs, [coarse], m, false)
-          },
-          onFine: (fine) => {
-            if (!isStillCurrent() || fine.superseded) return
-            this.commitMapMeshResults(l, isoDefs, expandTruncated([fine]), m, didCoarse)
-          },
+          onCoarse: (coarse) => commitPass([coarse], false),
+          onFine: (fine) => { if (!fine.superseded) commitPass([fine], true) },
         },
       )
     } else {
@@ -5110,19 +5103,14 @@ export class MolEngine {
           nz,
           iso: def.level,
           maxTriangles: cap,
+          retryMaxTriangles: retryCap,
+          volumeKey,
           forceProgressive,
           yieldDelayMs: 16,
         })),
         {
-          onCoarse: (coarseList) => {
-            if (!isStillCurrent()) return
-            didCoarse = true
-            this.commitMapMeshResults(l, isoDefs, coarseList, m, false)
-          },
-          onFine: (fineList) => {
-            if (!isStillCurrent()) return
-            this.commitMapMeshResults(l, isoDefs, expandTruncated(fineList), m, didCoarse)
-          },
+          onCoarse: (coarseList) => commitPass(coarseList, false),
+          onFine: (fineList) => commitPass(fineList, true),
         },
       )
     }
@@ -7306,7 +7294,7 @@ export class MolEngine {
     this.clearGroupChildren(this.hbondGroup)
     this.clearGroupChildren(this.contactGroup)
     this.mapRebuildSeq++
-    cancelPendingMcJobs()
+    terminateMcWorker()
     this.disposeMapGeometry()
     this.stereoEffect?.dispose()
     this.stereoEffect = null

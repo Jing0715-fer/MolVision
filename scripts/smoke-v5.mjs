@@ -168,6 +168,9 @@ assert(engineTs.includes('createSphereImpostorMesh('), 'engine.ts wires WebGL2 c
 assert(engineTs.includes('syncImpostorRuntime('), 'engine.ts reports Sphere Impostor runtime state')
 assert(engineTs.includes('runProgressiveMarchingCubes('), 'engine.ts wires progressive Marching Cubes in density map path')
 assert(engineTs.includes('cancelPendingMcJobs('), 'engine.ts cancels stale Marching Cubes jobs on rebuild/remove/dispose')
+assert(engineTs.includes('terminateMcWorker('), 'engine.ts terminates Marching Cubes Worker on dispose')
+const mcWorkerEntry = read('src/lib/molecular/mc-isosurface.worker.ts') || ''
+assert(mcWorkerEntry.includes('set-volume') && mcWorkerEntry.includes('collectTransfers'), 'mc-isosurface.worker.ts implements resident volume & Transferable ArrayBuffer return')
 const statusBarTs = read('src/components/studio/StatusBar.tsx') || ''
 assert(statusBarTs.includes('useImpostorStore'), 'StatusBar.tsx displays WebGL2 Sphere Impostor status badge')
 const molViewerTs = read('src/components/molecular/MolViewer.tsx') || ''
