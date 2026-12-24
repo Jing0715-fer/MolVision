@@ -2,6 +2,17 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [7.1.0] — 2026-12-25
+
+Upgrades MolVision's large-complex and large-volume rendering pipeline from standalone engines to **live production WebGL2 & background Web Worker execution** — zero extra npm dependencies, zero UI bloat (holding the 20-module ceiling): wires **WebGL2 Instanced Sphere Impostors** into live `spacefill`/`vdw` rendering with analytical ray picking & `StatusBar` telemetry, connects **Progressive Async Marching Cubes** to live density-map contours, and offloads Marching Cubes into a **true background Web Worker with resident volume caching and `Transferable ArrayBuffer` zero-copy return**.
+
+### True Background Marching Cubes Web Worker (v7.1.0)
+- **Resident-Volume Worker & Zero-Copy Transfer (`mc-isosurface.worker.ts`, `mc-worker.ts`, `engine.ts`, `v7-perf.test.ts`, `smoke-v5.mjs`)**: adds a Next.js bundled module worker (`mc-isosurface.worker.ts`) that caches a `volumeKey`-deduplicated copy (`data.slice()`) of the active density grid so main-thread `l.grid` is never detached; σ-slider drags send lightweight `extract` messages only, executing Coarse (`stride=2`) → Fine (`stride=1`) two-pass extraction with automatic `retryMaxTriangles` expansion off the main thread and returning `positions.buffer` / `normals.buffer` via `Transferable[]` zero-copy; wires `clearMcWorkerVolume` into `removeDensityMap()` and `terminateMcWorker` into `dispose()`, with seamless main-thread fallback in SSR/Node/restricted environments and Mock Worker unit tests.
+
+### Live Engine Wiring: Sphere Impostor & Progressive Density Maps (v7.0.1 – v7.0.2)
+- **Live Spacefill/vdW Sphere Impostors (`engine.ts`, `impostor-shader.ts`, `MolViewer.tsx`, `StatusBar.tsx`, `v7-perf.test.ts`, `smoke-v5.mjs`)**: wires `createSphereImpostorMesh`, `pickSphereImpostorRay`, slab clip-plane uniform sync, and specular toggle directly into `engine.ts` `spacefill` rendering (`auto` ≥ 25k atoms, or `perf impostor on|off`), syncing live active atom counts to `useImpostorStore` and surfacing a real-time `Impostor` badge in `StatusBar`.
+- **Live Progressive Density-Map Contours (`engine.ts`, `mc-worker.ts`, `v7-perf.test.ts`, `smoke-v5.mjs`)**: replaces synchronous `rebuildMapMesh()` extraction with `runProgressiveMarchingCubes` and `runProgressiveMarchingCubesBatch` (single, dual-contour, and Fo−Fc difference maps under one shared `jobId`), guarded by monotonic `mapRebuildSeq` stale-job cancellation across rapid σ-slider drags, `removeDensityMap()`, and `dispose()`.
+
 ## [7.0.0] — 2026-12-25
 
 Hardens MolVision into a **scientifically calibrated, cross-platform 3D visualization & sign-off backbone** with zero new npm dependencies and zero UI panel bloat (holding the 20-module ceiling): adds **Pintilie resolution-adaptive Auto-QC calibration & membrane/LocRes OOD guards**, upgrades **`molvision-bridge/v1` with cross-port loopback allowlist & `READY` capabilities handshake**, and introduces **WebGL2 GLSL3 Instanced Sphere Impostors** plus **Progressive Async Marching Cubes** for 100k-atom & large-volume responsiveness.
