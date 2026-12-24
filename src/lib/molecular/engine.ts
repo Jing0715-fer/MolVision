@@ -361,6 +361,7 @@ export class MolEngine {
   private waterMetalGroup = new THREE.Group()
   private dockingGroup = new THREE.Group()
   private glycanGroup = new THREE.Group()
+  private qscoreGroup = new THREE.Group()
   // 全模型空间碰撞（Clashscore）3D 标示层：碰撞虚线 + MolProbity 风格重叠环
   private clashGroup = new THREE.Group()
   // 全蛋白稳定化相互作用网络 3D 叠加层：二硫键（金黄实棒）/ 盐桥（紫虚线）/ π-π 堆积（青虚线+环心球）
@@ -573,6 +574,7 @@ export class MolEngine {
     this.scene.add(this.waterMetalGroup)
     this.scene.add(this.dockingGroup)
     this.scene.add(this.glycanGroup)
+    this.scene.add(this.qscoreGroup)
     this.scene.add(this.clashGroup)
     this.scene.add(this.interactionNetGroup)
     this.scene.add(this.membraneGroup)
@@ -2941,6 +2943,43 @@ export class MolEngine {
       cyl.position.addVectors(v0, v1).multiplyScalar(0.5)
       cyl.quaternion.setFromUnitVectors(upVec, diff.normalize())
       this.glycanGroup.add(cyl)
+    }
+    this.renderOnce()
+  }
+
+  /** 渲染 Cryo-EM 逐残基 Q-score 悬空侧链/低拟合异常球与未建模正残差密度峰提示球 */
+  setQScoreOverlay(overlay: {
+    outliers: Array<{ x: number; y: number; z: number; q: number; dangling?: boolean }>
+    peaks: Array<{ x: number; y: number; z: number; sigma: number }>
+  } | null): void {
+    this.clearGroupChildren(this.qscoreGroup)
+    if (!overlay || (overlay.outliers.length === 0 && overlay.peaks.length === 0)) {
+      this.renderOnce()
+      return
+    }
+    for (const o of overlay.outliers) {
+      const geo = new THREE.SphereGeometry(o.dangling ? 1.15 : 0.9, 16, 12)
+      const mat = new THREE.MeshStandardMaterial({
+        color: o.dangling ? 0xe11d48 : 0xf59e0b,
+        roughness: 0.35,
+        transparent: true,
+        opacity: 0.52,
+      })
+      const mesh = new THREE.Mesh(geo, mat)
+      mesh.position.set(o.x, o.y, o.z)
+      this.qscoreGroup.add(mesh)
+    }
+    for (const p of overlay.peaks) {
+      const geo = new THREE.OctahedronGeometry(0.95)
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0x10b981,
+        roughness: 0.25,
+        transparent: true,
+        opacity: 0.78,
+      })
+      const mesh = new THREE.Mesh(geo, mat)
+      mesh.position.set(p.x, p.y, p.z)
+      this.qscoreGroup.add(mesh)
     }
     this.renderOnce()
   }
@@ -7111,6 +7150,7 @@ export class MolEngine {
     this.clearGroupChildren(this.waterMetalGroup)
     this.clearGroupChildren(this.dockingGroup)
     this.clearGroupChildren(this.glycanGroup)
+    this.clearGroupChildren(this.qscoreGroup)
     this.clearGroupChildren(this.clashGroup)
     this.clearGroupChildren(this.interactionNetGroup)
     this.clearGroupChildren(this.membraneGroup)

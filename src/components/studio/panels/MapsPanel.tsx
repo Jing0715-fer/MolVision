@@ -9,6 +9,7 @@ import { useMapStore } from '@/lib/molecular/map-store'
 import { useClashStore } from '@/lib/molecular/clash-store'
 import { runFitInMap, useFitInMapStore, runLocalRealSpaceFit, revertLocalRealSpaceFit, useLocalFitStore } from '@/lib/molecular/fit-in-map'
 import { MapOrthoSliceSection } from './MapOrthoSliceSection'
+import { QScoreSection } from './QScoreSection'
 import { useMapDiffStore } from '@/lib/molecular/map-diff'
 import { useLocResStore, locResCssGradient, type LocResPalette } from '@/lib/molecular/locres'
 import { fetchAndComputeMap, fetchAndLoadEmdbMap, removeMap, setMapLook, loadMapBuffer, loadAndComputeMapDiff, restoreBaseMapFromDiff, loadLocalResolutionMap, updateLocalResolutionStyle, clearLocalResolutionMap, getActiveLocResMapData, setMapZoneFromIndices, clearMapZone, setMapColorZoneFromStructure, clearMapColorZone, evaluateMapModelFit, applyMapFitColoring, setMapFitColorMetric, clearMapFit, exportMapFitCsv } from '@/lib/molecular/map-load'
@@ -1274,6 +1275,7 @@ export function MapsPanel() {
 
             {/* 2D 正交密度切片器（XY / XZ / YZ Ortho-Slice） */}
             <MapOrthoSliceSection />
+            <QScoreSection />
 
             {/* 残基级 Map-to-Model 电子密度拟合打分与弱密度定位 */}
             {activeEntry && (

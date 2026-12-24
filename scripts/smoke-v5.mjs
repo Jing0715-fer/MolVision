@@ -44,6 +44,8 @@ const requiredFiles = [
   'src/lib/molecular/heavy-scheduler.ts',
   'src/lib/molecular/worker-pool.ts',
   'src/lib/molecular/annotations.ts',
+  'src/lib/molecular/qscore.ts',
+  'src/components/studio/panels/QScoreSection.tsx',
   'src/components/studio/AnnotationOverlay.tsx',
   'src/components/studio/panels/ReviewSection.tsx',
   'src/components/studio/panels/MapOrthoSliceSection.tsx',
@@ -78,6 +80,7 @@ for (const comp of [
 
 const mapsPanel = read('src/components/studio/panels/MapsPanel.tsx') || ''
 assert(mapsPanel.includes('<MapOrthoSliceSection'), 'MapsPanel mounts <MapOrthoSliceSection />')
+assert(mapsPanel.includes('<QScoreSection'), 'MapsPanel mounts <QScoreSection />')
 assert(mapsPanel.includes('runLocalRealSpaceFit'), 'MapsPanel wires local real-space fit')
 
 const scenePanel = read('src/components/studio/panels/ScenePanel.tsx') || ''
@@ -93,7 +96,7 @@ assert(paePanel.includes('pinBoxToReview') && paePanel.includes('pinInterfaceToR
 // 3. CLI 命令与 Agent 白名单一致性校验
 const commandsTs = read('src/lib/molecular/commands.ts') || ''
 const routeTs = read('src/app/api/agent/route.ts') || ''
-const expectedHeads = ['locres', 'conservation', 'cxc', 'pml', 'report', 'clip', 'antibody', 'cdr', 'matrix', 'water', 'metal', 'docking', 'glycans', 'pin', 'review']
+const expectedHeads = ['locres', 'conservation', 'cxc', 'pml', 'report', 'clip', 'antibody', 'cdr', 'matrix', 'water', 'metal', 'docking', 'glycans', 'pin', 'review', 'qscore']
 for (const h of expectedHeads) {
   assert(commandsTs.includes(`'${h}'`), `commands.ts handles '${h}'`)
   assert(routeTs.includes(`'${h}'`), `route.ts KNOWN_CMD_HEADS includes '${h}'`)
@@ -101,10 +104,10 @@ for (const h of expectedHeads) {
 
 // 4. Engine 3D 叠加层方法与 dispose 清理校验
 const engineTs = read('src/lib/molecular/engine.ts') || ''
-for (const fn of ['setMutantOverlay', 'setWaterMetalOverlay', 'setDockingPoseOverlay', 'setGlycanOverlay', 'refreshMembrane', 'refreshStructureGeometry']) {
+for (const fn of ['setMutantOverlay', 'setWaterMetalOverlay', 'setDockingPoseOverlay', 'setGlycanOverlay', 'setQScoreOverlay', 'refreshMembrane', 'refreshStructureGeometry']) {
   assert(engineTs.includes(`${fn}(`), `engine.ts exposes ${fn}()`)
 }
-for (const grp of ['this.mutantGroup', 'this.waterMetalGroup', 'this.dockingGroup', 'this.glycanGroup']) {
+for (const grp of ['this.mutantGroup', 'this.waterMetalGroup', 'this.dockingGroup', 'this.glycanGroup', 'this.qscoreGroup']) {
   assert(engineTs.includes(`this.clearGroupChildren(${grp})`), `engine.ts disposes ${grp}`)
 }
 

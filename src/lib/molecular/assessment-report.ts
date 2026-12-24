@@ -10,6 +10,7 @@ import { useDockingStore } from './docking'
 import { useGlycanStore } from './glycans'
 import { useMultiCompareStore } from './multi-compare'
 import { useAnnotationStore } from './annotations'
+import { useQScoreStore } from './qscore'
 import { computeChainInterfacePae, computeStructurePlddtSummary, estimateConfidenceFromPae, extractPaeChains, getCachedPae, renderPaeHeatmapDataUrl } from './pae'
 import { computeRama } from './rama'
 import { buildScenePymolScript } from './pml-export'
@@ -39,6 +40,7 @@ export function buildStructuralAssessmentHtml(opts?: { title?: string }): {
   const glycan = useGlycanStore.getState().report
   const multi = useMultiCompareStore.getState().result
   const reviewPins = useAnnotationStore.getState().annotations
+  const qscoreRep = useQScoreStore.getState().report
   const cachedPae = active ? getCachedPae(active.id) : null
 
   const rama = activeData ? computeRama(activeData) : null
@@ -97,6 +99,7 @@ export function buildStructuralAssessmentHtml(opts?: { title?: string }): {
           <div class="kpi"><div class="kpi-label">Density Source</div><div class="kpi-val">${esc(mapLabel)}</div><div class="kpi-sub">${mapInfo.dims[0]}×${mapInfo.dims[1]}×${mapInfo.dims[2]} voxels</div></div>
           <div class="kpi"><div class="kpi-label">Contour Level</div><div class="kpi-val">${mapInfo.iso.toFixed(2)} σ</div><div class="kpi-sub">${esc(mapInfo.mode)}</div></div>
           <div class="kpi"><div class="kpi-label">Local Resolution</div><div class="kpi-val">${locRes.active ? `${locRes.minA.toFixed(1)}–${locRes.maxA.toFixed(1)} Å` : '—'}</div><div class="kpi-sub">${locRes.active ? esc(locRes.fileName || 'Active') : 'Not loaded'}</div></div>
+          ${qscoreRep ? `<div class="kpi"><div class="kpi-label">Mean Q-score</div><div class="kpi-val">${qscoreRep.meanQ.toFixed(2)}</div><div class="kpi-sub">BB ${qscoreRep.meanBackboneQ.toFixed(2)} / SC ${qscoreRep.meanSidechainQ.toFixed(2)} · Dangling ${qscoreRep.danglingCount} · Peaks ${qscoreRep.peaks.length}</div></div>` : ''}
         </div>
       </section>
     `)

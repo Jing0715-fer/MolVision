@@ -21,6 +21,7 @@ import { analyzeWaterAndMetals, useWaterMetalStore } from './water-metal'
 import { generateDemoDockingPoses, useDockingStore } from './docking'
 import { analyzeGlycans, useGlycanStore } from './glycans'
 import { useAnnotationStore } from './annotations'
+import { useQScoreStore } from './qscore'
 import { usePoreStore } from './pore-store'
 import { useContactStore } from './contacts-store'
 import { useSasaStore } from './sasa-store'
@@ -3940,6 +3941,22 @@ export function runCommand(raw: string): void {
       zh: `当前共 ${store.annotations.length} 条 3D 评审便签（待解决 ${openCnt} 条）· 可用 pin <内容> | review tour|share|remap|export|hide|show|clear`,
       en: `${store.annotations.length} 3D review pins (${openCnt} open) · use pin <note> | review tour|share|remap|export|hide|show|clear`,
     }))
+  }
+
+  if (cmd === 'qscore') {
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    const qs = useQScoreStore.getState()
+    if (arg1 === 'off' || arg1 === 'clear') {
+      qs.clear()
+      return ok(tt({ zh: '已清除 Cryo-EM Q-score 与未建模密度峰叠加层', en: 'Cleared Cryo-EM Q-score & unmodeled peak overlay' }))
+    }
+    if (arg1 === 'color') {
+      if (!qs.report) return err(tt({ zh: '请先运行 qscore 计算逐残基 Q-score', en: 'Run qscore first before coloring' }))
+      qs.colorByQScore()
+      return ok(tt({ zh: '已按逐残基 Q-score 为 3D 模型着色', en: 'Colored 3D model by per-residue Q-score' }))
+    }
+    void qs.compute()
+    return ok(tt({ zh: '正在计算 Cryo-EM 逐残基 Q-score 与未建模正残差密度峰（详见 Maps 面板）', en: 'Computing per-residue Cryo-EM Q-score & unmodeled density peaks (see Maps panel)' }))
   }
 
   if (cmd === 'locres' || cmd === 'localres') {

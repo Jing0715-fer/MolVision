@@ -2,6 +2,16 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [5.8.0] — 2026-12-24
+
+Upgrades the **2D LigPlot ligand-protein interaction diagram** with halogen bond detection, draggable anti-overlap residue layout, click-to-focus 3D linkage, and 1-click 3D Review pinning, and adds **Cryo-EM per-residue Q-score & unmodeled positive residual density peak analysis (`qscore`)**.
+
+### Interactive 2D-3D Linked LigPlot
+- **Halogen Bonds, Draggable Layout & 3D Review Loop (`ligand-2d.ts`, `Ligand2DSection.tsx`)**: adds `C–Cl/Br/I…O/N/S` (≤ 3.7 Å) halogen bond detection, exposes 2D residue coordinates with an interactive SVG overlay allowing pointer-drag repositioning (preserved in SVG & 2× PNG exports) plus 1-click Reset Layout, click-to-focus 3D interaction highlighting, and 1-click Pin to 3D Review.
+
+### Cryo-EM Per-Residue Q-score & Unmodeled Density Peaks
+- **Pintilie Shell-Gaussian Q-score & Residual Peak Scanner (`qscore.ts`, `QScoreSection.tsx`, `engine.ts`, `MapsPanel.tsx`, `assessment-report.ts`, `commands.ts`, `route.ts`, `scripts/smoke-v5.mjs`)**: computes per-residue total / backbone / sidechain Q-score against a 25-point spherical-shell Gaussian reference (`σ = 0.6 Å`), flags dangling sidechains (`backboneQ ≥ 0.35 && sidechainQ < 0.20`), scans Top-15 unmodeled positive residual density peaks (`2.4–6.5 Å` from modeled atoms), renders 3D outlier spheres & peak octahedra in `qscoreGroup` (disposed cleanly), exports Coot/Phenix/ChimeraX CSV checklists, integrates into HTML assessment report Section 3, and registers `qscore [color|off]`.
+
 ## [5.7.0] — 2026-12-24
 
 Adds a **zero-dependency inline Blob WebWorker compute pool (`worker-pool.ts`)** and upgrades the **AF3 / Boltz / Chai-1 PAE & Confidence Assessment Workbench (`pae.ts`, `PaeMatrixSection.tsx`)** with native/estimated `pTM` / `ipTM` / `Ranking Score`, 4-band `pLDDT` distribution, 1-click 3D Review Pin integration, and HTML report export.

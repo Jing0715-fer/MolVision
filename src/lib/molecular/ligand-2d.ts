@@ -3,7 +3,7 @@
 import { elementInfo } from './chemistry'
 import type { StructureData } from './parser'
 
-export type InteractionKind = 'metal' | 'hbond' | 'salt_bridge' | 'pi_stack' | 'hydrophobic'
+export type InteractionKind = 'metal' | 'hbond' | 'salt_bridge' | 'halogen' | 'pi_stack' | 'hydrophobic'
 
 export interface InteractionItem {
   kind: InteractionKind
@@ -42,6 +42,9 @@ export interface Ligand2DResult {
   totalInteractions: number
   residues: Ligand2DResidueSummary[]
   interactions: InteractionItem[]
+  /** SVG viewBox 尺寸 [680, 460] 与每个残基节点的 2D 坐标（供交互式拖拽微调与点击 3D 联动） */
+  viewBox: [number, number]
+  residueCoords: Record<number, [number, number]>
   svg: string
   dataUrl: string
 }
@@ -65,20 +68,23 @@ const AROMATIC_RING_ATOMS: Record<string, Set<string>> = {
   TRP: new Set(['CG', 'CD1', 'CD2', 'NE1', 'CE2', 'CE3', 'CZ2', 'CZ3', 'CH2']),
 }
 
+const HALOGEN_ELS = new Set(['CL', 'BR', 'I'])
 const KIND_PRIORITY: Record<InteractionKind, number> = {
   metal: 0,
   salt_bridge: 1,
   hbond: 2,
-  pi_stack: 3,
-  hydrophobic: 4,
+  halogen: 3,
+  pi_stack: 4,
+  hydrophobic: 5,
 }
 
 const KIND_STYLE: Record<InteractionKind, { color: string; dash: string; label: string; bg: string; border: string }> = {
-  metal: { color: '#d97706', dash: '4,2', label: 'Metal coord.', bg: '#fef3c7', border: '#f59e0b' },
-  salt_bridge: { color: '#9333ea', dash: '5,3', label: 'Salt bridge', bg: '#f3e8ff', border: '#a855f7' },
+  metal: { color: '#d97706', dash: '4,2', label: 'Metal', bg: '#fef3c7', border: '#f59e0b' },
+  salt_bridge: { color: '#9333ea', dash: '5,3', label: 'Salt', bg: '#f3e8ff', border: '#a855f7' },
   hbond: { color: '#059669', dash: '4,3', label: 'H-bond', bg: '#ecfdf5', border: '#10b981' },
-  pi_stack: { color: '#0284c7', dash: '2,3', label: 'π-π stack', bg: '#e0f2fe', border: '#38bdf8' },
-  hydrophobic: { color: '#ea580c', dash: '1.5,3', label: 'Hydrophobic', bg: '#fff7ed', border: '#fb923c' },
+  halogen: { color: '#0891b2', dash: '3,2', label: 'Halogen', bg: '#cffafe', border: '#06b6d4' },
+  pi_stack: { color: '#0284c7', dash: '2,3', label: 'π-π', bg: '#e0f2fe', border: '#38bdf8' },
+  hydrophobic: { color: '#ea580c', dash: '1.5,3', label: 'Hydro.', bg: '#fff7ed', border: '#fb923c' },
 }
 
 function escapeXml(s: string): string {
@@ -151,7 +157,7 @@ export function computeLigand2DPlot(
   data: StructureData,
   ligandIndices: number[],
   targetIndices: number[],
-  options: { cutoff?: number; maxResidues?: number; ligandLabel?: string } = {},
+  options: { cutoff?: number; maxResidues?: number; ligandLabel?: string; residuePositions?: Record<number, [number, number]> } = {},
 ): Ligand2DResult {
   const cutoff = Math.max(2.5, Math.min(6.0, Number(options.cutoff) || 4.2))
   const maxResidues = Math.max(4, Math.min(24, Number(options.maxResidues) || 14))
@@ -250,6 +256,8 @@ export function computeLigand2DPlot(
         kind = 'salt_bridge'
       } else if (d2 <= hbond2 && isPolarI && POLAR_ELS.has(elJ)) {
         kind = 'hbond'
+      } else if (d2 <= 3.7 * 3.7 && ((HALOGEN_ELS.has(elI) && POLAR_ELS.has(elJ)) || (HALOGEN_ELS.has(elJ) && POLAR_ELS.has(elI)))) {
+        kind = 'halogen'
       } else if (d2 <= hydro2 && isHydroI && elJ === 'C') {
         kind = 'hydrophobic'
       }
@@ -371,6 +379,7 @@ export function computeLigand2DPlot(
     metal: 0,
     salt_bridge: 0,
     hbond: 0,
+    halogen: 0,
     pi_stack: 0,
     hydrophobic: 0,
   }
@@ -382,7 +391,7 @@ export function computeLigand2DPlot(
       : 'Ligand'
   )
 
-  const svg = renderLigand2DSvg(data, ligHeavy, rankedResidues, deduped, counts, ligandLabel)
+  const { svg, residueCoords } = renderLigand2DSvg(data, ligHeavy, rankedResidues, deduped, counts, ligandLabel, options.residuePositions)
   const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
 
   return {
@@ -394,6 +403,8 @@ export function computeLigand2DPlot(
     totalInteractions: deduped.length,
     residues: rankedResidues,
     interactions: deduped.slice(0, 32),
+    viewBox: [680, 460],
+    residueCoords,
     svg,
     dataUrl,
   }
@@ -406,7 +417,8 @@ function renderLigand2DSvg(
   deduped: InteractionItem[],
   counts: Record<InteractionKind, number>,
   ligandLabel: string,
-): string {
+  customPositions?: Record<number, [number, number]>,
+): { svg: string; residueCoords: Record<number, [number, number]> } {
   const W = 680
   const H = 460
   const CX = W / 2
@@ -464,8 +476,14 @@ function renderLigand2DSvg(
   }
 
   const resXY = new Map<number, [number, number]>()
+  const residueCoords: Record<number, [number, number]> = {}
   for (const p of placed) {
-    resXY.set(p.res.resIdx, [CX + Math.cos(p.angle) * RX, CY + Math.sin(p.angle) * RY])
+    const custom = customPositions?.[p.res.resIdx]
+    const pt: [number, number] = custom
+      ? [Math.max(46, Math.min(W - 46, custom[0])), Math.max(42, Math.min(H - 54, custom[1]))]
+      : [CX + Math.cos(p.angle) * RX, CY + Math.sin(p.angle) * RY]
+    resXY.set(p.res.resIdx, pt)
+    residueCoords[p.res.resIdx] = pt
   }
 
   // 配体内部共价键（含基于 3D 键长推断的双键/芳香键双线绘制）
@@ -639,21 +657,21 @@ function renderLigand2DSvg(
   }
 
   // 底部等分布局图例（永不溢出宽度）
-  const legendKinds: InteractionKind[] = ['metal', 'salt_bridge', 'hbond', 'pi_stack', 'hydrophobic']
+  const legendKinds: InteractionKind[] = ['metal', 'salt_bridge', 'hbond', 'halogen', 'pi_stack', 'hydrophobic']
   const legendItems: string[] = []
-  const colW = (W - 36) / legendKinds.length
+  const colW = (W - 32) / legendKinds.length
   legendKinds.forEach((k, idx) => {
     const st = KIND_STYLE[k]
-    const lx = 18 + idx * colW
+    const lx = 16 + idx * colW
     const txt = `${st.label} (${counts[k]})`
     legendItems.push(
-      `<line x1="${lx.toFixed(1)}" y1="438" x2="${(lx + 15).toFixed(1)}" y2="438" stroke="${st.color}" stroke-width="2.2" stroke-dasharray="${st.dash}" stroke-linecap="round"/>`,
-      `<text x="${(lx + 20).toFixed(1)}" y="441.5" font-size="9.5" font-weight="500" fill="#334155">${escapeXml(txt)}</text>`,
+      `<line x1="${lx.toFixed(1)}" y1="438" x2="${(lx + 12).toFixed(1)}" y2="438" stroke="${st.color}" stroke-width="2.2" stroke-dasharray="${st.dash}" stroke-linecap="round"/>`,
+      `<text x="${(lx + 16).toFixed(1)}" y="441.5" font-size="8.8" font-weight="500" fill="#334155">${escapeXml(txt)}</text>`,
     )
   })
 
   const titleText = `${data.name} · ${ligandLabel} 2D Interactions`
-  return [
+  const svg = [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">`,
     `<defs>`,
     `<radialGradient id="mv-lig2d-halo" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#f1f5f9" stop-opacity="0.9"/><stop offset="100%" stop-color="#f8fafc" stop-opacity="0.2"/></radialGradient>`,
@@ -671,4 +689,5 @@ function renderLigand2DSvg(
     ...legendItems,
     `</svg>`,
   ].join('')
+  return { svg, residueCoords }
 }
