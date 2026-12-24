@@ -2,6 +2,17 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [6.2.0] — 2026-12-24
+
+Adds a **GitHub PR-style 3D Revision Diff workbench (`diff`)** for comparing two structure revisions (**Base A vs. Head B**) with residue-level regressed/fixed/moved hunks, plus a **single-WebGL-context `setScissor` 3D Swipe Curtain** for interactive horizontal split-screen inspection — still with zero extra npm dependencies.
+
+### Deterministic 3D Revision Diff Engine & PR Review Panel (v6.2-A)
+- **Dual-Version Diff & Hunk Aggregation (`revision-diff.ts`, `revision-diff.test.ts`)**: superposes Head onto Base via Horn-Kabsch alignment, computes per-residue Cα shift, heavy-atom max shift, ΔB-factor, clash delta, and Ramachandran transition, classifies residues into `regressed | fixed | moved | unchanged`, merges adjacent residues into reviewable hunks, and verifies classification & hunk merging via `bun test`.
+- **PR-Style Review Panel, Presets & CLI (`RevisionDiffSection.tsx`, `AnalysisPanel.tsx`, `workspace-preset.ts`, `commands/v5-analysis.ts`, `route.ts`, `smoke-v5.mjs`)**: renders 4-metric delta KPIs (`Cα RMSD`, `Clashscore`, `Rama Outliers`, `Approved`), A/B Blink toggles (`Overlay / Base / Head`), hunk category filters, 1-click 3D focus, hunk approval tracking, 1-click **Pin to Draft Review**, JSON report export, integration into `cryoem` and `medchem` presets (18 modules total), and `diff [clear|blink|export]` CLI + Agent whitelist.
+
+### Single-Context 3D Swipe Curtain Compare (v6.2-B)
+- **Dual-Pass `setScissor` Engine & Draggable Curtain (`engine.ts`, `SwipeCurtainOverlay.tsx`, `page.tsx`, `revision-diff.ts`, `RevisionDiffSection.tsx`, `commands/v5-analysis.ts`, `smoke-v5.mjs`)**: adds `setSwipeCompare(cfg | null)` and dual-pass `setScissor` left/right Base A vs. Head B rendering sharing one WebGL2 context and camera, mounts a draggable `Base (A) | Head (B)` curtain divider with exit pill over the 3D viewport, adds the **Swipe A|B** toggle to `RevisionDiffSection`, wires `diff swipe [on|off|0-100]`, and adds `SwipeCurtainOverlay.tsx` + `setSwipeCompare` checks to `smoke-v5.mjs`.
+
 ## [6.1.0] — 2026-12-24
 
 Adds a **zero-backend deterministic Auto-QC preflight engine (`autoqc`)** with **Top-5 Draft 3D evidence pins**, extends **`molvision-bridge/v1`** with `?autoqc=` / `RUN_AUTO_QC` / `AUTO_QC_COMPLETED` bidirectional receipts, and adds **automatic `.sdf` SD-tag activity extraction (`IC50` / `pIC50` / `DockingScore`)** for the MedChem SAR workbench plus an **opt-in AI suggestion draft** button — still with zero extra npm dependencies.

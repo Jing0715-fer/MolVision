@@ -331,6 +331,8 @@ export class MolEngine {
   private mouse = new THREE.Vector2(-10, -10)
   private mouseClient = { x: 0, y: 0 }
   private views = new Map<string, StructureView>()
+  /** v6.2-B：单 Context 3D 卷帘分屏对比状态（左侧 Base A，右侧 Head B） */
+  private swipeCompare: { baseId: string; headId: string; split: number } | null = null
   private measureGroup = new THREE.Group()
   private pickMarkerGroup = new THREE.Group()
   private clippingPlanes = [new THREE.Plane(new THREE.Vector3(0, 0, 1), 1e9), new THREE.Plane(new THREE.Vector3(0, 0, -1), 1e9)]
@@ -903,13 +905,42 @@ export class MolEngine {
       // 封盖深度明暗：把场景包围盒投影到 NDC 取 z 范围（shader 内归一化视深用）
       if (capUniforms.uCapShadeOn.value > 0.5) this.updateCapDepthRange(cam)
     }
-    // 渲染：stereo 红蓝立体优先（直渲，后处理停用避免串色），其次 GTAO/轮廓线 composer，最后直接渲染
+    // 渲染：stereo 红蓝立体优先，其次 v6.2-B 3D 卷帘双通分屏（setScissor），再其次 GTAO/轮廓线 composer，最后直接渲染
+    const swipeBase = this.swipeCompare ? this.views.get(this.swipeCompare.baseId) : undefined
+    const swipeHead = this.swipeCompare ? this.views.get(this.swipeCompare.headId) : undefined
     if (this.settings?.stereo) {
       if (!this.stereoEffect) {
         this.stereoEffect = new AnaglyphEffect(this.renderer)
         this.stereoEffect.setSize(this.container.clientWidth || 1, this.container.clientHeight || 1)
       }
       this.stereoEffect.render(this.scene, cam)
+    } else if (this.swipeCompare && swipeBase && swipeHead) {
+      const w = Math.max(1, this.viewW)
+      const h = Math.max(1, this.viewH)
+      const cut = Math.max(1, Math.min(w - 1, Math.round(w * this.swipeCompare.split)))
+      const prevBaseVis = swipeBase.group.visible
+      const prevHeadVis = swipeHead.group.visible
+      const prevAutoClear = this.renderer.autoClear
+      this.renderer.autoClear = false
+      this.renderer.setScissorTest(true)
+      this.renderer.setViewport(0, 0, w, h)
+      // 左半屏：仅显示 Base (A)
+      this.renderer.setScissor(0, 0, cut, h)
+      swipeBase.group.visible = true
+      swipeHead.group.visible = false
+      this.renderer.clear(true, true, true)
+      this.renderer.render(this.scene, cam)
+      // 右半屏：仅显示 Head (B)
+      this.renderer.setScissor(cut, 0, w - cut, h)
+      swipeBase.group.visible = false
+      swipeHead.group.visible = true
+      this.renderer.clear(true, true, true)
+      this.renderer.render(this.scene, cam)
+      // 恢复原始渲染状态
+      this.renderer.setScissorTest(false)
+      this.renderer.autoClear = prevAutoClear
+      swipeBase.group.visible = prevBaseVis
+      swipeHead.group.visible = prevHeadVis
     } else {
       if (this.stereoEffect) {
         this.stereoEffect.dispose()
@@ -2731,6 +2762,18 @@ export class MolEngine {
     if (overlay && (overlay.outliers.length > 0 || overlay.peaks.length > 0)) {
       populateQScoreOverlay(this.qscoreGroup, overlay)
     }
+    this.renderOnce()
+  }
+
+  /** v6.2-B：单 WebGL 上下文 setScissor 左右卷帘对比（左侧 Base A / 右侧 Head B） */
+  setSwipeCompare(cfg: { baseId: string; headId: string; split: number } | null): void {
+    this.swipeCompare = cfg
+      ? {
+          baseId: cfg.baseId,
+          headId: cfg.headId,
+          split: Math.max(0.05, Math.min(0.95, cfg.split)),
+        }
+      : null
     this.renderOnce()
   }
 

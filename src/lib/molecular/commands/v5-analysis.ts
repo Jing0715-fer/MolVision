@@ -21,6 +21,7 @@ import { useAnnotationStore } from '../annotations'
 import { useQScoreStore } from '../qscore'
 import { buildSarCsv, useSarWorkbenchStore } from '../sar-workbench'
 import { useAutoQcStore, type AutoQcProfile } from '../auto-qc'
+import { useRevisionDiffStore } from '../revision-diff'
 import { useLocResStore, type LocResPalette } from '../locres'
 import {
   computeConservationReport,
@@ -577,6 +578,65 @@ export function tryRunV5AnalysisCommand(ctx: CommandContext): boolean {
       }))
     })
     ok(tt({ zh: `正在运行确定性 Auto-QC (${profile}) 预检…`, en: `Running deterministic Auto-QC (${profile})…` }))
+    return true
+  }
+
+  if (cmd === 'diff') {
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    const rd = useRevisionDiffStore.getState()
+    if (arg1 === 'clear' || arg1 === 'off' || arg1 === 'reset') {
+      rd.clear()
+      ok(tt({ zh: '已清除 3D Revision Diff 并恢复双结构显示', en: 'Cleared 3D Revision Diff & restored structure visibility' }))
+      return true
+    }
+    if (arg1 === 'swipe') {
+      if (!rd.report) { err(tt({ zh: '请先运行 diff 生成双版本对比', en: 'Run "diff" first before enabling swipe compare' })); return true }
+      const arg2 = (parts[2] ?? '').toLowerCase()
+      if (arg2 === 'off') {
+        rd.setSwipeActive(false)
+        ok(tt({ zh: '已关闭 3D 卷帘分屏对比', en: 'Disabled 3D swipe curtain compare' }))
+        return true
+      }
+      const splitNum = Number(arg2)
+      const split = Number.isFinite(splitNum) && splitNum > 0.05 && splitNum < 0.95 ? splitNum : undefined
+      rd.setSwipeActive(true, split)
+      ok(tt({ zh: '已开启 3D 卷帘分屏对比（拖动视口中线实时对比 Base A / Head B）', en: 'Enabled 3D swipe curtain compare (drag divider to compare Base A / Head B)' }))
+      return true
+    }
+    if (arg1 === 'base' || arg1 === 'head' || arg1 === 'both' || arg1 === 'overlay') {
+      if (!rd.report) { err(tt({ zh: '请先运行 diff 生成双版本对比', en: 'Run "diff" first before toggling visibility' })); return true }
+      const mode = arg1 === 'overlay' ? 'both' : (arg1 as 'base' | 'head' | 'both')
+      rd.setBlinkMode(mode)
+      ok(tt({ zh: `Revision Diff 显示模式已切换为 ${mode}`, en: `Revision Diff visibility switched to ${mode}` }))
+      return true
+    }
+    if (arg1 === 'export') {
+      if (!rd.report) { err(tt({ zh: '尚未生成 Revision Diff——请先运行 diff', en: 'No Revision Diff yet — run "diff" first' })); return true }
+      downloadTextFile(
+        `molvision-diff-${new Date().toISOString().slice(0, 10)}.json`,
+        JSON.stringify(rd.report, null, 2),
+        'application/json;charset=utf-8',
+      )
+      ok(tt({ zh: `已导出 3D Revision Diff JSON（${rd.report.hunks.length} 处变更）`, en: `Exported 3D Revision Diff JSON (${rd.report.hunks.length} hunks)` }))
+      return true
+    }
+    const st = useMolStore.getState()
+    let baseId: string | undefined
+    let headId: string | undefined
+    if (parts.length >= 3) {
+      const findStruct = (q: string) => st.structures.find((s) => s.name.toLowerCase().includes(q.toLowerCase()))?.id
+      baseId = findStruct(parts[1])
+      headId = findStruct(parts[2])
+    }
+    const rep = rd.run(baseId, headId)
+    if (!rep) {
+      err(tt({ zh: '请先加载至少 2 个不同结构再执行 diff（用法：diff [结构A] [结构B]）', en: 'Load at least 2 distinct structures before running diff (usage: diff [base] [head])' }))
+      return true
+    }
+    ok(tt({
+      zh: `3D Revision Diff 完成（${rep.baseName} → ${rep.headName}）：Cα RMSD ${rep.globalCaRmsd.toFixed(2)} Å · Clash ${rep.clashscoreBase}→${rep.clashscoreHead} · 退化 ${rep.regressedCount} / 修复 ${rep.fixedCount} / 位移 ${rep.movedCount}（可用 diff base|head|both|export）`,
+      en: `3D Revision Diff (${rep.baseName} → ${rep.headName}): Cα RMSD ${rep.globalCaRmsd.toFixed(2)} Å · Clash ${rep.clashscoreBase}→${rep.clashscoreHead} · ${rep.regressedCount} regressed / ${rep.fixedCount} fixed / ${rep.movedCount} moved`,
+    }))
     return true
   }
 

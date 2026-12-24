@@ -49,6 +49,7 @@ const requiredFiles = [
   'src/lib/molecular/bridge.ts',
   'src/lib/molecular/sar-workbench.ts',
   'src/lib/molecular/auto-qc.ts',
+  'src/lib/molecular/revision-diff.ts',
   'public/bridge-demo.html',
   'src/lib/molecular/commands/types.ts',
   'src/lib/molecular/commands/v5-analysis.ts',
@@ -57,6 +58,7 @@ const requiredFiles = [
   'scripts/validate-science.mjs',
   'src/components/studio/panels/QScoreSection.tsx',
   'src/components/studio/AnnotationOverlay.tsx',
+  'src/components/studio/SwipeCurtainOverlay.tsx',
   'src/components/studio/panels/ReviewSection.tsx',
   'src/components/studio/panels/MapOrthoSliceSection.tsx',
   'src/components/studio/panels/MutagenesisSection.tsx',
@@ -68,6 +70,7 @@ const requiredFiles = [
   'src/components/studio/panels/DockingSection.tsx',
   'src/components/studio/panels/GlycanSection.tsx',
   'src/components/studio/panels/SarWorkbenchSection.tsx',
+  'src/components/studio/panels/RevisionDiffSection.tsx',
 ]
 for (const f of requiredFiles) {
   assert(fs.existsSync(path.join(ROOT, f)), `File exists: ${f}`)
@@ -86,6 +89,7 @@ for (const comp of [
   '<MultiCompareSection />',
   '<ReviewSection />',
   '<SarWorkbenchSection />',
+  '<RevisionDiffSection />',
 ]) {
   assert(analysisPanel.includes(comp), `AnalysisPanel mounts ${comp}`)
 }
@@ -121,7 +125,7 @@ assert(leftPanelTs.includes('WORKSPACE_PRESETS') && analysisPanel.includes('isAn
 // 3. CLI 命令与 Agent 白名单一致性校验（含拆分后的 commands/ 子模块）
 const commandsTs = (read('src/lib/molecular/commands.ts') || '') + '\n' + (read('src/lib/molecular/commands/v5-analysis.ts') || '')
 const routeTs = read('src/app/api/agent/route.ts') || ''
-const expectedHeads = ['locres', 'conservation', 'cxc', 'pml', 'report', 'clip', 'antibody', 'cdr', 'matrix', 'water', 'metal', 'docking', 'glycans', 'pin', 'review', 'qscore', 'workspace', 'mapfilter', 'sar', 'autoqc']
+const expectedHeads = ['locres', 'conservation', 'cxc', 'pml', 'report', 'clip', 'antibody', 'cdr', 'matrix', 'water', 'metal', 'docking', 'glycans', 'pin', 'review', 'qscore', 'workspace', 'mapfilter', 'sar', 'autoqc', 'diff']
 for (const h of expectedHeads) {
   assert(commandsTs.includes(`'${h}'`), `commands modules handle '${h}'`)
   assert(routeTs.includes(`'${h}'`), `route.ts KNOWN_CMD_HEADS includes '${h}'`)
@@ -129,7 +133,7 @@ for (const h of expectedHeads) {
 
 // 4. Engine 3D 叠加层方法与 dispose 清理校验
 const engineTs = read('src/lib/molecular/engine.ts') || ''
-for (const fn of ['setMutantOverlay', 'setWaterMetalOverlay', 'setDockingPoseOverlay', 'setGlycanOverlay', 'setQScoreOverlay', 'refreshMembrane', 'refreshStructureGeometry']) {
+for (const fn of ['setMutantOverlay', 'setWaterMetalOverlay', 'setDockingPoseOverlay', 'setGlycanOverlay', 'setQScoreOverlay', 'setSwipeCompare', 'refreshMembrane', 'refreshStructureGeometry']) {
   assert(engineTs.includes(`${fn}(`), `engine.ts exposes ${fn}()`)
 }
 for (const grp of ['this.mutantGroup', 'this.waterMetalGroup', 'this.dockingGroup', 'this.glycanGroup', 'this.qscoreGroup']) {

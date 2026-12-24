@@ -19,6 +19,7 @@ import { CommandPalette } from '@/components/studio/CommandPalette'
 import { AgentPanel } from '@/components/studio/AgentPanel'
 import { ViewportHUD } from '@/components/studio/ViewportHUD'
 import { AnnotationOverlay } from '@/components/studio/AnnotationOverlay'
+import { SwipeCurtainOverlay } from '@/components/studio/SwipeCurtainOverlay'
 import { useMolStore } from '@/lib/molecular/store'
 import { consumeShareLinkOnBoot } from '@/lib/molecular/share-link'
 import { initMolVisionBridge } from '@/lib/molecular/bridge'
@@ -68,6 +69,7 @@ export default function Home() {
                 {/* 取景器 OSD 读数：活动结构 · 原子数 · 主表示法（相机取景框信息条，不拦截交互） */}
                 <ViewportHUD />
                 <AnnotationOverlay />
+                <SwipeCurtainOverlay />
                 {/* 仪器取景框：四角刻度线（签名细节，不拦截交互） */}
                 <div aria-hidden className="pointer-events-none absolute inset-0 z-10">
                   <span className="corner-tick tl" />

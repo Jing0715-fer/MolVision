@@ -23,6 +23,7 @@ export type AnalysisSectionId =
   | 'docking'
   | 'glycan'
   | 'multiCompare'
+  | 'revisionDiff'
   | 'review'
 
 export interface WorkspacePresetDef {
@@ -37,7 +38,7 @@ export interface WorkspacePresetDef {
 const ALL_SECTIONS: readonly AnalysisSectionId[] = [
   'sar', 'ligand2d', 'pae', 'rama', 'clash', 'bfactor', 'rmsd',
   'stabilizing', 'mutagenesis', 'conservation', 'membrane',
-  'antibody', 'waterMetal', 'docking', 'glycan', 'multiCompare', 'review',
+  'antibody', 'waterMetal', 'docking', 'glycan', 'multiCompare', 'revisionDiff', 'review',
 ]
 
 export const WORKSPACE_PRESETS: readonly WorkspacePresetDef[] = [
@@ -45,7 +46,7 @@ export const WORKSPACE_PRESETS: readonly WorkspacePresetDef[] = [
     id: 'all',
     shortLabel: { zh: '全部', en: 'All' },
     label: { zh: '完整工作台', en: 'Full Studio' },
-    desc: { zh: '展开全部 17 个分析模块与密度图工具', en: 'Show all 17 analysis modules and map tools' },
+    desc: { zh: '展开全部 18 个分析模块与密度图工具', en: 'Show all 18 analysis modules and map tools' },
     defaultPanel: 'analysis',
     sections: ALL_SECTIONS,
   },
@@ -53,17 +54,17 @@ export const WORKSPACE_PRESETS: readonly WorkspacePresetDef[] = [
     id: 'cryoem',
     shortLabel: { zh: '电镜', en: 'Cryo-EM' },
     label: { zh: 'Cryo-EM 验收', en: 'Cryo-EM QC' },
-    desc: { zh: '聚焦密度图 Q-score / 正交切片 / 碰撞与 Ramachandran 验证 / 膜平面 / 3D 评审', en: 'Focus on map Q-score, ortho-slices, clash & Ramachandran QC, membrane & 3D review' },
+    desc: { zh: '聚焦密度图 Q-score / 正交切片 / 碰撞与 Ramachandran 验证 / 版本 Diff / 3D 评审', en: 'Focus on map Q-score, ortho-slices, clash & Ramachandran QC, Revision Diff & 3D review' },
     defaultPanel: 'maps',
-    sections: ['clash', 'rama', 'bfactor', 'pae', 'membrane', 'rmsd', 'review'],
+    sections: ['clash', 'rama', 'bfactor', 'pae', 'membrane', 'rmsd', 'revisionDiff', 'review'],
   },
   {
     id: 'medchem',
     shortLabel: { zh: '药化', en: 'MedChem' },
     label: { zh: '药化 SAR', en: 'MedChem SAR' },
-    desc: { zh: '聚焦多配体 SAR IFP 矩阵、2D-3D 配体互作、对接 Pose、水/金属配位与点突变', en: 'Focus on multi-ligand SAR IFP matrix, 2D-3D LigPlot, docking poses, water/metal & mutagenesis' },
+    desc: { zh: '聚焦多配体 SAR IFP 矩阵、2D-3D 配体互作、对接 Pose、水/金属配位与版本 Diff', en: 'Focus on multi-ligand SAR IFP matrix, 2D-3D LigPlot, docking poses, water/metal & Revision Diff' },
     defaultPanel: 'analysis',
-    sections: ['sar', 'ligand2d', 'docking', 'waterMetal', 'multiCompare', 'mutagenesis', 'stabilizing', 'review'],
+    sections: ['sar', 'ligand2d', 'docking', 'waterMetal', 'multiCompare', 'mutagenesis', 'stabilizing', 'revisionDiff', 'review'],
   },
   {
     id: 'antibody',

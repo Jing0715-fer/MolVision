@@ -30,6 +30,7 @@ import { MultiCompareSection } from './MultiCompareSection'
 import { WaterMetalSection } from './WaterMetalSection'
 import { DockingSection } from './DockingSection'
 import { GlycanSection } from './GlycanSection'
+import { RevisionDiffSection } from './RevisionDiffSection'
 import { ReviewSection } from './ReviewSection'
 import { getWorkspacePresetDef, isAnalysisSectionVisible, useWorkspacePresetStore, type AnalysisSectionId } from '@/lib/molecular/workspace-preset'
 import { buildStructuralAssessmentHtml } from '@/lib/molecular/assessment-report'
@@ -965,8 +966,8 @@ export function AnalysisPanel() {
             <div className="mx-2 mt-3 flex items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/5 px-2.5 py-1.5 text-[10px]">
               <span className="truncate text-foreground/85">
                 {t({
-                  zh: `场景聚焦：${activePresetDef.label.zh}（${activePresetDef.sections.length}/17 模块）`,
-                  en: `Focused: ${activePresetDef.label.en} (${activePresetDef.sections.length}/17 modules)`,
+                  zh: `场景聚焦：${activePresetDef.label.zh}（${activePresetDef.sections.length}/18 模块）`,
+                  en: `Focused: ${activePresetDef.label.en} (${activePresetDef.sections.length}/18 modules)`,
                 })}
               </span>
               <button
@@ -1004,6 +1005,7 @@ export function AnalysisPanel() {
           {showSection('docking') && <DockingSection />}
           {showSection('glycan') && <GlycanSection />}
           {showSection('multiCompare') && <MultiCompareSection />}
+          {showSection('revisionDiff') && <RevisionDiffSection />}
           {showSection('review') && <ReviewSection />}
           <div className="border-t border-border/50 pt-3">
             <div className="grid grid-cols-2 gap-1.5">
