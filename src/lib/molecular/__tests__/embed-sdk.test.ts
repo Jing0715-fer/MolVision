@@ -62,17 +62,31 @@ describe('public/molvision-embed-sdk.js (v6.7-B)', () => {
     bridge.on((msg: unknown) => received.push(msg))
 
     const readyPromise = bridge.waitForReady(500)
+    let onReadyCaps: string[] = []
+    bridge.onReady((caps: string[]) => { onReadyCaps = caps })
     registeredListener?.({
       origin: 'http://localhost:3014',
-      data: { protocol: sdk.BRIDGE_PROTOCOL, type: 'READY' },
+      data: { protocol: sdk.BRIDGE_PROTOCOL, type: 'READY', version: 1, capabilities: ['autoqc-v2', 'adaptive-calibration'] },
     })
-    await readyPromise
+    const caps = await readyPromise
+    expect(caps).toContain('adaptive-calibration')
+    expect(onReadyCaps).toContain('autoqc-v2')
+    expect(bridge.getCapabilities()).toContain('adaptive-calibration')
 
+    bridge.runAutoQc('cryoem', { resolutionA: 3.8, regime: 'membrane' })
     bridge.runDiff({ swipe: true })
     bridge.setSwipe(true, 0.5)
-    expect(sent.length).toBe(2)
-    expect((sent[0].msg as { type: string }).type).toBe('RUN_DIFF')
-    expect((sent[1].msg as { type: string }).type).toBe('SET_SWIPE')
+    expect(sent.length).toBe(3)
+    expect(sent[0].msg).toEqual({
+      protocol: sdk.BRIDGE_PROTOCOL,
+      type: 'RUN_AUTO_QC',
+      profile: 'cryoem',
+      resolutionA: 3.8,
+      regime: 'membrane',
+    })
+    expect((sent[1].msg as { type: string; swipe?: boolean }).type).toBe('RUN_DIFF')
+    expect((sent[1].msg as { swipe?: boolean }).swipe).toBe(true)
+    expect((sent[2].msg as { type: string; split?: number }).split).toBe(0.5)
 
     // 校验非目标 origin 的消息被隔离
     registeredListener?.({

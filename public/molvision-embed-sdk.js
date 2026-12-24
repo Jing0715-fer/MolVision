@@ -1,5 +1,5 @@
 /*!
- * MolVision Host Embed & Bridge SDK (v6.7-B, zero external dependencies)
+ * MolVision Host Embed & Bridge SDK (v7.0-B, zero external dependencies)
  * Drop-in script for Target-Eval-Web, VS-Platform, SMART-L4, LIMS portals, or standalone HTML reports.
  * Exposes global `window.MolVisionSDK` in browsers and `module.exports` in CommonJS environments.
  */
@@ -41,6 +41,9 @@
     if (opts.caption) params.set('caption', opts.caption)
     if (opts.bg) params.set('bg', opts.bg)
     if (opts.hideHud) params.set('hidehud', '1')
+    if (opts.autoqc) params.set('autoqc', opts.autoqc)
+    if (typeof opts.res === 'number' && isFinite(opts.res) && opts.res > 0) params.set('res', String(opts.res))
+    if (opts.regime) params.set('regime', opts.regime)
     var sep = baseUrl.indexOf('?') !== -1 ? '&' : '?'
     return baseUrl + sep + params.toString()
   }
@@ -107,7 +110,9 @@
     var targetOrigin = opts.targetOrigin || '*'
     var hostWin = opts.hostWindow || (typeof window !== 'undefined' ? window : null)
     var listeners = []
+    var readyListeners = []
     var ready = false
+    var capabilities = []
     var readyResolvers = []
 
     function send(msg) {
@@ -120,9 +125,17 @@
       if (!data || typeof data !== 'object' || data.protocol !== BRIDGE_PROTOCOL) return
       if (data.type === 'READY') {
         ready = true
+        capabilities = Array.isArray(data.capabilities) ? data.capabilities.slice() : []
         while (readyResolvers.length > 0) {
           var fn = readyResolvers.shift()
-          if (fn) fn()
+          if (fn) fn(capabilities)
+        }
+        for (var j = 0; j < readyListeners.length; j++) {
+          try {
+            readyListeners[j](capabilities)
+          } catch (_e) {
+            // isolate host listener errors
+          }
         }
       }
       for (var i = 0; i < listeners.length; i++) {
@@ -140,38 +153,61 @@
 
     return {
       waitForReady: function (timeoutMs) {
-        if (ready) return Promise.resolve()
+        if (ready) return Promise.resolve(capabilities)
         var ms = timeoutMs != null ? timeoutMs : 12000
         return new Promise(function (resolve, reject) {
           var timer = setTimeout(function () {
             reject(new Error('MolVision Bridge READY handshake timed out'))
           }, ms)
-          readyResolvers.push(function () {
+          readyResolvers.push(function (caps) {
             clearTimeout(timer)
-            resolve()
+            resolve(caps)
           })
         })
       },
-      loadBundle: function (bundle) {
-        send({ protocol: BRIDGE_PROTOCOL, type: 'LOAD_BUNDLE', payload: bundle })
+      getCapabilities: function () {
+        return capabilities.slice()
       },
-      runAutoQc: function (profile) {
-        send({ protocol: BRIDGE_PROTOCOL, type: 'RUN_AUTO_QC', payload: { profile: profile } })
+      onReady: function (handler) {
+        if (ready) {
+          try { handler(capabilities.slice()) } catch (_e) {}
+        }
+        readyListeners.push(handler)
+        return function () {
+          var idx = readyListeners.indexOf(handler)
+          if (idx !== -1) readyListeners.splice(idx, 1)
+        }
+      },
+      loadBundle: function (bundle) {
+        send({ protocol: BRIDGE_PROTOCOL, type: 'LOAD_BUNDLE', bundle: bundle })
+      },
+      runAutoQc: function (profile, qcOpts) {
+        var msg = { protocol: BRIDGE_PROTOCOL, type: 'RUN_AUTO_QC', profile: profile }
+        if (qcOpts && typeof qcOpts.resolutionA === 'number') msg.resolutionA = qcOpts.resolutionA
+        if (qcOpts && qcOpts.regime) msg.regime = qcOpts.regime
+        send(msg)
       },
       runDiff: function (diffOpts) {
-        send({ protocol: BRIDGE_PROTOCOL, type: 'RUN_DIFF', payload: diffOpts || {} })
+        diffOpts = diffOpts || {}
+        send({
+          protocol: BRIDGE_PROTOCOL,
+          type: 'RUN_DIFF',
+          baseName: diffOpts.baseName,
+          headName: diffOpts.headName,
+          swipe: diffOpts.swipe,
+        })
       },
       setSwipe: function (active, split) {
-        send({ protocol: BRIDGE_PROTOCOL, type: 'SET_SWIPE', payload: { active: !!active, split: split } })
+        send({ protocol: BRIDGE_PROTOCOL, type: 'SET_SWIPE', active: !!active, split: split })
       },
       setWorkspace: function (workspace) {
-        send({ protocol: BRIDGE_PROTOCOL, type: 'SET_WORKSPACE', payload: { workspace: workspace } })
+        send({ protocol: BRIDGE_PROTOCOL, type: 'SET_WORKSPACE', workspace: workspace })
       },
       focusTarget: function (selection, structureName) {
-        send({ protocol: BRIDGE_PROTOCOL, type: 'FOCUS_TARGET', payload: { selection: selection, structureName: structureName } })
+        send({ protocol: BRIDGE_PROTOCOL, type: 'FOCUS_TARGET', selection: selection, structureName: structureName })
       },
       toggleLigands: function (visibleIds) {
-        send({ protocol: BRIDGE_PROTOCOL, type: 'TOGGLE_LIGANDS', payload: { visibleIds: visibleIds } })
+        send({ protocol: BRIDGE_PROTOCOL, type: 'TOGGLE_LIGANDS', visibleIds: visibleIds })
       },
       on: function (handler) {
         listeners.push(handler)
@@ -185,6 +221,7 @@
           hostWin.removeEventListener('message', handleMessage)
         }
         listeners.length = 0
+        readyListeners.length = 0
         readyResolvers.length = 0
       },
     }

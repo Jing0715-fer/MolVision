@@ -26,6 +26,7 @@ import {
   type AnnotationSeverity,
 } from '@/lib/molecular/annotations'
 import { useAutoQcStore, type AutoQcProfile } from '@/lib/molecular/auto-qc'
+import type { OodWarningCode, QcRegimeInput } from '@/lib/molecular/qc-calibration'
 import { buildDeliveryBundle, useDeliveryStore } from '@/lib/molecular/delivery-bundle'
 import { copyReviewShareLinkToClipboard } from '@/lib/molecular/share-link'
 import { useI18n } from '@/i18n'
@@ -63,6 +64,9 @@ export function ReviewSection() {
   const importReviewPackage = useAnnotationStore((s) => s.importReviewPackage)
   const autoQcRunning = useAutoQcStore((s) => s.running)
   const autoQcReceipt = useAutoQcStore((s) => s.receipt)
+  const resolutionOverrideA = useAutoQcStore((s) => s.resolutionOverrideA)
+  const regimeOverride = useAutoQcStore((s) => s.regimeOverride)
+  const setCalibrationOptions = useAutoQcStore((s) => s.setCalibrationOptions)
   const runAutoQcProfile = useAutoQcStore((s) => s.run)
   const clearAutoQc = useAutoQcStore((s) => s.clear)
 
@@ -348,6 +352,90 @@ export function ReviewSection() {
                 </span>
               )}
             </div>
+            {/* v7.0-A 科学基准校准微调条（分辨率 Å + 可溶/膜蛋白工况，零新增面板） */}
+            <div className="flex items-center gap-1 text-[9px]">
+              <label className="flex items-center gap-1 text-muted-foreground">
+                <span>{t({ zh: '分辨率', en: 'Res' })}</span>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="1.0"
+                  max="10.0"
+                  value={resolutionOverrideA ?? ''}
+                  onChange={(e) => {
+                    const v = e.target.value.trim()
+                    const parsed = v ? Number(v) : null
+                    setCalibrationOptions({
+                      resolutionOverrideA: parsed !== null && Number.isFinite(parsed) && parsed > 0 ? parsed : null,
+                    })
+                  }}
+                  placeholder="Auto"
+                  title={t({ zh: '可选全局分辨率 (Å)，留空自动取 EMDB/LocRes', en: 'Optional global resolution (Å); blank = auto EMDB/LocRes' })}
+                  className="w-12 rounded border border-border/60 bg-background px-1 py-0.5 font-mono text-[9px] text-foreground outline-none focus:border-primary/60"
+                />
+                <span className="font-mono">Å</span>
+              </label>
+              <div className="ml-auto flex items-center rounded border border-border/60 bg-background p-0.5">
+                {(['auto', 'soluble', 'membrane'] as QcRegimeInput[]).map((reg) => (
+                  <button
+                    key={reg}
+                    type="button"
+                    onClick={() => setCalibrationOptions({ regimeOverride: reg })}
+                    className={cn(
+                      'rounded px-1.5 py-0.2 text-[8.5px] transition',
+                      regimeOverride === reg
+                        ? 'bg-primary/15 font-medium text-primary'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {reg === 'auto'
+                      ? t({ zh: '自动', en: 'Auto' })
+                      : reg === 'soluble'
+                        ? t({ zh: '可溶', en: 'Sol' })
+                        : t({ zh: '膜蛋白', en: 'Mem' })}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {autoQcReceipt?.calibration && (
+              <div className="flex flex-wrap items-center gap-1 rounded border border-border/50 bg-background/70 px-1.5 py-1 font-mono text-[8.5px] text-muted-foreground">
+                <span>
+                  {autoQcReceipt.calibration.resolutionA !== null
+                    ? `${autoQcReceipt.calibration.resolutionA.toFixed(1)}Å`
+                    : t({ zh: '经典阈值', en: 'Legacy' })}
+                </span>
+                <span>·</span>
+                <span>
+                  {autoQcReceipt.calibration.regime === 'membrane'
+                    ? t({ zh: '膜蛋白', en: 'Membrane' })
+                    : t({ zh: '可溶蛋白', en: 'Soluble' })}
+                </span>
+                {autoQcReceipt.calibration.expectedQScore !== null && (
+                  <>
+                    <span>·</span>
+                    <span>ExpQ {autoQcReceipt.calibration.expectedQScore.toFixed(2)}</span>
+                  </>
+                )}
+                <span>·</span>
+                <span>Gate ≥{autoQcReceipt.calibration.warnThresholdQ.toFixed(2)}</span>
+                {autoQcReceipt.calibration.oodWarnings.map((code: OodWarningCode) => (
+                  <span
+                    key={code}
+                    className="rounded bg-amber-500/15 px-1 py-0.2 text-[8px] text-amber-700 dark:text-amber-300"
+                  >
+                    {code === 'low-res-regime'
+                      ? t({ zh: '中低分辨', en: 'Low-Res' })
+                      : code === 'very-low-res-regime'
+                        ? t({ zh: '极低分辨', en: 'Very-Low-Res' })
+                        : code === 'membrane-belt-attenuated'
+                          ? t({ zh: '胶束带降权', en: 'Belt-Guard' })
+                          : code === 'locres-heterogeneous'
+                            ? t({ zh: '局部分辨差异大', en: 'LocRes-Het' })
+                            : t({ zh: '无密度图', en: 'No-Map' })}
+                  </span>
+                ))}
+              </div>
+            )}
             <div className="flex items-center gap-1">
               <button
                 type="button"

@@ -1,6 +1,12 @@
 import { describe, expect, test } from 'bun:test'
-import { BRIDGE_PROTOCOL, parseMolVisionBundle, type BridgeOutboundMessage } from '../bridge'
-import { buildBridgeLaunchUrl, createMolVisionBridge } from '../bridge-client'
+import {
+  BRIDGE_CAPABILITIES,
+  BRIDGE_PROTOCOL,
+  isBridgeOriginAllowed,
+  parseMolVisionBundle,
+  type BridgeOutboundMessage,
+} from '../bridge'
+import { buildBridgeLaunchUrl, buildEmbedCardUrl, createMolVisionBridge } from '../bridge-client'
 
 describe('v6.3-C MolVision Bridge v1 contract & host SDK', () => {
   test('parses dual-revision MolVisionBundleV1 with headReceptor, autoDiff, and readOnly', () => {
@@ -76,5 +82,60 @@ describe('v6.3-C MolVision Bridge v1 contract & host SDK', () => {
 
     client.destroy()
     expect(listener).toBeNull()
+  })
+})
+
+describe('v7.0-B cross-port loopback allowlist, calibration forwarding & capabilities handshake', () => {
+  test('isBridgeOriginAllowed allows localhost cross-port, env allowlist, and blocks unapproved external origins', () => {
+    expect(isBridgeOriginAllowed('http://localhost:3000', { currentOrigin: 'http://localhost:3014' })).toBe(true)
+    expect(isBridgeOriginAllowed('http://localhost:3014', { currentOrigin: 'http://localhost:3014' })).toBe(true)
+    expect(isBridgeOriginAllowed('https://molvision.local', { envAllowed: 'https://molvision.local' })).toBe(true)
+    expect(isBridgeOriginAllowed('https://molvision.local', { currentOrigin: 'http://localhost:3014' })).toBe(false)
+  })
+
+  test('forwards resolutionA/regime in embed URL & RUN_AUTO_QC and resolves READY capabilities', async () => {
+    const url = buildEmbedCardUrl('http://localhost:3014/', {
+      pdb: '4HHB',
+      autoqc: 'cryoem',
+      res: 3.8,
+      regime: 'membrane',
+    })
+    expect(url).toContain('autoqc=cryoem')
+    expect(url).toContain('res=3.8')
+    expect(url).toContain('regime=membrane')
+
+    const sent: unknown[] = []
+    let listener: ((ev: MessageEvent) => void) | null = null
+    const client = createMolVisionBridge(
+      { postMessage: (m) => sent.push(m) },
+      {
+        targetOrigin: 'http://localhost:3014',
+        hostWindow: {
+          addEventListener: (_t, fn) => { listener = fn },
+          removeEventListener: () => { listener = null },
+        },
+      },
+    )
+    let readyCaps: readonly string[] = []
+    client.onReady((c) => { readyCaps = c })
+    const p = client.waitForReady(1000)
+    listener?.({
+      origin: 'http://localhost:3014',
+      data: { protocol: BRIDGE_PROTOCOL, type: 'READY', version: 1, capabilities: BRIDGE_CAPABILITIES },
+    } as MessageEvent)
+    const caps = await p
+    expect(caps).toContain('adaptive-calibration')
+    expect(readyCaps).toContain('autoqc-v2')
+    expect(client.getCapabilities()).toContain('signoff')
+
+    client.runAutoQc('cryoem', { resolutionA: 4.1, regime: 'membrane' })
+    expect(sent[0]).toEqual({
+      protocol: BRIDGE_PROTOCOL,
+      type: 'RUN_AUTO_QC',
+      profile: 'cryoem',
+      resolutionA: 4.1,
+      regime: 'membrane',
+    })
+    client.destroy()
   })
 })

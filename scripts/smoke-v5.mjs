@@ -57,6 +57,7 @@ const requiredFiles = [
   'src/lib/molecular/trajectory-analysis.ts',
   'src/lib/molecular/figure-grid.ts',
   'src/lib/molecular/perf-benchmark.ts',
+  'src/lib/molecular/qc-calibration.ts',
   'public/bridge-demo.html',
   'public/embed-card-demo.html',
   'public/perf-bench.html',
@@ -137,7 +138,10 @@ assert(multiCompareTs.includes("runWorkerKernel") && multiCompareTs.includes("'r
 assert(sarTs.includes("runWorkerKernel") && sarTs.includes("'sar-ifp'"), 'sar-workbench.ts offloads batch IFP to WebWorker pool')
 assert(bridgeTs.includes("'RUN_AUTO_QC'") && bridgeTs.includes("'AUTO_QC_COMPLETED'") && bridgeTs.includes("sp.get('autoqc')"), 'v6.1-B bridge.ts wires RUN_AUTO_QC, AUTO_QC_COMPLETED & ?autoqc= bootstrap')
 assert(bridgeTs.includes("'RUN_DIFF'") && bridgeTs.includes("'DIFF_COMPLETED'") && bridgeTs.includes("'REVIEW_SIGNED_OFF'"), 'v6.3-C bridge.ts wires RUN_DIFF, DIFF_COMPLETED & REVIEW_SIGNED_OFF')
+assert(bridgeTs.includes('isBridgeOriginAllowed') && bridgeTs.includes('BRIDGE_CAPABILITIES'), 'v7.0-B bridge.ts wires loopback allowlist & READY capabilities handshake')
 assert(leftPanelTs.includes('WORKSPACE_PRESETS') && analysisPanel.includes('isAnalysisSectionVisible'), 'v5.9 workspace presets wired in LeftPanel & AnalysisPanel')
+const autoQcTs = read('src/lib/molecular/auto-qc.ts') || ''
+assert(autoQcTs.includes('computeAdaptiveThresholds') && autoQcTs.includes('attenuateMembraneBeltIssue'), 'v7.0-A auto-qc.ts wires adaptive resolution thresholds & membrane belt OOD guard')
 
 // 3. CLI 命令与 Agent 白名单一致性校验（含拆分后的 commands/ 子模块）
 const commandsTs = (read('src/lib/molecular/commands.ts') || '') + '\n' + (read('src/lib/molecular/commands/v5-analysis.ts') || '')

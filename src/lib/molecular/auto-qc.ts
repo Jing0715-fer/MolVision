@@ -6,10 +6,24 @@ import { computeClashReport } from './clash'
 import { computeRama, residueAtomRange } from './rama'
 import { computeQScoreReport, useQScoreStore } from './qscore'
 import { useMapStore } from './map-store'
+import { useLocResStore } from './locres'
+import { useMembraneFitStore } from './membrane-fit'
 import { analyzeWaterAndMetals } from './water-metal'
 import { useDockingStore } from './docking'
 import { computeSarCliffDiff, useSarWorkbenchStore } from './sar-workbench'
 import { useAnnotationStore, type AnnotationCategory, type AnnotationSeverity } from './annotations'
+import {
+  attenuateMembraneBeltIssue,
+  collectOodWarnings,
+  computeAdaptiveThresholds,
+  LEGACY_CRYOEM_THRESHOLDS,
+  type AdaptiveQThresholds,
+  type AutoQcCalibrationSummary,
+  type AutoQcRunOptions,
+  type QcRegime,
+  type QcRegimeInput,
+  type ResolutionSource,
+} from './qc-calibration'
 import type { StructureData } from './parser'
 
 export type AutoQcProfile = 'cryoem' | 'medchem'
@@ -52,6 +66,8 @@ export interface AutoQcReceiptV1 {
   generatedAt: string
   ms: number
   summary: Record<string, number | string | null>
+  /** v7.0-A：可选科学基准校准与 OOD 边界门控摘要（向后兼容 v6.1 消费端） */
+  calibration?: AutoQcCalibrationSummary
   totalDetected: number
   /** 按严重度与确定性分值排序后硬截断的 Top-5 高置信度证据项 */
   topIssues: AutoQcIssue[]
@@ -85,11 +101,12 @@ export function rankAndTruncateAutoQcIssues(
   return out
 }
 
-/** 纯函数：由原始指标与问题分级严格决定 pass / warn / fail（禁止模糊文案覆盖） */
+/** 纯函数：由原始指标与问题分级严格决定 pass / warn / fail（支持 v7.0-A 分辨率自适应阈值，缺省回退至 v6.1 经典阈值） */
 export function computeAutoQcVerdict(
   profile: AutoQcProfile,
   summary: Record<string, number | string | null>,
   issues: AutoQcIssue[],
+  thresholds: AdaptiveQThresholds = LEGACY_CRYOEM_THRESHOLDS,
 ): AutoQcVerdict {
   const hasP0 = issues.some((i) => i.severity === 'P0')
   if (hasP0) return 'fail'
@@ -98,8 +115,21 @@ export function computeAutoQcVerdict(
     const clashscore = typeof summary.clashscore === 'number' ? summary.clashscore : 0
     const ramaOutlierPct = typeof summary.ramaOutlierPct === 'number' ? summary.ramaOutlierPct : 0
     const meanQ = typeof summary.meanQScore === 'number' ? summary.meanQScore : null
-    if (clashscore >= 15 || ramaOutlierPct >= 2.0 || (meanQ !== null && meanQ < 0.25)) return 'fail'
-    if (clashscore >= 8 || ramaOutlierPct >= 0.5 || (meanQ !== null && meanQ < 0.40) || issues.length > 0) return 'warn'
+    if (
+      clashscore >= thresholds.clashFail ||
+      ramaOutlierPct >= thresholds.ramaOutlierFailPct ||
+      (meanQ !== null && meanQ < thresholds.failMeanQ)
+    ) {
+      return 'fail'
+    }
+    if (
+      clashscore >= thresholds.clashWarn ||
+      ramaOutlierPct >= thresholds.ramaOutlierWarnPct ||
+      (meanQ !== null && meanQ < thresholds.warnMeanQ) ||
+      issues.length > 0
+    ) {
+      return 'warn'
+    }
     return 'pass'
   }
 
@@ -145,8 +175,11 @@ function structureCenter(data: StructureData): [number, number, number] {
   return [sx / n, sy / n, sz / n]
 }
 
-/** 运行确定性 Auto-QC 预检并写入 Top-5 Draft 态 3D 证据便签 */
-export async function runAutoQc(profile: AutoQcProfile): Promise<AutoQcReceiptV1 | null> {
+/** 运行确定性 Auto-QC 预检并写入 Top-5 Draft 态 3D 证据便签（v7.0-A 支持分辨率自适应与膜蛋白/LocRes OOD 守卫） */
+export async function runAutoQc(
+  profile: AutoQcProfile,
+  options?: AutoQcRunOptions,
+): Promise<AutoQcReceiptV1 | null> {
   const t0 = performance.now()
   const st = useMolStore.getState()
   const activeId = st.activeId
@@ -157,8 +190,44 @@ export async function runAutoQc(profile: AutoQcProfile): Promise<AutoQcReceiptV1
 
   const rawIssues: AutoQcIssue[] = []
   const summary: Record<string, number | string | null> = {}
+  let adaptiveThresholds: AdaptiveQThresholds = LEGACY_CRYOEM_THRESHOLDS
+  let calibration: AutoQcCalibrationSummary | undefined
 
   if (profile === 'cryoem') {
+    const mapInfo = useMapStore.getState().info
+    const locRes = useLocResStore.getState()
+    const memFit = useMembraneFitStore.getState().fit
+    const activeMemFit = memFit && memFit.structureId === activeId ? memFit : null
+    const qcStore = useAutoQcStore.getState()
+
+    const overrideRes = options?.resolutionA !== undefined ? options.resolutionA : qcStore.resolutionOverrideA
+    let resolvedRes: number | null = null
+    let resolutionSource: ResolutionSource = 'none'
+    if (typeof overrideRes === 'number' && Number.isFinite(overrideRes) && overrideRes > 0) {
+      resolvedRes = Math.round(overrideRes * 100) / 100
+      resolutionSource = 'override'
+    } else if (typeof mapInfo?.emdbResolution === 'number' && Number.isFinite(mapInfo.emdbResolution) && mapInfo.emdbResolution > 0) {
+      resolvedRes = Math.round(mapInfo.emdbResolution * 100) / 100
+      resolutionSource = 'emdb'
+    } else if (locRes.active && Number.isFinite(locRes.meanA) && locRes.meanA > 0) {
+      resolvedRes = Math.round(locRes.meanA * 100) / 100
+      resolutionSource = 'locres'
+    }
+
+    const regimeInput: QcRegimeInput = options?.regime ?? qcStore.regimeOverride ?? 'auto'
+    let resolvedRegime: QcRegime = 'soluble'
+    if (regimeInput === 'membrane') {
+      resolvedRegime = 'membrane'
+    } else if (regimeInput === 'soluble') {
+      resolvedRegime = 'soluble'
+    } else if (activeMemFit && activeMemFit.confidence >= 55 && activeMemFit.tmResidues >= 20) {
+      resolvedRegime = 'membrane'
+    }
+
+    adaptiveThresholds = computeAdaptiveThresholds(resolvedRes, resolvedRegime)
+    summary.qcRegime = resolvedRegime
+    summary.resolutionA = adaptiveThresholds.resolutionA
+    summary.expectedQScore = adaptiveThresholds.expectedQ
     // 1. MolProbity Clashscore + cis-nonPro
     const clash = computeClashReport(data)
     summary.clashscore = Number(clash.clashscore.toFixed(2))
@@ -255,20 +324,24 @@ export async function runAutoQc(profile: AutoQcProfile): Promise<AutoQcReceiptV1
             metrics: { qScore: Number(r.qScore.toFixed(3)), backboneQ: Number((r.backboneQ ?? 0).toFixed(3)), sidechainQ: Number((r.sidechainQ ?? 0).toFixed(3)) },
           })
         }
-        for (const r of qReport.worstResidues.filter((x) => x.qScore < 0.2).slice(0, 3)) {
+        for (const r of qReport.worstResidues.filter((x) => x.qScore < adaptiveThresholds.residueLowQ).slice(0, 4)) {
           const atoms = residueAtomRange(data, r.resIdx)
           rawIssues.push({
             id: `q_low_${r.resIdx}`,
             kind: 'qscore-low',
-            severity: r.qScore < 0.1 ? 'P0' : 'P1',
+            severity: r.qScore < adaptiveThresholds.residueCriticalQ ? 'P0' : 'P1',
             category: 'issue',
-            score: 88 + (0.25 - r.qScore) * 30,
+            score: 88 + (adaptiveThresholds.residueLowQ - r.qScore) * 30,
             title: `Low Q-score fit (${r.label}: Q=${r.qScore.toFixed(2)})`,
-            detail: `Residue Q-score ${r.qScore.toFixed(2)} falls well below map mean ${qReport.meanQ.toFixed(2)}.`,
+            detail: `Residue Q-score ${r.qScore.toFixed(2)} falls below adaptive gate ${adaptiveThresholds.residueLowQ.toFixed(2)} (map mean ${qReport.meanQ.toFixed(2)}).`,
             anchorLabel: r.label,
             anchorPos: r.center,
             atomIndices: atoms,
-            metrics: { qScore: Number(r.qScore.toFixed(3)), mapMeanQ: Number(qReport.meanQ.toFixed(3)) },
+            metrics: {
+              qScore: Number(r.qScore.toFixed(3)),
+              mapMeanQ: Number(qReport.meanQ.toFixed(3)),
+              gateQ: adaptiveThresholds.residueLowQ,
+            },
           })
         }
         for (const pk of qReport.peaks.filter((p) => p.sigma >= 4.0).slice(0, 2)) {
@@ -289,6 +362,41 @@ export async function runAutoQc(profile: AutoQcProfile): Promise<AutoQcReceiptV1
       }
     } else {
       summary.meanQScore = null
+    }
+
+    // 4. v7.0-A 膜蛋白胶束界面带降权守卫与 OOD 边界摘要
+    let attenuatedBeltIssues = 0
+    if (resolvedRegime === 'membrane' && activeMemFit) {
+      for (let i = 0; i < rawIssues.length; i++) {
+        const res = attenuateMembraneBeltIssue(rawIssues[i], activeMemFit)
+        if (res.attenuated) {
+          rawIssues[i] = res.issue
+          attenuatedBeltIssues++
+        }
+      }
+    }
+    const meanQVal = typeof summary.meanQScore === 'number' ? summary.meanQScore : null
+    const deltaQ = meanQVal !== null && adaptiveThresholds.expectedQ !== null
+      ? Math.round((meanQVal - adaptiveThresholds.expectedQ) * 1000) / 1000
+      : null
+    const locResSpanA = locRes.active ? Math.max(0, locRes.p95A - locRes.p5A) : null
+    calibration = {
+      regime: resolvedRegime,
+      resolutionA: adaptiveThresholds.resolutionA,
+      resolutionSource,
+      expectedQScore: adaptiveThresholds.expectedQ,
+      deltaQ,
+      warnThresholdQ: adaptiveThresholds.warnMeanQ,
+      failThresholdQ: adaptiveThresholds.failMeanQ,
+      residueLowThresholdQ: adaptiveThresholds.residueLowQ,
+      attenuatedBeltIssues,
+      locResAdjustedIssues: 0,
+      oodWarnings: collectOodWarnings({
+        mapLoaded,
+        resolutionA: adaptiveThresholds.resolutionA,
+        attenuatedBeltIssues,
+        locResSpanA,
+      }),
     }
   } else {
     // MedChem profile: Water/Metal QC + Docking Clashes + Multi-Ligand SAR Activity Cliff
@@ -402,7 +510,7 @@ export async function runAutoQc(profile: AutoQcProfile): Promise<AutoQcReceiptV1
   }
 
   const topIssues = rankAndTruncateAutoQcIssues(rawIssues, AUTO_QC_MAX_PINS)
-  const verdict = computeAutoQcVerdict(profile, summary, topIssues)
+  const verdict = computeAutoQcVerdict(profile, summary, topIssues, adaptiveThresholds)
 
   // 清除旧的 Auto-QC 草稿并写入新的 Top-5 Draft 态 3D 证据便签
   const annStore = useAnnotationStore.getState()
@@ -437,6 +545,7 @@ export async function runAutoQc(profile: AutoQcProfile): Promise<AutoQcReceiptV1
     generatedAt: new Date().toISOString(),
     ms: Math.round(performance.now() - t0),
     summary,
+    ...(calibration ? { calibration } : {}),
     totalDetected: rawIssues.length,
     topIssues,
     draftPinIds,
@@ -449,19 +558,29 @@ export async function runAutoQc(profile: AutoQcProfile): Promise<AutoQcReceiptV1
 interface AutoQcState {
   running: boolean
   receipt: AutoQcReceiptV1 | null
+  resolutionOverrideA: number | null
+  regimeOverride: QcRegimeInput
   setReceipt: (r: AutoQcReceiptV1 | null) => void
-  run: (profile: AutoQcProfile) => Promise<AutoQcReceiptV1 | null>
+  setCalibrationOptions: (opts: { resolutionOverrideA?: number | null; regimeOverride?: QcRegimeInput }) => void
+  run: (profile: AutoQcProfile, options?: AutoQcRunOptions) => Promise<AutoQcReceiptV1 | null>
   clear: () => void
 }
 
 export const useAutoQcStore = create<AutoQcState>()((set) => ({
   running: false,
   receipt: null,
+  resolutionOverrideA: null,
+  regimeOverride: 'auto',
   setReceipt: (receipt) => set({ receipt }),
-  run: async (profile) => {
+  setCalibrationOptions: (opts) =>
+    set((s) => ({
+      resolutionOverrideA: opts.resolutionOverrideA !== undefined ? opts.resolutionOverrideA : s.resolutionOverrideA,
+      regimeOverride: opts.regimeOverride !== undefined ? opts.regimeOverride : s.regimeOverride,
+    })),
+  run: async (profile, options) => {
     set({ running: true })
     try {
-      const receipt = await runAutoQc(profile)
+      const receipt = await runAutoQc(profile, options)
       set({ running: false, receipt })
       return receipt
     } catch {

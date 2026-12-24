@@ -22,6 +22,7 @@ import { buildDeliveryBundle, useDeliveryStore } from '../delivery-bundle'
 import { useQScoreStore } from '../qscore'
 import { buildSarCsv, useSarWorkbenchStore } from '../sar-workbench'
 import { useAutoQcStore, type AutoQcProfile } from '../auto-qc'
+import { parseAutoQcCliOptions } from '../qc-calibration'
 import { useRevisionDiffStore } from '../revision-diff'
 import { useEmbedStore } from '../embed-mode'
 import { buildEmbedCardUrl, buildEmbedIframeSnippet } from '../bridge-client'
@@ -601,14 +602,19 @@ export function tryRunV5AnalysisCommand(ctx: CommandContext): boolean {
       return true
     }
     const profile: AutoQcProfile = arg1 === 'medchem' || arg1 === 'sar' ? 'medchem' : 'cryoem'
-    void qc.run(profile).then((rep) => {
+    const cliOpts = parseAutoQcCliOptions(parts.slice(arg1 === 'cryoem' || arg1 === 'medchem' || arg1 === 'sar' ? 2 : 1))
+    void qc.run(profile, cliOpts).then((rep) => {
       if (!rep) {
         err(tt({ zh: '请先加载结构再运行 autoqc 预检', en: 'Load a structure before running autoqc' }))
         return
       }
+      const cal = rep.calibration
+      const calTag = cal
+        ? ` [${cal.resolutionA !== null ? `${cal.resolutionA.toFixed(1)}Å` : 'legacy'}/${cal.regime}${cal.expectedQScore !== null ? ` ExpQ=${cal.expectedQScore.toFixed(2)}` : ''}${cal.oodWarnings.length ? ` OOD:${cal.oodWarnings.join(',')}` : ''}]`
+        : ''
       ok(tt({
-        zh: `Auto-QC (${rep.profile}) 完成：${rep.verdict.toUpperCase()} · 写入 ${rep.topIssues.length}/${rep.totalDetected} 条 Draft 证据钉（${rep.ms} ms）· 可用 autoqc export`,
-        en: `Auto-QC (${rep.profile}) done: ${rep.verdict.toUpperCase()} · pinned ${rep.topIssues.length}/${rep.totalDetected} Draft pins (${rep.ms} ms) · use autoqc export`,
+        zh: `Auto-QC (${rep.profile}) 完成：${rep.verdict.toUpperCase()}${calTag} · 写入 ${rep.topIssues.length}/${rep.totalDetected} 条 Draft 证据钉（${rep.ms} ms）· 可用 autoqc export`,
+        en: `Auto-QC (${rep.profile}) done: ${rep.verdict.toUpperCase()}${calTag} · pinned ${rep.topIssues.length}/${rep.totalDetected} Draft pins (${rep.ms} ms) · use autoqc export`,
       }))
     })
     ok(tt({ zh: `正在运行确定性 Auto-QC (${profile}) 预检…`, en: `Running deterministic Auto-QC (${profile})…` }))

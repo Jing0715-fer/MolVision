@@ -6,11 +6,20 @@ import { dataRegistry, engineRef, useMolStore } from './store'
 import { evaluateSelection } from './selection'
 import { useAnnotationStore, type AnnotationSeverity, type ReviewAnnotation } from './annotations'
 import { useAutoQcStore, type AutoQcProfile, type AutoQcReceiptV1 } from './auto-qc'
+import type { AutoQcRunOptions, QcRegimeInput } from './qc-calibration'
 import { useRevisionDiffStore, type RevisionDiffReport } from './revision-diff'
 import { useDeliveryStore, type DeliverySignOffReceiptV1 } from './delivery-bundle'
 import { parseWorkspacePreset, useWorkspacePresetStore } from './workspace-preset'
 
 export const BRIDGE_PROTOCOL = 'molvision-bridge/v1' as const
+export const BRIDGE_CAPABILITIES = [
+  'autoqc-v2',
+  'adaptive-calibration',
+  'swipe-diff',
+  'signoff',
+  'embed-card',
+] as const
+export type BridgeCapability = (typeof BRIDGE_CAPABILITIES)[number]
 
 export interface BundleReceptor {
   name: string
@@ -49,6 +58,10 @@ export interface MolVisionBundleV1 {
   workspace?: 'all' | 'cryoem' | 'medchem' | 'antibody' | 'review'
   /** v6.1-B：载入完成后自动运行确定性 Auto-QC 预检并回传 AUTO_QC_COMPLETED 回执 */
   autoQc?: AutoQcProfile
+  /** v7.0-B：可选全局分辨率覆盖（Å），未提供时优先取 densityMap.resolutionA */
+  resolutionA?: number
+  /** v7.0-B：可选体系工况覆盖（auto / soluble / membrane），透传至 v7.0-A 自适应门控 */
+  regime?: QcRegimeInput
   /** v6.3-C：可选 Head (B) 修订版本受体（与 receptor Base A 配对执行 3D Revision Diff） */
   headReceptor?: BundleReceptor
   /** v6.3-C：载入 Base + Head 后自动运行 3D Revision Diff 并回传 DIFF_COMPLETED */
@@ -73,12 +86,12 @@ export type BridgeInboundMessage =
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'FOCUS_TARGET'; selection: string; structureName?: string }
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'SET_WORKSPACE'; workspace: string }
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'TOGGLE_LIGANDS'; visibleIds: string[] }
-  | { protocol: typeof BRIDGE_PROTOCOL; type: 'RUN_AUTO_QC'; profile: AutoQcProfile }
+  | { protocol: typeof BRIDGE_PROTOCOL; type: 'RUN_AUTO_QC'; profile: AutoQcProfile; resolutionA?: number; regime?: QcRegimeInput }
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'RUN_DIFF'; baseName?: string; headName?: string; swipe?: boolean }
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'SET_SWIPE'; active: boolean; split?: number }
 
 export type BridgeOutboundMessage =
-  | { protocol: typeof BRIDGE_PROTOCOL; type: 'READY'; version: 1 }
+  | { protocol: typeof BRIDGE_PROTOCOL; type: 'READY'; version: 1; capabilities?: readonly BridgeCapability[] }
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'BUNDLE_LOADED'; ok: boolean; receptorName: string; ligandCount: number; pinCount: number; error?: string }
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'PIN_CREATED'; pin: Pick<ReviewAnnotation, 'id' | 'title' | 'body' | 'anchorLabel' | 'anchorPos' | 'severity' | 'status' | 'draft' | 'source' | 'createdAt'> }
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'SAR_NOTE_EXPORTED'; payload: unknown }
@@ -91,19 +104,44 @@ let lastBundleMeta: MolVisionBundleV1['meta'] | null = null
 let activeLigandMap = new Map<string, string>() // bundle ligand.id -> internal structureId
 let bridgeMounted = false
 
-/** 获取宿主消息来源白名单（默认允许同源；可通过 localStorage 自定义逗号分隔 origin 列表或 '*'） */
-function isOriginAllowed(origin: string): boolean {
-  if (typeof window === 'undefined') return false
-  if (!origin || origin === 'null') return true // 本地 file:// 宿主演示兼容
-  if (origin === window.location.origin) return true
-  try {
-    const raw = window.localStorage.getItem(ALLOWED_ORIGINS_KEY)
+const LOOPBACK_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i
+
+/**
+ * 纯函数：校验宿主 postMessage 来源是否在允许白名单中。
+ * - 默认放行同源、本机回环跨端口（localhost / 127.0.0.1 / [::1]）与本地 file:// 演示
+ * - 生产环境支持通过 NEXT_PUBLIC_BRIDGE_ALLOWED_ORIGINS 或 localStorage 自定义逗号分隔白名单
+ */
+export function isBridgeOriginAllowed(
+  origin: string,
+  opts?: { currentOrigin?: string; envAllowed?: string; localStorageAllowed?: string | null },
+): boolean {
+  if (!origin || origin === 'null') return true
+  if (opts?.currentOrigin && origin === opts.currentOrigin) return true
+  if (LOOPBACK_ORIGIN_RE.test(origin)) return true
+  const checkList = (raw?: string | null): boolean => {
     if (!raw) return false
     const items = raw.split(',').map((s) => s.trim()).filter(Boolean)
     return items.includes('*') || items.includes(origin)
-  } catch {
-    return false
   }
+  if (checkList(opts?.envAllowed)) return true
+  if (checkList(opts?.localStorageAllowed)) return true
+  return false
+}
+
+function isOriginAllowed(origin: string): boolean {
+  if (typeof window === 'undefined') return false
+  let lsRaw: string | null = null
+  try {
+    lsRaw = window.localStorage.getItem(ALLOWED_ORIGINS_KEY)
+  } catch {
+    lsRaw = null
+  }
+  const envRaw = typeof process !== 'undefined' ? process.env?.NEXT_PUBLIC_BRIDGE_ALLOWED_ORIGINS : undefined
+  return isBridgeOriginAllowed(origin, {
+    currentOrigin: window.location.origin,
+    envAllowed: envRaw,
+    localStorageAllowed: lsRaw,
+  })
 }
 
 function postToHost(msg: BridgeOutboundMessage): void {
@@ -300,8 +338,22 @@ export async function applyMolVisionBundle(bundle: MolVisionBundleV1): Promise<{
         rd.setSwipeActive(true, 0.5)
       }
     }
+    const bundleRes = typeof bundle.resolutionA === 'number' && Number.isFinite(bundle.resolutionA)
+      ? bundle.resolutionA
+      : (typeof bundle.densityMap?.resolutionA === 'number' && Number.isFinite(bundle.densityMap.resolutionA) ? bundle.densityMap.resolutionA : null)
+    const bundleRegime = bundle.regime
+    if (bundleRes !== null || bundleRegime) {
+      useAutoQcStore.getState().setCalibrationOptions({
+        ...(bundleRes !== null ? { resolutionOverrideA: bundleRes } : {}),
+        ...(bundleRegime ? { regimeOverride: bundleRegime } : {}),
+      })
+    }
     if (bundle.autoQc) {
-      await useAutoQcStore.getState().run(bundle.autoQc)
+      const qcOpts: AutoQcRunOptions = {
+        ...(bundleRes !== null ? { resolutionA: bundleRes } : {}),
+        ...(bundleRegime ? { regime: bundleRegime } : {}),
+      }
+      await useAutoQcStore.getState().run(bundle.autoQc, qcOpts)
     }
     return { ok: true, ligandCount, pinCount }
   } catch (e) {
@@ -319,33 +371,43 @@ export async function applyMolVisionBundle(bundle: MolVisionBundleV1): Promise<{
   }
 }
 
-/** 处理来自宿主页面的 Bridge 消息 */
+/** 处理来自宿主页面的 Bridge 消息（同时兼容平铺字段与旧版 payload 包装） */
 function handleInboundMessage(ev: MessageEvent): void {
   if (!isOriginAllowed(ev.origin)) return
-  const msg = ev.data as Partial<BridgeInboundMessage> | null
-  if (!msg || msg.protocol !== BRIDGE_PROTOCOL || !msg.type) return
+  const raw = ev.data as (Record<string, unknown> & { protocol?: string; type?: string; payload?: Record<string, unknown> }) | null
+  if (!raw || raw.protocol !== BRIDGE_PROTOCOL || !raw.type) return
+  const p = raw.payload && typeof raw.payload === 'object' ? raw.payload : null
 
-  if (msg.type === 'LOAD_BUNDLE' && msg.bundle) {
-    const parsed = parseMolVisionBundle(msg.bundle)
-    if (parsed.ok) void applyMolVisionBundle(parsed.bundle)
+  if (raw.type === 'LOAD_BUNDLE') {
+    const bundleCandidate = raw.bundle ?? raw.payload
+    if (bundleCandidate) {
+      const parsed = parseMolVisionBundle(bundleCandidate)
+      if (parsed.ok) void applyMolVisionBundle(parsed.bundle)
+    }
     return
   }
 
-  if (msg.type === 'SET_WORKSPACE' && typeof msg.workspace === 'string') {
-    const ws = parseWorkspacePreset(msg.workspace)
-    if (ws) useWorkspacePresetStore.getState().setPreset(ws, { switchPanel: ws !== 'all' })
+  if (raw.type === 'SET_WORKSPACE') {
+    const workspace = typeof raw.workspace === 'string' ? raw.workspace : (typeof p?.workspace === 'string' ? p.workspace : null)
+    if (workspace) {
+      const ws = parseWorkspacePreset(workspace)
+      if (ws) useWorkspacePresetStore.getState().setPreset(ws, { switchPanel: ws !== 'all' })
+    }
     return
   }
 
-  if (msg.type === 'FOCUS_TARGET' && typeof msg.selection === 'string') {
+  if (raw.type === 'FOCUS_TARGET') {
+    const selection = typeof raw.selection === 'string' ? raw.selection : (typeof p?.selection === 'string' ? p.selection : null)
+    const structureName = typeof raw.structureName === 'string' ? raw.structureName : (typeof p?.structureName === 'string' ? p.structureName : undefined)
+    if (!selection) return
     const st = useMolStore.getState()
-    const targetEntry = msg.structureName
-      ? st.structures.find((s) => s.name === msg.structureName)
+    const targetEntry = structureName
+      ? st.structures.find((s) => s.name === structureName)
       : st.structures.find((s) => s.id === st.activeId)
     if (!targetEntry) return
     const data = dataRegistry.get(targetEntry.id)
     if (!data) return
-    const res = evaluateSelection(msg.selection, { structure: data, named: new Map() })
+    const res = evaluateSelection(selection, { structure: data, named: new Map() })
     const indices: number[] = []
     for (let i = 0; i < res.mask.length; i++) if (res.mask[i]) indices.push(i)
     if (indices.length > 0) {
@@ -356,8 +418,10 @@ function handleInboundMessage(ev: MessageEvent): void {
     return
   }
 
-  if (msg.type === 'TOGGLE_LIGANDS' && Array.isArray(msg.visibleIds)) {
-    const visibleSet = new Set(msg.visibleIds)
+  if (raw.type === 'TOGGLE_LIGANDS') {
+    const visibleIds = Array.isArray(raw.visibleIds) ? raw.visibleIds : (Array.isArray(p?.visibleIds) ? p.visibleIds : null)
+    if (!visibleIds) return
+    const visibleSet = new Set(visibleIds.map(String))
     const st = useMolStore.getState()
     for (const [ligId, structId] of activeLigandMap.entries()) {
       st.setStructureVisible(structId, visibleSet.has(ligId))
@@ -365,28 +429,40 @@ function handleInboundMessage(ev: MessageEvent): void {
     return
   }
 
-  if (msg.type === 'RUN_AUTO_QC') {
-    const profile = parseAutoQcProfile(msg.profile)
-    if (profile) void useAutoQcStore.getState().run(profile)
+  if (raw.type === 'RUN_AUTO_QC') {
+    const rawProfile = typeof raw.profile === 'string' ? raw.profile : (typeof p?.profile === 'string' ? p.profile : null)
+    const profile = parseAutoQcProfile(rawProfile)
+    const resVal = typeof raw.resolutionA === 'number' ? raw.resolutionA : (typeof p?.resolutionA === 'number' ? p.resolutionA : undefined)
+    const regVal = (raw.regime ?? p?.regime) as QcRegimeInput | undefined
+    const opts: AutoQcRunOptions = {
+      ...(resVal !== undefined && Number.isFinite(resVal) ? { resolutionA: resVal } : {}),
+      ...(regVal === 'auto' || regVal === 'soluble' || regVal === 'membrane' ? { regime: regVal } : {}),
+    }
+    if (profile) void useAutoQcStore.getState().run(profile, opts)
     return
   }
 
-  if (msg.type === 'RUN_DIFF') {
+  if (raw.type === 'RUN_DIFF') {
+    const baseName = typeof raw.baseName === 'string' ? raw.baseName : (typeof p?.baseName === 'string' ? p.baseName : undefined)
+    const headName = typeof raw.headName === 'string' ? raw.headName : (typeof p?.headName === 'string' ? p.headName : undefined)
+    const swipe = typeof raw.swipe === 'boolean' ? raw.swipe : (typeof p?.swipe === 'boolean' ? p.swipe : false)
     const st = useMolStore.getState()
-    const baseId = msg.baseName
-      ? st.structures.find((s) => s.name.toLowerCase().includes(msg.baseName!.toLowerCase()))?.id
+    const baseId = baseName
+      ? st.structures.find((s) => s.name.toLowerCase().includes(baseName.toLowerCase()))?.id
       : undefined
-    const headId = msg.headName
-      ? st.structures.find((s) => s.name.toLowerCase().includes(msg.headName!.toLowerCase()))?.id
+    const headId = headName
+      ? st.structures.find((s) => s.name.toLowerCase().includes(headName.toLowerCase()))?.id
       : undefined
     const rd = useRevisionDiffStore.getState()
     const rep = rd.run(baseId, headId)
-    if (rep && msg.swipe) rd.setSwipeActive(true, 0.5)
+    if (rep && swipe) rd.setSwipeActive(true, 0.5)
     return
   }
 
-  if (msg.type === 'SET_SWIPE' && typeof msg.active === 'boolean') {
-    useRevisionDiffStore.getState().setSwipeActive(msg.active, msg.split)
+  if (raw.type === 'SET_SWIPE') {
+    const active = typeof raw.active === 'boolean' ? raw.active : (typeof p?.active === 'boolean' ? p.active : null)
+    const split = typeof raw.split === 'number' ? raw.split : (typeof p?.split === 'number' ? p.split : undefined)
+    if (active !== null) useRevisionDiffStore.getState().setSwipeActive(active, split)
   }
 }
 
@@ -463,12 +539,29 @@ export function initMolVisionBridge(): () => void {
       const bundleUrl = sp.get('bundle')
       const bundle64 = sp.get('bundle64')
       const urlAutoQc = parseAutoQcProfile(sp.get('autoqc'))
+      const rawRes = sp.get('res') ?? sp.get('resolution')
+      const urlRes = rawRes ? Number(rawRes) : NaN
+      const validUrlRes = Number.isFinite(urlRes) && urlRes > 0 && urlRes <= 20 ? urlRes : null
+      const rawRegime = (sp.get('regime') ?? '').toLowerCase()
+      const urlRegime: QcRegimeInput | undefined =
+        rawRegime === 'membrane' || rawRegime === 'soluble' || rawRegime === 'auto' ? rawRegime : undefined
+      if (validUrlRes !== null || urlRegime) {
+        useAutoQcStore.getState().setCalibrationOptions({
+          ...(validUrlRes !== null ? { resolutionOverrideA: validUrlRes } : {}),
+          ...(urlRegime ? { regimeOverride: urlRegime } : {}),
+        })
+      }
       let bundleApplied = false
       if (bundle64) {
         const jsonText = decodeURIComponent(escape(atob(bundle64)))
         const parsed = parseMolVisionBundle(jsonText)
         if (parsed.ok) {
-          const b = urlAutoQc && !parsed.bundle.autoQc ? { ...parsed.bundle, autoQc: urlAutoQc } : parsed.bundle
+          const b: MolVisionBundleV1 = {
+            ...parsed.bundle,
+            ...(urlAutoQc && !parsed.bundle.autoQc ? { autoQc: urlAutoQc } : {}),
+            ...(validUrlRes !== null && parsed.bundle.resolutionA === undefined ? { resolutionA: validUrlRes } : {}),
+            ...(urlRegime && !parsed.bundle.regime ? { regime: urlRegime } : {}),
+          }
           await applyMolVisionBundle(b)
           bundleApplied = true
         }
@@ -478,19 +571,27 @@ export function initMolVisionBridge(): () => void {
           const text = await res.text()
           const parsed = parseMolVisionBundle(text)
           if (parsed.ok) {
-            const b = urlAutoQc && !parsed.bundle.autoQc ? { ...parsed.bundle, autoQc: urlAutoQc } : parsed.bundle
+            const b: MolVisionBundleV1 = {
+              ...parsed.bundle,
+              ...(urlAutoQc && !parsed.bundle.autoQc ? { autoQc: urlAutoQc } : {}),
+              ...(validUrlRes !== null && parsed.bundle.resolutionA === undefined ? { resolutionA: validUrlRes } : {}),
+              ...(urlRegime && !parsed.bundle.regime ? { regime: urlRegime } : {}),
+            }
             await applyMolVisionBundle(b)
             bundleApplied = true
           }
         }
       }
       if (!bundleApplied && urlAutoQc && useMolStore.getState().activeId) {
-        await useAutoQcStore.getState().run(urlAutoQc)
+        await useAutoQcStore.getState().run(urlAutoQc, {
+          ...(validUrlRes !== null ? { resolutionA: validUrlRes } : {}),
+          ...(urlRegime ? { regime: urlRegime } : {}),
+        })
       }
     } catch {
       // 忽略无效外部参数，保持正常启动
     } finally {
-      postToHost({ protocol: BRIDGE_PROTOCOL, type: 'READY', version: 1 })
+      postToHost({ protocol: BRIDGE_PROTOCOL, type: 'READY', version: 1, capabilities: BRIDGE_CAPABILITIES })
     }
   })()
 

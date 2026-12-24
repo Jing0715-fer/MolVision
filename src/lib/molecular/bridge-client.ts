@@ -6,6 +6,7 @@ import {
   type MolVisionBundleV1,
 } from './bridge'
 import type { AutoQcProfile } from './auto-qc'
+import type { QcRegimeInput } from './qc-calibration'
 
 export interface BridgeWindowLike {
   postMessage: (message: unknown, targetOrigin: string) => void
@@ -24,9 +25,11 @@ export interface MolVisionBridgeClientOptions {
 }
 
 export interface MolVisionBridgeClient {
-  waitForReady: (timeoutMs?: number) => Promise<void>
+  waitForReady: (timeoutMs?: number) => Promise<readonly string[]>
+  getCapabilities: () => readonly string[]
+  onReady: (handler: (capabilities: readonly string[]) => void) => () => void
   loadBundle: (bundle: MolVisionBundleV1) => void
-  runAutoQc: (profile: AutoQcProfile) => void
+  runAutoQc: (profile: AutoQcProfile, opts?: { resolutionA?: number; regime?: QcRegimeInput }) => void
   runDiff: (opts?: { baseName?: string; headName?: string; swipe?: boolean }) => void
   setSwipe: (active: boolean, split?: number) => void
   setWorkspace: (workspace: string) => void
@@ -44,6 +47,9 @@ export interface EmbedCardUrlOptions {
   caption?: string
   bg?: 'light' | 'dark'
   hideHud?: boolean
+  autoqc?: AutoQcProfile
+  res?: number
+  regime?: QcRegimeInput
 }
 
 /** 生成极简嵌入式 3D 卡片 URL（?embed=card&pdb=...） */
@@ -57,6 +63,9 @@ export function buildEmbedCardUrl(baseUrl: string, opts: EmbedCardUrlOptions): s
   if (opts.caption) params.set('caption', opts.caption)
   if (opts.bg) params.set('bg', opts.bg)
   if (opts.hideHud) params.set('hidehud', '1')
+  if (opts.autoqc) params.set('autoqc', opts.autoqc)
+  if (typeof opts.res === 'number' && Number.isFinite(opts.res) && opts.res > 0) params.set('res', String(opts.res))
+  if (opts.regime) params.set('regime', opts.regime)
   const sep = baseUrl.includes('?') ? '&' : '?'
   return `${baseUrl}${sep}${params.toString()}`
 }
@@ -92,8 +101,10 @@ export function createMolVisionBridge(
   const targetOrigin = opts?.targetOrigin ?? '*'
   const hostWin: BridgeHostWindowLike | undefined = opts?.hostWindow ?? (typeof window !== 'undefined' ? window : undefined)
   const listeners = new Set<(msg: BridgeOutboundMessage) => void>()
+  const readyListeners = new Set<(caps: readonly string[]) => void>()
   let ready = false
-  const readyResolvers: Array<() => void> = []
+  let capabilities: readonly string[] = []
+  const readyResolvers: Array<(caps: readonly string[]) => void> = []
 
   const send = (msg: BridgeInboundMessage) => {
     targetWindow.postMessage(msg, targetOrigin)
@@ -106,8 +117,12 @@ export function createMolVisionBridge(
     const outbound = data as BridgeOutboundMessage
     if (outbound.type === 'READY') {
       ready = true
+      capabilities = Array.isArray(outbound.capabilities) ? outbound.capabilities : []
       while (readyResolvers.length > 0) {
-        readyResolvers.shift()?.()
+        readyResolvers.shift()?.(capabilities)
+      }
+      for (const fn of readyListeners) {
+        try { fn(capabilities) } catch { /* ignore */ }
       }
     }
     for (const fn of listeners) {
@@ -119,19 +134,27 @@ export function createMolVisionBridge(
 
   return {
     waitForReady: (timeoutMs = 10_000) => {
-      if (ready) return Promise.resolve()
-      return new Promise<void>((resolve, reject) => {
+      if (ready) return Promise.resolve(capabilities)
+      return new Promise<readonly string[]>((resolve, reject) => {
         const timer = setTimeout(() => {
           reject(new Error(`MolVision Bridge READY handshake timed out after ${timeoutMs}ms`))
         }, timeoutMs)
-        readyResolvers.push(() => {
+        readyResolvers.push((caps) => {
           clearTimeout(timer)
-          resolve()
+          resolve(caps)
         })
       })
     },
+    getCapabilities: () => capabilities,
+    onReady: (handler) => {
+      if (ready) {
+        try { handler(capabilities) } catch { /* ignore */ }
+      }
+      readyListeners.add(handler)
+      return () => { readyListeners.delete(handler) }
+    },
     loadBundle: (bundle) => send({ protocol: BRIDGE_PROTOCOL, type: 'LOAD_BUNDLE', bundle }),
-    runAutoQc: (profile) => send({ protocol: BRIDGE_PROTOCOL, type: 'RUN_AUTO_QC', profile }),
+    runAutoQc: (profile, qcOpts) => send({ protocol: BRIDGE_PROTOCOL, type: 'RUN_AUTO_QC', profile, ...qcOpts }),
     runDiff: (diffOpts) => send({ protocol: BRIDGE_PROTOCOL, type: 'RUN_DIFF', ...diffOpts }),
     setSwipe: (active, split) => send({ protocol: BRIDGE_PROTOCOL, type: 'SET_SWIPE', active, split }),
     setWorkspace: (workspace) => send({ protocol: BRIDGE_PROTOCOL, type: 'SET_WORKSPACE', workspace }),
@@ -144,6 +167,7 @@ export function createMolVisionBridge(
     destroy: () => {
       hostWin?.removeEventListener('message', onMessage)
       listeners.clear()
+      readyListeners.clear()
     },
   }
 }
