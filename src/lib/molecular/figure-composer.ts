@@ -15,6 +15,7 @@ import { LOCRES_PALETTES, type LocResMapData, type LocResPalette } from './locre
 import type { MapFitReport } from './map-store'
 import type { RmsdProfileReport } from './rmsd-profile'
 import type { StabilizingNetworkReport } from './stabilizing-net'
+import type { TrajectoryAnalysisReport } from './trajectory-analysis'
 import type { StructureData } from './parser'
 
 export interface CompositeFigureOptions {
@@ -34,6 +35,8 @@ export interface CompositeFigureOptions {
   stabilizingNet?: StabilizingNetworkReport | null
   /** 若提供 ΔCα 位移 / Cα RMSF 报告，Panel B 渲染构象变化曲线 + Top 开关环柱状图 */
   rmsdReport?: RmsdProfileReport | null
+  /** 若提供 3DVA / 构象系综时间序列报告，Panel B 渲染逐帧 Cα RMSD 与主门控距离曲线 */
+  trajectory?: TrajectoryAnalysisReport | null
   /** 若提供 Cryo-EM Map-to-Model 拟合报告，Panel B 渲染按链 RSCC 分布柱状图 + 5 档直方图 */
   mapFit?: MapFitReport | null
   /** 可选预计算的 MolProbity 空间碰撞与几何质检报告（缺省时自动以 0.4 Å 阈值计算） */
@@ -382,6 +385,40 @@ export function buildCompositeFigureSvg(
 
     panelBContent = parts.join('')
     netSummaryLine = `Total ${net.counts.total} (S–S ${net.counts.disulfide}, Salt ${net.counts.salt_bridge}, π-π ${net.counts.pi_stack}) · Intra ${net.counts.intra} / Inter-chain ${net.counts.inter} · π-π ∥${piPar}/⊥${piT}`
+  } else if (opts.trajectory) {
+    const tr = opts.trajectory
+    panelBTitle = `3DVA Trajectory (${tr.frameCount} Frames)`
+    panels.push(`B: ${panelBTitle}`)
+    const parts: string[] = []
+    const px0 = 696
+    const py0 = 108
+    const pw = 386
+    const ph = 156
+    const yMax = Math.max(2, Math.ceil(tr.maxRmsd * 1.18))
+    const xOf = (f: number) => px0 + (tr.frameCount > 1 ? (f / (tr.frameCount - 1)) * pw : pw / 2)
+    const yOf = (val: number) => py0 + ph - Math.max(0, Math.min(1, val / yMax)) * ph
+    parts.push(`<rect x="${px0}" y="${py0}" width="${pw}" height="${ph}" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>`)
+    for (let i = 0; i <= 4; i++) {
+      const y = py0 + (i / 4) * ph
+      const v = yMax * (1 - i / 4)
+      parts.push(`<line x1="${px0}" y1="${y.toFixed(1)}" x2="${px0 + pw}" y2="${y.toFixed(1)}" stroke="#e2e8f0" stroke-width="0.8"/>`)
+      parts.push(`<text x="${px0 - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" font-size="8.5" fill="#64748b">${v.toFixed(1)}</text>`)
+    }
+    const rmsdPts = tr.rmsdSeries.map((v, f) => `${xOf(f).toFixed(1)},${yOf(v).toFixed(1)}`).join(' ')
+    parts.push(`<polyline fill="none" stroke="#0284c7" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="${rmsdPts}"/>`)
+    parts.push(`<text x="${px0}" y="${py0 + ph + 14}" font-size="8.5" fill="#64748b">Frame 1</text>`)
+    parts.push(`<text x="${px0 + pw}" y="${py0 + ph + 14}" text-anchor="end" font-size="8.5" fill="#64748b">Frame ${tr.frameCount}</text>`)
+    const topMon = tr.customMonitors[0] ?? tr.autoMonitors[0]
+    parts.push(`<rect x="696" y="292" width="386" height="92" rx="6" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>`)
+    parts.push(`<text x="710" y="315" font-size="9.5" font-weight="700" fill="#0f172a">Peak Cα RMSD: ${tr.maxRmsd.toFixed(2)} Å (Frame ${tr.maxRmsdFrame + 1})</text>`)
+    parts.push(`<text x="710" y="337" font-size="9" fill="#475569">Rg Span: ${tr.rgMin.toFixed(2)}–${tr.rgMax.toFixed(2)} Å (Δ${tr.rgDelta.toFixed(2)} Å) · Cα ${tr.caCount}</text>`)
+    if (topMon) {
+      parts.push(`<text x="710" y="359" font-size="9" fill="#047857">Top Gate: ${escapeXml(topMon.label)} · ${topMon.min.toFixed(1)}–${topMon.max.toFixed(1)} Å (Δ${topMon.amplitude.toFixed(1)} Å)</text>`)
+    }
+    if (tr.hasInterChainContacts) {
+      parts.push(`<text x="710" y="377" font-size="8.5" fill="#6d28d9">Inter-chain Contacts (≤${tr.contactThresholdA}Å): ${tr.contactsMin}–${tr.contactsMax}</text>`)
+    }
+    panelBContent = parts.join('')
   } else if (opts.rmsdReport) {
     const r = opts.rmsdReport
     rmsdMode = r.mode

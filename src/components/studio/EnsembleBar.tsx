@@ -1,10 +1,11 @@
 'use client'
 // NMR ensemble 多构象动画播放条（仅当活动结构含 ensemble 数据时显示）
 import { useEffect, useRef, useState } from 'react'
-import { Pause, Play, Repeat, RotateCcw, Spline, Layers, Video } from 'lucide-react'
+import { Pause, Pin, Play, Repeat, RotateCcw, Spline, Layers, Video } from 'lucide-react'
 import { toast } from 'sonner'
 import { useMolStore, dataRegistry } from '@/lib/molecular/store'
 import { useEnsembleStore } from '@/lib/molecular/ensemble-store'
+import { useTrajectoryStore } from '@/lib/molecular/trajectory-analysis'
 import { useMovieStore } from '@/lib/molecular/movie'
 import { useRecordStore } from '@/lib/molecular/record-store'
 import { engineRef } from '@/lib/molecular/store'
@@ -29,6 +30,8 @@ export function EnsembleBar() {
   // movie 时间轴打开时上移让位（底部中心重叠）
   const timelineOpen = useMovieStore(s => s.timelineOpen)
   const recording = useRecordStore(s => s.recording)
+  const trajReport = useTrajectoryStore(s => s.report)
+  const activeMonitorId = useTrajectoryStore(s => s.activeMonitorId)
 
   // 本地拖动状态（拖动中不受引擎帧号回写干扰）
   const [dragging, setDragging] = useState(false)
@@ -193,6 +196,19 @@ export function EnsembleBar() {
         <span className="w-14 shrink-0 text-center font-mono text-[11px] tabular-nums text-muted-foreground">
           {shown + 1} / {total}
         </span>
+        {trajReport && trajReport.structureId === sid && shown < trajReport.frameCount && (() => {
+          const mon = [...trajReport.customMonitors, ...trajReport.autoMonitors].find(m => m.id === activeMonitorId)
+            ?? trajReport.customMonitors[0]
+            ?? trajReport.autoMonitors[0]
+          return (
+            <span
+              className="hidden shrink-0 rounded bg-emerald-500/12 px-1.5 py-0.5 font-mono text-[9.5px] text-emerald-700 dark:text-emerald-300 lg:inline-block"
+              title={mon ? `${mon.label}: ${mon.values[shown].toFixed(2)} Å` : `Cα RMSD ${trajReport.rmsdSeries[shown].toFixed(2)} Å`}
+            >
+              RMSD {trajReport.rmsdSeries[shown].toFixed(1)}Å{mon ? ` · d ${mon.values[shown].toFixed(1)}Å` : ''}
+            </span>
+          )
+        })()}
       </div>
 
       {/* FPS 选择 */}
@@ -246,6 +262,21 @@ export function EnsembleBar() {
         className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-foreground"
       >
         <RotateCcw className="h-3.5 w-3.5" />
+      </button>
+
+      {/* 一键将当前构象帧与定量指标写入 3D Review Pin */}
+      <button
+        onClick={() => {
+          const okPin = useTrajectoryStore.getState().pinFrame(shown)
+          if (okPin) {
+            toast.success(tt({ zh: `已将第 ${shown + 1} 帧写入 3D 评审批注`, en: `Pinned Frame ${shown + 1} to 3D Review` }))
+          }
+        }}
+        aria-label={t({ zh: '将当前帧写入 3D 评审批注', en: 'Pin current frame to 3D Review' })}
+        title={t({ zh: '将当前帧及 RMSD/门控距离写入 3D Review Pin', en: 'Pin current frame & metrics to 3D Review' })}
+        className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-emerald-500/15 hover:text-emerald-600 dark:hover:text-emerald-400"
+      >
+        <Pin className="h-3.5 w-3.5" />
       </button>
 
       {/* 一键录制整轮动画 WebM */}

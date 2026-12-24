@@ -54,6 +54,7 @@ const requiredFiles = [
   'src/lib/molecular/delivery-bundle.ts',
   'src/lib/molecular/bridge-client.ts',
   'src/lib/molecular/embed-mode.ts',
+  'src/lib/molecular/trajectory-analysis.ts',
   'public/bridge-demo.html',
   'public/embed-card-demo.html',
   'src/lib/molecular/commands/types.ts',
@@ -77,6 +78,7 @@ const requiredFiles = [
   'src/components/studio/panels/GlycanSection.tsx',
   'src/components/studio/panels/SarWorkbenchSection.tsx',
   'src/components/studio/panels/RevisionDiffSection.tsx',
+  'src/components/studio/panels/TrajectorySection.tsx',
 ]
 for (const f of requiredFiles) {
   assert(fs.existsSync(path.join(ROOT, f)), `File exists: ${f}`)
@@ -96,6 +98,7 @@ for (const comp of [
   '<ReviewSection />',
   '<SarWorkbenchSection />',
   '<RevisionDiffSection />',
+  '<TrajectorySection />',
 ]) {
   assert(analysisPanel.includes(comp), `AnalysisPanel mounts ${comp}`)
 }
@@ -132,7 +135,7 @@ assert(leftPanelTs.includes('WORKSPACE_PRESETS') && analysisPanel.includes('isAn
 // 3. CLI 命令与 Agent 白名单一致性校验（含拆分后的 commands/ 子模块）
 const commandsTs = (read('src/lib/molecular/commands.ts') || '') + '\n' + (read('src/lib/molecular/commands/v5-analysis.ts') || '')
 const routeTs = read('src/app/api/agent/route.ts') || ''
-const expectedHeads = ['locres', 'conservation', 'cxc', 'pml', 'report', 'clip', 'antibody', 'cdr', 'matrix', 'water', 'metal', 'docking', 'glycans', 'pin', 'review', 'qscore', 'workspace', 'mapfilter', 'sar', 'autoqc', 'diff', 'embed']
+const expectedHeads = ['locres', 'conservation', 'cxc', 'pml', 'report', 'clip', 'antibody', 'cdr', 'matrix', 'water', 'metal', 'docking', 'glycans', 'pin', 'review', 'qscore', 'workspace', 'mapfilter', 'sar', 'autoqc', 'diff', 'embed', 'traj']
 for (const h of expectedHeads) {
   assert(commandsTs.includes(`'${h}'`), `commands modules handle '${h}'`)
   assert(routeTs.includes(`'${h}'`), `route.ts KNOWN_CMD_HEADS includes '${h}'`)

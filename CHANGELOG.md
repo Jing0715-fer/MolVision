@@ -2,6 +2,18 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [6.5.0] — 2026-12-24
+
+Adds a **3DVA / Conformational Ensemble Time-Series Workbench (`traj`)** with synchronized interactive curves, automatic gate/hinge discovery, inter-chain contact tracking, 1-click keyframe 3D Review pins, and publication SVG/CSV export — still with zero extra npm dependencies.
+
+### Deterministic 3DVA Trajectory Engine & Interactive Time-Series Panel (v6.5-A)
+- **Trajectory Analytics & Auto-Gate Discovery (`trajectory-analysis.ts`, `trajectory-analysis.test.ts`)**: computes per-frame Cα RMSD, Radius of Gyration ($R_g$), per-residue RMSF, Top-3 non-redundant high-amplitude gate/hinge residue pairs (`Auto-Gate`), custom residue-pair distance monitors (`A:142` / `B:85` / `A:142@CA`), multi-chain interface contact time-series ($N_c(t)$ at 8.0 Å / 4.5 Å), deduplicated auto-keyframes (`Start`, `Peak RMSD`, `Peak Opening`, `Min Contacts`, `End`), plus light/dark vector SVG and per-frame CSV export.
+- **Bidirectional 3D Scrubbing Panel & Presets (`TrajectorySection.tsx`, `AnalysisPanel.tsx`, `workspace-preset.ts`)**: registers module #19 (`trajectory`) in `Full Studio` and `Cryo-EM QC` presets; renders an interactive SVG chart (`RMSD / Rg`, `Gate Dist`, `Contacts`) with a live playhead synced to `useEnsembleStore.frame` where clicking or dragging along the curve scrubs the 3D conformation in real time, plus 1-click keyframe jump and 3D Review Pin creation.
+
+### EnsembleBar Live Telemetry, `traj` CLI & Figure Composer Integration (v6.5-B)
+- **Playback Bar Telemetry & 1-Click Frame Pin (`EnsembleBar.tsx`)**: displays live per-frame Cα RMSD & primary gate distance badge alongside a 1-click **Pin Current Frame** button without affecting 60fps playback.
+- **`traj` CLI, Figure Composer Panel B & Smoke Guard (`commands/v5-analysis.ts`, `route.ts`, `figure-composer.ts`, `smoke-v5.mjs`)**: adds `traj [analyze|dist|frame|pin|export]` to CLI & Agent whitelist, adds an optional `trajectory` curve channel to `figure-composer.ts` Panel B for publication 4-panel SVGs, and extends `smoke-v5.mjs` to guard the new files, panel mount, and `traj` command head.
+
 ## [6.4.0] — 2026-12-24
 
 Adds a **minimalist embeddable 3D card mode (`?embed=card`)** so external scientific reports, LIMS dashboards, Target-Eval detail pages, and notebooks can embed live interactive 3D MolVision viewports and Base A | Head B swipe-curtain comparisons with a single `<iframe>` — still with zero extra npm dependencies.

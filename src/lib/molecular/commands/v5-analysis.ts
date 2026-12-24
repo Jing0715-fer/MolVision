@@ -25,6 +25,7 @@ import { useAutoQcStore, type AutoQcProfile } from '../auto-qc'
 import { useRevisionDiffStore } from '../revision-diff'
 import { useEmbedStore } from '../embed-mode'
 import { buildEmbedCardUrl, buildEmbedIframeSnippet } from '../bridge-client'
+import { buildTrajectoryCsv, buildTrajectorySvg, useTrajectoryStore } from '../trajectory-analysis'
 import { useLocResStore, type LocResPalette } from '../locres'
 import {
   computeConservationReport,
@@ -699,6 +700,111 @@ export function tryRunV5AnalysisCommand(ctx: CommandContext): boolean {
       void navigator.clipboard.writeText(snippet)
     }
     ok(tt({ zh: `已生成并复制 <iframe> 嵌入卡片代码：${url}`, en: `Copied <iframe> embed card snippet: ${url}` }))
+    return true
+  }
+
+  if (cmd === 'traj') {
+    const sub = (parts[1] ?? 'analyze').toLowerCase()
+    const store = useTrajectoryStore.getState()
+    if (sub === 'dist' || sub === 'monitor') {
+      const a = parts[2]
+      const b = parts[3]
+      if (!a || !b) {
+        err(tt({ zh: '用法：traj dist A:142 B:85', en: 'Usage: traj dist A:142 B:85' }))
+        return true
+      }
+      const res = store.addDistanceMonitor(a, b)
+      if (!res.ok || !res.report) {
+        err(res.error ?? tt({ zh: '添加距离监控失败', en: 'Failed to add distance monitor' }))
+        return true
+      }
+      const mon = res.report.customMonitors[res.report.customMonitors.length - 1]
+      ok(tt({
+        zh: `已监控 ${mon.label}：${mon.min.toFixed(2)}–${mon.max.toFixed(2)} Å（振幅 Δ${mon.amplitude.toFixed(2)} Å，最大张开在第 ${mon.maxFrame + 1} 帧）`,
+        en: `Tracking ${mon.label}: ${mon.min.toFixed(2)}–${mon.max.toFixed(2)} Å (Δ${mon.amplitude.toFixed(2)} Å, peak at Frame ${mon.maxFrame + 1})`,
+      }))
+      return true
+    }
+    if (sub === 'frame' || sub === 'goto') {
+      const rep = store.report ?? store.analyze()
+      if (!rep) {
+        err(tt({ zh: '当前未加载多构象/轨迹结构', en: 'No multi-frame ensemble loaded' }))
+        return true
+      }
+      const n = Number(parts[2])
+      if (!Number.isFinite(n) || n < 1 || n > rep.frameCount) {
+        err(tt({ zh: `帧号应在 1–${rep.frameCount} 之间`, en: `Frame must be between 1 and ${rep.frameCount}` }))
+        return true
+      }
+      const f = Math.round(n) - 1
+      store.jumpToFrame(f)
+      ok(tt({
+        zh: `已跳转至 Frame ${f + 1}/${rep.frameCount}：RMSD ${rep.rmsdSeries[f].toFixed(2)} Å · Rg ${rep.rgSeries[f].toFixed(2)} Å`,
+        en: `Jumped to Frame ${f + 1}/${rep.frameCount}: RMSD ${rep.rmsdSeries[f].toFixed(2)} Å · Rg ${rep.rgSeries[f].toFixed(2)} Å`,
+      }))
+      return true
+    }
+    if (sub === 'pin') {
+      const rep = store.report ?? store.analyze()
+      if (!rep) {
+        err(tt({ zh: '当前未加载多构象/轨迹结构', en: 'No multi-frame ensemble loaded' }))
+        return true
+      }
+      const n = parts[2] ? Number(parts[2]) - 1 : undefined
+      const targetFrame = n !== undefined && Number.isFinite(n)
+        ? Math.max(0, Math.min(Math.round(n), rep.frameCount - 1))
+        : rep.maxRmsdFrame
+      store.pinFrame(targetFrame)
+      ok(tt({
+        zh: `已将 Frame ${targetFrame + 1} 写入 3D Review Pin（RMSD ${rep.rmsdSeries[targetFrame].toFixed(2)} Å）`,
+        en: `Pinned Frame ${targetFrame + 1} to 3D Review (RMSD ${rep.rmsdSeries[targetFrame].toFixed(2)} Å)`,
+      }))
+      return true
+    }
+    if (sub === 'export') {
+      const rep = store.report ?? store.analyze()
+      if (!rep) {
+        err(tt({ zh: '当前未加载多构象/轨迹结构', en: 'No multi-frame ensemble loaded' }))
+        return true
+      }
+      const fmt = (parts[2] ?? 'svg').toLowerCase()
+      if (fmt === 'csv') {
+        const csv = buildTrajectoryCsv(rep)
+        if (typeof document !== 'undefined') {
+          const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+          const url = URL.createObjectURL(blob)
+          const a = document.createElement('a')
+          a.href = url
+          a.download = `${rep.structureName}-trajectory.csv`
+          a.click()
+          setTimeout(() => URL.revokeObjectURL(url), 4000)
+        }
+        ok(tt({ zh: `已导出 ${rep.frameCount} 帧轨迹 CSV 数据表`, en: `Exported ${rep.frameCount}-frame trajectory CSV` }))
+        return true
+      }
+      const svg = buildTrajectorySvg(rep, { mode: store.chartMode })
+      if (typeof document !== 'undefined') {
+        const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' })
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = `${rep.structureName}-trajectory.svg`
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(url), 4000)
+      }
+      ok(tt({ zh: `已导出 ${rep.frameCount} 帧轨迹矢量 SVG 图`, en: `Exported ${rep.frameCount}-frame trajectory SVG` }))
+      return true
+    }
+    const rep = store.analyze()
+    if (!rep) {
+      err(tt({ zh: '当前未加载含多构象/轨迹的结构（请加载多 MODEL PDB/mmCIF 或先执行 morph）', en: 'No multi-frame ensemble loaded (load a multi-MODEL structure or run morph first)' }))
+      return true
+    }
+    const topGate = rep.autoMonitors[0]
+    ok(tt({
+      zh: `3DVA 构象时间序列分析完成（${rep.frameCount} 帧，${rep.computedMs} ms）：峰值 RMSD ${rep.maxRmsd.toFixed(2)} Å（F${rep.maxRmsdFrame + 1}）· ΔRg ${rep.rgDelta.toFixed(2)} Å${topGate ? ` · 自动门控 ${topGate.label} Δ${topGate.amplitude.toFixed(2)} Å` : ''}`,
+      en: `3DVA trajectory ready (${rep.frameCount} frames, ${rep.computedMs} ms): Peak RMSD ${rep.maxRmsd.toFixed(2)} Å (F${rep.maxRmsdFrame + 1}) · ΔRg ${rep.rgDelta.toFixed(2)} Å${topGate ? ` · Top gate ${topGate.label} Δ${topGate.amplitude.toFixed(2)} Å` : ''}`,
+    }))
     return true
   }
 
