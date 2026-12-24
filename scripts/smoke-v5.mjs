@@ -48,6 +48,7 @@ const requiredFiles = [
   'src/lib/molecular/map-filter.ts',
   'src/lib/molecular/bridge.ts',
   'src/lib/molecular/sar-workbench.ts',
+  'src/lib/molecular/auto-qc.ts',
   'public/bridge-demo.html',
   'src/lib/molecular/commands/types.ts',
   'src/lib/molecular/commands/v5-analysis.ts',
@@ -109,16 +110,18 @@ const qscoreTs = read('src/lib/molecular/qscore.ts') || ''
 const multiCompareTs = read('src/lib/molecular/multi-compare.ts') || ''
 const leftPanelTs = read('src/components/studio/LeftPanel.tsx') || ''
 const sarTs = read('src/lib/molecular/sar-workbench.ts') || ''
+const bridgeTs = read('src/lib/molecular/bridge.ts') || ''
 assert(workerPoolTs.includes("'qscore-pearson'") && workerPoolTs.includes("'rmsd-pairwise'") && workerPoolTs.includes("'sar-ifp'"), 'worker-pool.ts registers qscore-pearson, rmsd-pairwise & sar-ifp kernels')
 assert(qscoreTs.includes("runWorkerKernel") && qscoreTs.includes("'qscore-pearson'"), 'qscore.ts offloads shell correlation to WebWorker pool')
 assert(multiCompareTs.includes("runWorkerKernel") && multiCompareTs.includes("'rmsd-pairwise'"), 'multi-compare.ts offloads pairwise Kabsch RMSD to WebWorker pool')
 assert(sarTs.includes("runWorkerKernel") && sarTs.includes("'sar-ifp'"), 'sar-workbench.ts offloads batch IFP to WebWorker pool')
+assert(bridgeTs.includes("'RUN_AUTO_QC'") && bridgeTs.includes("'AUTO_QC_COMPLETED'") && bridgeTs.includes("sp.get('autoqc')"), 'v6.1-B bridge.ts wires RUN_AUTO_QC, AUTO_QC_COMPLETED & ?autoqc= bootstrap')
 assert(leftPanelTs.includes('WORKSPACE_PRESETS') && analysisPanel.includes('isAnalysisSectionVisible'), 'v5.9 workspace presets wired in LeftPanel & AnalysisPanel')
 
 // 3. CLI 命令与 Agent 白名单一致性校验（含拆分后的 commands/ 子模块）
 const commandsTs = (read('src/lib/molecular/commands.ts') || '') + '\n' + (read('src/lib/molecular/commands/v5-analysis.ts') || '')
 const routeTs = read('src/app/api/agent/route.ts') || ''
-const expectedHeads = ['locres', 'conservation', 'cxc', 'pml', 'report', 'clip', 'antibody', 'cdr', 'matrix', 'water', 'metal', 'docking', 'glycans', 'pin', 'review', 'qscore', 'workspace', 'mapfilter', 'sar']
+const expectedHeads = ['locres', 'conservation', 'cxc', 'pml', 'report', 'clip', 'antibody', 'cdr', 'matrix', 'water', 'metal', 'docking', 'glycans', 'pin', 'review', 'qscore', 'workspace', 'mapfilter', 'sar', 'autoqc']
 for (const h of expectedHeads) {
   assert(commandsTs.includes(`'${h}'`), `commands modules handle '${h}'`)
   assert(routeTs.includes(`'${h}'`), `route.ts KNOWN_CMD_HEADS includes '${h}'`)

@@ -2,6 +2,18 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [6.1.0] — 2026-12-24
+
+Adds a **zero-backend deterministic Auto-QC preflight engine (`autoqc`)** with **Top-5 Draft 3D evidence pins**, extends **`molvision-bridge/v1`** with `?autoqc=` / `RUN_AUTO_QC` / `AUTO_QC_COMPLETED` bidirectional receipts, and adds **automatic `.sdf` SD-tag activity extraction (`IC50` / `pIC50` / `DockingScore`)** for the MedChem SAR workbench plus an **opt-in AI suggestion draft** button — still with zero extra npm dependencies.
+
+### Deterministic Auto-QC & Draft 3D Evidence Pins (v6.1-A)
+- **Draft Review Pins & Human Confirmation (`annotations.ts`, `ReviewSection.tsx`, `AnnotationOverlay.tsx`)**: adds `draft?: boolean`, `source?: 'manual' | 'autoqc' | 'ai-draft'`, `metrics`, `addDraftPinAt`, `promoteDraft`, and `clearAutoQcDrafts` (backward-compatible with `localStorage` and `.molvision-review.json`); renders dashed `D#` 3D pin badges and a 1-click **Confirm** button so Auto-QC findings never auto-sign-off.
+- **Zero-Backend Auto-QC Orchestrator (`auto-qc.ts`, `commands/v5-analysis.ts`, `route.ts`, `auto-qc.test.ts`, `smoke-v5.mjs`)**: runs deterministic `cryoem` (Clashscore, `cis-nonPro`, Ramachandran, Q-score dangling sidechains / low-Q / unmodeled density peaks) and `medchem` (metal geometry, docking clashes, SAR Activity Cliff) pipelines, outputs a strict numeric `AutoQcReceiptV1` (`pass | warn | fail`), hard-caps to **Top-5** deduplicated high-confidence Draft pins, and registers `autoqc [cryoem|medchem|clear|export]`.
+
+### Bridge Auto-QC Receipts & SDF SD-Tag Activity Parsing (v6.1-B/C)
+- **Bidirectional Bridge Receipts (`bridge.ts`, `public/bridge-demo.html`)**: adds `autoQc` to `MolVisionBundleV1`, `?autoqc=cryoem|medchem` URL bootstrap, inbound `RUN_AUTO_QC`, and automatic outbound `AUTO_QC_COMPLETED` receipts (plus `draft`/`source` metadata on `PIN_CREATED`); upgrades `public/bridge-demo.html` with Auto-QC triggers and a live receipt summary card.
+- **Automatic `.sdf` SD-Tag Extraction & Opt-In AI Draft (`docking.ts`, `sar-workbench.ts`, `ReviewSection.tsx`)**: extracts `DockingScore`/`Affinity`, `IC50` (with nM/µM/mM conversion and automatic `pIC50` derivation), and `pIC50`/`pKi` tags directly from `.sdf` files into `DockingPose` and the SAR workbench without manual CSV pasting; adds a default-off **Optional: AI-assisted suggestion draft** button in `ReviewSection` that never alters the deterministic `pass/warn/fail` verdict.
+
 ## [6.0.0] — 2026-12-24
 
 Turns MolVision into an **embeddable structural-biology hub** and **multi-ligand MedChem SAR workbench** — adding the **`MolVisionBundleV1` data contract & bidirectional URL / `postMessage` Bridge (`molvision-bridge/v1`)** for direct integration with external LIMS/FEP/SPA platforms, plus a **WebWorker-accelerated Multi-Ligand SAR IFP Matrix, Conserved Water Displacement & Activity Cliff Workbench (`sar`)** — still with zero extra npm dependencies.

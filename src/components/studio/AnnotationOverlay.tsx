@@ -18,6 +18,7 @@ interface ProjectedPin {
   anchorLabel: string
   category: AnnotationCategory
   status: 'open' | 'resolved'
+  draft?: boolean
   active: boolean
 }
 
@@ -76,6 +77,7 @@ export function AnnotationOverlay() {
               anchorLabel: a.anchorLabel,
               category: a.category,
               status: a.status,
+              draft: !!a.draft,
               active: a.id === activePinId,
             })
           }
@@ -150,17 +152,18 @@ export function AnnotationOverlay() {
               flyToPin(p.id)
             }}
             style={{ transform: `translate(${p.x}px, ${p.y}px) translate(-50%, -50%)` }}
-            title={`#${p.num} ${p.title} (${p.anchorLabel})`}
+            title={`#${p.num}${p.draft ? ' [Draft]' : ''} ${p.title} (${p.anchorLabel})`}
             className={cn(
               'group pointer-events-auto absolute left-0 top-0 flex h-6 w-6 items-center justify-center rounded-full border-2 font-mono text-[10px] font-bold shadow-md transition-transform hover:scale-115',
               CAT_RING[p.category],
+              p.draft && 'border-dashed opacity-85',
               p.status === 'resolved' && 'opacity-50 grayscale',
               p.active && 'scale-120 ring-2 ring-white ring-offset-1 ring-offset-slate-900',
             )}
           >
-            {p.num}
-            <span className="pointer-events-none absolute left-7 top-1/2 hidden max-w-[180px] -translate-y-1/2 truncate whitespace-nowrap rounded bg-slate-900/90 px-2 py-0.5 text-[10px] font-medium text-white shadow group-hover:block">
-              {p.title}
+            {p.draft ? `D${p.num}` : p.num}
+            <span className="pointer-events-none absolute left-7 top-1/2 hidden max-w-[200px] -translate-y-1/2 truncate whitespace-nowrap rounded bg-slate-900/90 px-2 py-0.5 text-[10px] font-medium text-white shadow group-hover:block">
+              {p.draft ? `[Draft] ${p.title}` : p.title}
             </span>
           </button>
         ))}

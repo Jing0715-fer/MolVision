@@ -25,6 +25,7 @@ import {
   type AnnotationCategory,
   type AnnotationSeverity,
 } from '@/lib/molecular/annotations'
+import { useAutoQcStore, type AutoQcProfile } from '@/lib/molecular/auto-qc'
 import { copyReviewShareLinkToClipboard } from '@/lib/molecular/share-link'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
@@ -50,6 +51,8 @@ export function ReviewSection() {
   const setReviewMode = useAnnotationStore((s) => s.setReviewMode)
   const setAuthorName = useAnnotationStore((s) => s.setAuthorName)
   const addPinFromCurrent = useAnnotationStore((s) => s.addPinFromCurrent)
+  const promoteDraft = useAnnotationStore((s) => s.promoteDraft)
+  const clearAutoQcDrafts = useAnnotationStore((s) => s.clearAutoQcDrafts)
   const toggleResolve = useAnnotationStore((s) => s.toggleResolve)
   const addReply = useAnnotationStore((s) => s.addReply)
   const removePin = useAnnotationStore((s) => s.removePin)
@@ -57,6 +60,10 @@ export function ReviewSection() {
   const remapPinsToActiveStructure = useAnnotationStore((s) => s.remapPinsToActiveStructure)
   const exportReviewPackage = useAnnotationStore((s) => s.exportReviewPackage)
   const importReviewPackage = useAnnotationStore((s) => s.importReviewPackage)
+  const autoQcRunning = useAutoQcStore((s) => s.running)
+  const autoQcReceipt = useAutoQcStore((s) => s.receipt)
+  const runAutoQcProfile = useAutoQcStore((s) => s.run)
+  const clearAutoQc = useAutoQcStore((s) => s.clear)
 
   const [open, setOpen] = useState(false)
   const [filter, setFilter] = useState<'all' | 'open' | 'resolved'>('all')
@@ -66,6 +73,7 @@ export function ReviewSection() {
   const [severity, setSeverity] = useState<AnnotationSeverity>('P1')
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({})
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
+  const [aiPolishing, setAiPolishing] = useState(false)
   const importRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -73,7 +81,59 @@ export function ReviewSection() {
   }, [hydrate])
 
   const openCount = annotations.filter((a) => a.status === 'open').length
+  const draftCount = annotations.filter((a) => a.draft).length
   const filtered = annotations.filter((a) => (filter === 'all' ? true : a.status === filter))
+
+  const handleAutoQc = async (profile: AutoQcProfile) => {
+    if (!activeId || autoQcRunning) return
+    setOpen(true)
+    const rep = await runAutoQcProfile(profile)
+    if (!rep) {
+      setStatusMsg(t({ zh: '请先加载结构再运行 Auto-QC 预检', en: 'Load a structure before running Auto-QC' }))
+      return
+    }
+    setStatusMsg(
+      t({
+        zh: `Auto-QC (${profile}) 完成：${rep.verdict.toUpperCase()} · 写入 ${rep.topIssues.length}/${rep.totalDetected} 条 Draft 证据钉（${rep.ms} ms）`,
+        en: `Auto-QC (${profile}) done: ${rep.verdict.toUpperCase()} · pinned ${rep.topIssues.length}/${rep.totalDetected} Draft pins (${rep.ms} ms)`,
+      }),
+    )
+  }
+
+  /** v6.1-C：默认关闭的可选 AI 润色建议草稿（强制标注 AI-assisted draft，绝不修改确定性 pass/warn/fail 判定） */
+  const handleAiDraftNote = async () => {
+    if (!autoQcReceipt || autoQcReceipt.topIssues.length === 0 || aiPolishing) return
+    setAiPolishing(true)
+    try {
+      const topLines = autoQcReceipt.topIssues
+        .map((i, idx) => `${idx + 1}. [${i.severity}] ${i.title} @ ${i.anchorLabel} (${JSON.stringify(i.metrics)})`)
+        .join('\n')
+      const prompt = `Summarize concise next-step refinement or MedChem actions (max 3 bullets, no commands) for these deterministic ${autoQcReceipt.profile} Auto-QC findings on ${autoQcReceipt.structureName} (verdict=${autoQcReceipt.verdict}):\n${topLines}`
+      const res = await fetch('/api/agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt, scene: `Auto-QC (${autoQcReceipt.profile}): ${autoQcReceipt.structureName}` }),
+      })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const json = (await res.json()) as { reply?: string; message?: string; error?: string }
+      const text = (json.reply || json.message || '').trim()
+      if (!text) throw new Error(json.error || 'Empty AI response')
+      addPinFromCurrent({
+        title: t({ zh: `[AI 草稿] ${autoQcReceipt.profile} 修改建议`, en: `[AI Draft] ${autoQcReceipt.profile} Suggestions` }),
+        body: `[AI-assisted draft · does not alter ${autoQcReceipt.verdict.toUpperCase()} verdict]\n${text}`,
+        category: 'refine',
+        severity: 'info',
+        draft: true,
+        source: 'ai-draft',
+        author: 'AI Draft',
+      })
+      setStatusMsg(t({ zh: '已生成 AI 润色建议草稿（不改变确定性判定）', en: 'Generated AI-assisted draft note (deterministic verdict unchanged)' }))
+    } catch (e) {
+      setStatusMsg(t({ zh: `AI 润色跳过：未配置可用模型（${e instanceof Error ? e.message : String(e)}）`, en: `AI draft skipped: no configured model (${e instanceof Error ? e.message : String(e)})` }))
+    } finally {
+      setAiPolishing(false)
+    }
+  }
 
   const handleAdd = () => {
     if (!activeId) return
@@ -237,6 +297,73 @@ export function ReviewSection() {
 
       {open && (
         <div className="mt-2.5 space-y-2">
+          {/* v6.1 确定性 Auto-QC 预检栏（Top-5 Draft 证据钉，不自动签核） */}
+          <div className="space-y-1 rounded-md border border-border/60 bg-muted/20 p-2">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[9.5px] font-medium text-muted-foreground">
+                {t({ zh: 'Auto-QC 确定性预检 (Top-5 Draft)', en: 'Auto-QC Preflight (Top-5 Drafts)' })}
+              </span>
+              {autoQcReceipt && (
+                <span
+                  className={cn(
+                    'rounded px-1.5 py-0.2 font-mono text-[8.5px] font-semibold uppercase',
+                    autoQcReceipt.verdict === 'pass'
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : autoQcReceipt.verdict === 'warn'
+                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        : 'bg-rose-500/15 text-rose-700 dark:text-rose-300',
+                  )}
+                >
+                  {autoQcReceipt.verdict} · {autoQcReceipt.topIssues.length}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                disabled={!activeId || autoQcRunning}
+                onClick={() => void handleAutoQc('cryoem')}
+                className="flex-1 rounded border border-border/60 bg-background px-1.5 py-1 text-[9.5px] font-medium text-foreground/90 transition hover:border-primary/50 hover:text-primary disabled:opacity-40"
+              >
+                {autoQcRunning ? t({ zh: '预检中…', en: 'Running…' }) : t({ zh: 'Cryo-EM 预检', en: 'Cryo-EM QC' })}
+              </button>
+              <button
+                type="button"
+                disabled={!activeId || autoQcRunning}
+                onClick={() => void handleAutoQc('medchem')}
+                className="flex-1 rounded border border-border/60 bg-background px-1.5 py-1 text-[9.5px] font-medium text-foreground/90 transition hover:border-primary/50 hover:text-primary disabled:opacity-40"
+              >
+                {autoQcRunning ? t({ zh: '预检中…', en: 'Running…' }) : t({ zh: '药化 SAR 预检', en: 'MedChem QC' })}
+              </button>
+              {draftCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const n = clearAutoQcDrafts()
+                    clearAutoQc()
+                    setStatusMsg(t({ zh: `已清除 ${n} 条 Auto-QC 草稿便签`, en: `Cleared ${n} Auto-QC draft pins` }))
+                  }}
+                  title={t({ zh: '清除全部 Auto-QC 草稿便签', en: 'Clear all Auto-QC draft pins' })}
+                  className="rounded border border-border/60 px-1.5 py-1 text-[9.5px] text-muted-foreground transition hover:border-rose-500/50 hover:text-rose-500"
+                >
+                  {t({ zh: `清草稿(${draftCount})`, en: `Clear(${draftCount})` })}
+                </button>
+              )}
+            </div>
+            {autoQcReceipt && autoQcReceipt.topIssues.length > 0 && (
+              <button
+                type="button"
+                disabled={aiPolishing}
+                onClick={() => void handleAiDraftNote()}
+                className="w-full rounded border border-dashed border-border/70 bg-background/60 px-2 py-0.5 text-[9px] text-muted-foreground transition hover:border-primary/50 hover:text-primary disabled:opacity-40"
+              >
+                {aiPolishing
+                  ? t({ zh: 'AI 生成建议草稿中…', en: 'Generating AI draft…' })
+                  : t({ zh: '可选：AI 润色修改建议草稿（不改判定）', en: 'Optional: AI-assisted suggestion draft (verdict unchanged)' })}
+              </button>
+            )}
+          </div>
+
           {/* 新建便签表单 */}
           <div className="space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-2">
             <div className="flex gap-1">
@@ -345,7 +472,8 @@ export function ReviewSection() {
                   key={a.id}
                   className={cn(
                     'rounded border bg-background/70 p-2 transition',
-                    isAct ? 'border-rose-500/60 ring-1 ring-rose-500/30' : 'border-border/60',
+                    a.draft && 'border-dashed border-amber-500/60 bg-amber-500/5',
+                    isAct ? 'border-rose-500/60 ring-1 ring-rose-500/30' : !a.draft && 'border-border/60',
                     a.status === 'resolved' && 'opacity-70',
                   )}
                 >
@@ -361,6 +489,11 @@ export function ReviewSection() {
                         <span className="truncate">{a.title}</span>
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[8.5px]">
+                        {a.draft && (
+                          <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1 py-0.2 font-mono font-semibold text-amber-700 dark:text-amber-300">
+                            {t({ zh: '草稿', en: 'Draft' })}
+                          </span>
+                        )}
                         <span className={cn('rounded px-1 py-0.2 font-medium', CAT_BADGE[a.category].cls)}>
                           {t(CAT_BADGE[a.category])}
                         </span>
@@ -387,6 +520,16 @@ export function ReviewSection() {
                     </button>
 
                     <div className="flex items-center gap-0.5">
+                      {a.draft && (
+                        <button
+                          type="button"
+                          onClick={() => promoteDraft(a.id)}
+                          title={t({ zh: '确认该 Auto-QC 草稿并转为正式待解决批注', en: 'Confirm Auto-QC draft into open review pin' })}
+                          className="rounded border border-amber-500/40 bg-amber-500/10 px-1 py-0.5 text-[8.5px] font-medium text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                        >
+                          {t({ zh: '确认', en: 'Confirm' })}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => toggleResolve(a.id)}

@@ -20,6 +20,7 @@ import { analyzeGlycans, useGlycanStore } from '../glycans'
 import { useAnnotationStore } from '../annotations'
 import { useQScoreStore } from '../qscore'
 import { buildSarCsv, useSarWorkbenchStore } from '../sar-workbench'
+import { useAutoQcStore, type AutoQcProfile } from '../auto-qc'
 import { useLocResStore, type LocResPalette } from '../locres'
 import {
   computeConservationReport,
@@ -540,6 +541,42 @@ export function tryRunV5AnalysisCommand(ctx: CommandContext): boolean {
       }))
     })
     ok(tt({ zh: '正在通过 WebWorker 计算药化多配体 SAR IFP 矩阵…', en: 'Computing MedChem SAR IFP matrix in WebWorker…' }))
+    return true
+  }
+
+  if (cmd === 'autoqc') {
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    const qc = useAutoQcStore.getState()
+    if (arg1 === 'clear' || arg1 === 'off' || arg1 === 'reset') {
+      qc.clear()
+      ok(tt({ zh: '已清除 Auto-QC 预检结果与草稿态 3D 便签', en: 'Cleared Auto-QC receipt & draft 3D pins' }))
+      return true
+    }
+    if (arg1 === 'export') {
+      if (!qc.receipt) {
+        err(tt({ zh: '尚未生成 Auto-QC 回执——请先运行 autoqc cryoem 或 autoqc medchem', en: 'No Auto-QC receipt yet — run "autoqc cryoem" or "autoqc medchem" first' }))
+        return true
+      }
+      downloadTextFile(
+        `molvision-autoqc-${qc.receipt.profile}-${new Date().toISOString().slice(0, 10)}.json`,
+        JSON.stringify(qc.receipt, null, 2),
+        'application/json;charset=utf-8',
+      )
+      ok(tt({ zh: `已导出 Auto-QC 结构化回执 JSON（${qc.receipt.verdict.toUpperCase()} · Top-${qc.receipt.topIssues.length}）`, en: `Exported Auto-QC receipt JSON (${qc.receipt.verdict.toUpperCase()} · Top-${qc.receipt.topIssues.length})` }))
+      return true
+    }
+    const profile: AutoQcProfile = arg1 === 'medchem' || arg1 === 'sar' ? 'medchem' : 'cryoem'
+    void qc.run(profile).then((rep) => {
+      if (!rep) {
+        err(tt({ zh: '请先加载结构再运行 autoqc 预检', en: 'Load a structure before running autoqc' }))
+        return
+      }
+      ok(tt({
+        zh: `Auto-QC (${rep.profile}) 完成：${rep.verdict.toUpperCase()} · 写入 ${rep.topIssues.length}/${rep.totalDetected} 条 Draft 证据钉（${rep.ms} ms）· 可用 autoqc export`,
+        en: `Auto-QC (${rep.profile}) done: ${rep.verdict.toUpperCase()} · pinned ${rep.topIssues.length}/${rep.totalDetected} Draft pins (${rep.ms} ms) · use autoqc export`,
+      }))
+    })
+    ok(tt({ zh: `正在运行确定性 Auto-QC (${profile}) 预检…`, en: `Running deterministic Auto-QC (${profile})…` }))
     return true
   }
 

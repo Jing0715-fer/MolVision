@@ -200,6 +200,8 @@ export async function computeSarMatrix(activityCsv = ''): Promise<SarReport | nu
     structureId?: string
     poseIndex?: number
     affinityKcal: number | null
+    sdIc50nM?: number | null
+    sdPic50?: number | null
     coords: Float32Array
     elements: string[]
   }> = []
@@ -226,6 +228,8 @@ export async function computeSarMatrix(activityCsv = ''): Promise<SarReport | nu
         source: 'docking',
         poseIndex: p.index,
         affinityKcal: p.affinityKcal,
+        sdIc50nM: p.ic50nM ?? null,
+        sdPic50: p.pIC50 ?? null,
         coords,
         elements,
       })
@@ -404,8 +408,8 @@ export async function computeSarMatrix(activityCsv = ''): Promise<SarReport | nu
       structureId: lig.structureId,
       poseIndex: lig.poseIndex,
       affinityKcal: lig.affinityKcal,
-      ic50nM: act?.ic50nM ?? null,
-      pIC50: act?.pIC50 ?? null,
+      ic50nM: act?.ic50nM ?? lig.sdIc50nM ?? null,
+      pIC50: act?.pIC50 ?? lig.sdPic50 ?? null,
       totalInteractions,
       hbondCount,
       halogenCount,

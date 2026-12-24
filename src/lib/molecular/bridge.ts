@@ -5,6 +5,7 @@ import { fetchAndLoadEmdbMap, loadMapBuffer } from './map-load'
 import { dataRegistry, engineRef, useMolStore } from './store'
 import { evaluateSelection } from './selection'
 import { useAnnotationStore, type AnnotationSeverity, type ReviewAnnotation } from './annotations'
+import { useAutoQcStore, type AutoQcProfile, type AutoQcReceiptV1 } from './auto-qc'
 import { parseWorkspacePreset, useWorkspacePresetStore } from './workspace-preset'
 
 export const BRIDGE_PROTOCOL = 'molvision-bridge/v1' as const
@@ -44,6 +45,8 @@ export interface BundleInitialPin {
 export interface MolVisionBundleV1 {
   version: 1
   workspace?: 'all' | 'cryoem' | 'medchem' | 'antibody' | 'review'
+  /** v6.1-B：载入完成后自动运行确定性 Auto-QC 预检并回传 AUTO_QC_COMPLETED 回执 */
+  autoQc?: AutoQcProfile
   receptor: BundleReceptor
   densityMap?: BundleDensityMap
   ligands?: BundleLigand[]
@@ -60,12 +63,14 @@ export type BridgeInboundMessage =
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'FOCUS_TARGET'; selection: string; structureName?: string }
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'SET_WORKSPACE'; workspace: string }
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'TOGGLE_LIGANDS'; visibleIds: string[] }
+  | { protocol: typeof BRIDGE_PROTOCOL; type: 'RUN_AUTO_QC'; profile: AutoQcProfile }
 
 export type BridgeOutboundMessage =
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'READY'; version: 1 }
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'BUNDLE_LOADED'; ok: boolean; receptorName: string; ligandCount: number; pinCount: number; error?: string }
-  | { protocol: typeof BRIDGE_PROTOCOL; type: 'PIN_CREATED'; pin: Pick<ReviewAnnotation, 'id' | 'title' | 'body' | 'anchorLabel' | 'anchorPos' | 'severity' | 'status' | 'createdAt'> }
+  | { protocol: typeof BRIDGE_PROTOCOL; type: 'PIN_CREATED'; pin: Pick<ReviewAnnotation, 'id' | 'title' | 'body' | 'anchorLabel' | 'anchorPos' | 'severity' | 'status' | 'draft' | 'source' | 'createdAt'> }
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'SAR_NOTE_EXPORTED'; payload: unknown }
+  | { protocol: typeof BRIDGE_PROTOCOL; type: 'AUTO_QC_COMPLETED'; receipt: AutoQcReceiptV1; meta?: MolVisionBundleV1['meta'] | null }
 
 const ALLOWED_ORIGINS_KEY = 'molvision-bridge-allowed-origins'
 let lastBundleMeta: MolVisionBundleV1['meta'] | null = null
@@ -105,6 +110,19 @@ export function getActiveBridgeMeta(): MolVisionBundleV1['meta'] | null {
 /** 供 v6.0-B/C SAR 工作台回传结构化评估矩阵至宿主系统 */
 export function emitSarExportToHost(payload: unknown): void {
   postToHost({ protocol: BRIDGE_PROTOCOL, type: 'SAR_NOTE_EXPORTED', payload })
+}
+
+/** 供 v6.1-B 回传确定性 Auto-QC 结构化回执至宿主系统 */
+export function emitAutoQcReceiptToHost(receipt: AutoQcReceiptV1): void {
+  postToHost({ protocol: BRIDGE_PROTOCOL, type: 'AUTO_QC_COMPLETED', receipt, meta: lastBundleMeta })
+}
+
+export function parseAutoQcProfile(raw: string | null | undefined): AutoQcProfile | null {
+  if (!raw) return null
+  const k = raw.trim().toLowerCase()
+  if (k === 'cryoem' || k === 'cryo-em' || k === 'em' || k === 'qc') return 'cryoem'
+  if (k === 'medchem' || k === 'sar' || k === 'drug' || k === 'ligand') return 'medchem'
+  return null
 }
 
 function mapSeverity(sev?: BundleInitialPin['severity']): AnnotationSeverity {
@@ -241,6 +259,10 @@ export async function applyMolVisionBundle(bundle: MolVisionBundleV1): Promise<{
       ligandCount,
       pinCount,
     })
+
+    if (bundle.autoQc) {
+      await useAutoQcStore.getState().run(bundle.autoQc)
+    }
     return { ok: true, ligandCount, pinCount }
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e)
@@ -300,6 +322,12 @@ function handleInboundMessage(ev: MessageEvent): void {
     for (const [ligId, structId] of activeLigandMap.entries()) {
       st.setStructureVisible(structId, visibleSet.has(ligId))
     }
+    return
+  }
+
+  if (msg.type === 'RUN_AUTO_QC') {
+    const profile = parseAutoQcProfile(msg.profile)
+    if (profile) void useAutoQcStore.getState().run(profile)
   }
 }
 
@@ -329,6 +357,8 @@ export function initMolVisionBridge(): () => void {
             anchorPos: a.anchorPos,
             severity: a.severity,
             status: a.status,
+            draft: a.draft,
+            source: a.source,
             createdAt: a.createdAt,
           },
         })
@@ -337,23 +367,46 @@ export function initMolVisionBridge(): () => void {
     lastPinIds = new Set(state.annotations.map((a) => a.id))
   })
 
-  // 启动时消费 URL ?bundle=<url> 或 ?bundle64=<base64-json>
+  // 监听 Auto-QC 完成并自动向宿主回传结构化回执
+  let lastReceiptTs: string | null = useAutoQcStore.getState().receipt?.generatedAt ?? null
+  const unsubAutoQc = useAutoQcStore.subscribe((state) => {
+    const rep = state.receipt
+    if (rep && rep.generatedAt !== lastReceiptTs) {
+      lastReceiptTs = rep.generatedAt
+      emitAutoQcReceiptToHost(rep)
+    }
+  })
+
+  // 启动时消费 URL ?bundle=<url> / ?bundle64=<base64-json> 与可选 ?autoqc=cryoem|medchem
   void (async () => {
     try {
       const sp = new URLSearchParams(window.location.search)
       const bundleUrl = sp.get('bundle')
       const bundle64 = sp.get('bundle64')
+      const urlAutoQc = parseAutoQcProfile(sp.get('autoqc'))
+      let bundleApplied = false
       if (bundle64) {
         const jsonText = decodeURIComponent(escape(atob(bundle64)))
         const parsed = parseMolVisionBundle(jsonText)
-        if (parsed.ok) await applyMolVisionBundle(parsed.bundle)
+        if (parsed.ok) {
+          const b = urlAutoQc && !parsed.bundle.autoQc ? { ...parsed.bundle, autoQc: urlAutoQc } : parsed.bundle
+          await applyMolVisionBundle(b)
+          bundleApplied = true
+        }
       } else if (bundleUrl) {
         const res = await fetch(bundleUrl)
         if (res.ok) {
           const text = await res.text()
           const parsed = parseMolVisionBundle(text)
-          if (parsed.ok) await applyMolVisionBundle(parsed.bundle)
+          if (parsed.ok) {
+            const b = urlAutoQc && !parsed.bundle.autoQc ? { ...parsed.bundle, autoQc: urlAutoQc } : parsed.bundle
+            await applyMolVisionBundle(b)
+            bundleApplied = true
+          }
         }
+      }
+      if (!bundleApplied && urlAutoQc && useMolStore.getState().activeId) {
+        await useAutoQcStore.getState().run(urlAutoQc)
       }
     } catch {
       // 忽略无效外部参数，保持正常启动
@@ -365,6 +418,7 @@ export function initMolVisionBridge(): () => void {
   return () => {
     window.removeEventListener('message', handleInboundMessage)
     unsubAnn()
+    unsubAutoQc()
     bridgeMounted = false
   }
 }

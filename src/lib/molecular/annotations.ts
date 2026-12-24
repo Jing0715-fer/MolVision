@@ -4,6 +4,7 @@ import { dataRegistry, engineRef, useMolStore } from './store'
 
 export type AnnotationCategory = 'issue' | 'refine' | 'hotspot' | 'approved'
 export type AnnotationSeverity = 'P0' | 'P1' | 'info'
+export type AnnotationSource = 'manual' | 'autoqc' | 'ai-draft'
 
 export interface AnnotationReply {
   id: string
@@ -49,6 +50,10 @@ export interface ReviewAnnotation {
   category: AnnotationCategory
   severity: AnnotationSeverity
   status: 'open' | 'resolved'
+  /** v6.1 Auto-QC 草稿态标记：必须经人工确认（Promote）后才转为正式待解决批注 */
+  draft?: boolean
+  source?: AnnotationSource
+  metrics?: Record<string, number | string>
   author: string
   createdAt: string
   camera: CameraSnapshot | null
@@ -200,7 +205,27 @@ interface AnnotationState {
     category?: AnnotationCategory
     severity?: AnnotationSeverity
     author?: string
+    draft?: boolean
+    source?: AnnotationSource
+    metrics?: Record<string, number | string>
   }) => ReviewAnnotation | null
+  addDraftPinAt: (input: {
+    structureId: string
+    structureName: string
+    anchorLabel: string
+    anchorPos: [number, number, number]
+    anchorBfactor?: number
+    atomIndices: number[]
+    title: string
+    body: string
+    category?: AnnotationCategory
+    severity?: AnnotationSeverity
+    source?: AnnotationSource
+    metrics?: Record<string, number | string>
+    author?: string
+  }) => ReviewAnnotation
+  promoteDraft: (id: string) => void
+  clearAutoQcDrafts: () => number
   toggleResolve: (id: string) => void
   addReply: (id: string, text: string, author?: string) => void
   removePin: (id: string) => void
@@ -237,7 +262,7 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
     set({ annotations: list, showPins: true, activePinId: list[0]?.id ?? null })
   },
 
-  addPinFromCurrent: ({ title, body = '', category = 'issue', severity = 'P1', author }) => {
+  addPinFromCurrent: ({ title, body = '', category = 'issue', severity = 'P1', author, draft = false, source = 'manual', metrics }) => {
     const anchor = resolveCurrentAnchor()
     if (!anchor) return null
     const eng = engineRef.current
@@ -265,6 +290,9 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
       category,
       severity,
       status: 'open',
+      ...(draft ? { draft: true } : {}),
+      source,
+      ...(metrics ? { metrics } : {}),
       author: (author || get().authorName || 'Reviewer').trim(),
       createdAt: nowIso(),
       camera: cam,
@@ -278,9 +306,71 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
     return pin
   },
 
+  addDraftPinAt: ({ structureId, structureName, anchorLabel, anchorPos, anchorBfactor, atomIndices, title, body, category = 'issue', severity = 'P1', source = 'autoqc', metrics, author = 'Auto-QC' }) => {
+    const eng = engineRef.current
+    const st = useMolStore.getState()
+    const cam = eng ? (eng.getCameraState() as CameraSnapshot) : null
+    const thumbnail = captureMiniThumbnail()
+    const slabSnapshot: SlabSnapshot = {
+      slab: st.settings.slab,
+      slabThickness: st.settings.slabThickness,
+      slabOffset: st.settings.slabOffset,
+      slabAxis: st.settings.slabAxis,
+      slabInvert: st.settings.slabInvert,
+      slabCap: st.settings.slabCap,
+    }
+    const pin: ReviewAnnotation = {
+      id: makeId(),
+      structureId,
+      structureName,
+      anchorLabel,
+      anchorPos,
+      anchorBfactor,
+      atomIndices: atomIndices.slice(0, 200),
+      title: title.trim() || anchorLabel,
+      body: body.trim(),
+      category,
+      severity,
+      status: 'open',
+      draft: true,
+      source,
+      ...(metrics ? { metrics } : {}),
+      author,
+      createdAt: nowIso(),
+      camera: cam,
+      slabSnapshot,
+      thumbnail,
+      replies: [],
+    }
+    const next = [...get().annotations, pin]
+    persist(next)
+    set({ annotations: next, showPins: true })
+    return pin
+  },
+
+  promoteDraft: (id) => {
+    const next = get().annotations.map((a) =>
+      a.id === id ? { ...a, draft: false } : a,
+    )
+    persist(next)
+    set({ annotations: next })
+  },
+
+  clearAutoQcDrafts: () => {
+    const prev = get().annotations
+    const next = prev.filter((a) => !(a.draft && a.source === 'autoqc'))
+    const removed = prev.length - next.length
+    if (removed > 0) {
+      persist(next)
+      const activeStillExists = next.some((a) => a.id === get().activePinId)
+      set({ annotations: next, activePinId: activeStillExists ? get().activePinId : null })
+    }
+    return removed
+  },
+
   toggleResolve: (id) => {
     const next = get().annotations.map((a) =>
-      a.id === id ? { ...a, status: (a.status === 'open' ? 'resolved' : 'open') as 'open' | 'resolved' } : a,
+      a.id === id ? { ...a, draft: false, status: (a.status === 'open' ? 'resolved' : 'open') as 'open' | 'resolved' } : a,
     )
     persist(next)
     set({ annotations: next })

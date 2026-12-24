@@ -15,6 +15,10 @@ export interface DockingPose {
   index: number
   title: string
   affinityKcal: number | null
+  /** v6.1-C：从 .sdf 属性标签自动解析的活性值（nM / pIC50）与原始 SD 标签字典 */
+  ic50nM?: number | null
+  pIC50?: number | null
+  sdProps?: Record<string, string>
   rmsdToFirst: number
   atoms: DockingAtom[]
   bonds: Array<[number, number]>
@@ -39,9 +43,58 @@ function inferBondsByDistance(atoms: DockingAtom[]): Array<[number, number]> {
   return bonds
 }
 
-function parseSdf(text: string): Array<{ title: string; affinityKcal: number | null; atoms: DockingAtom[]; bonds: Array<[number, number]> }> {
+/** v6.1-C：解析单个 SDF 分子块中的 > <TAG> 属性，自动识别 DockingScore/Affinity、IC50(nM/uM) 与 pIC50/pKi */
+export function extractSdfProperties(lines: string[], startIdx = 0): {
+  affinityKcal: number | null
+  ic50nM: number | null
+  pIC50: number | null
+  sdProps: Record<string, string>
+} {
+  let affinityKcal: number | null = null
+  let ic50nM: number | null = null
+  let pIC50: number | null = null
+  const sdProps: Record<string, string> = {}
+
+  for (let li = startIdx; li < lines.length - 1; li++) {
+    const m = lines[li].match(/^>\s*<([^>]+)>/)
+    if (!m) continue
+    const tagName = m[1].trim()
+    const rawVal = (lines[li + 1] ?? '').trim()
+    if (!rawVal) continue
+    sdProps[tagName] = rawVal
+    const num = parseFloat(rawVal.replace(/^[<>~≈=\s]+/, ''))
+    if (!Number.isFinite(num)) continue
+
+    if (affinityKcal === null && /(score|affinity|vina|energy|kcal|docking|glide|smina)/i.test(tagName)) {
+      affinityKcal = Math.round(num * 100) / 100
+    } else if (pIC50 === null && /(pic50|pki|pkd|pec50)/i.test(tagName)) {
+      pIC50 = Number(num.toFixed(2))
+    } else if (ic50nM === null && /(ic50|ec50|\bki\b|\bkd\b)/i.test(tagName) && num > 0) {
+      let nM = num
+      if (/(um|µm|μm)/i.test(tagName) || /(um|µm|μm)/i.test(rawVal)) nM = num * 1000
+      else if (/mm/i.test(tagName) || /mm/i.test(rawVal)) nM = num * 1e6
+      ic50nM = Number(nM.toFixed(3))
+    }
+  }
+  if (pIC50 === null && ic50nM !== null && ic50nM > 0) {
+    pIC50 = Number((9 - Math.log10(ic50nM)).toFixed(2))
+  }
+  return { affinityKcal, ic50nM, pIC50, sdProps }
+}
+
+interface RawParsedPose {
+  title: string
+  affinityKcal: number | null
+  ic50nM?: number | null
+  pIC50?: number | null
+  sdProps?: Record<string, string>
+  atoms: DockingAtom[]
+  bonds: Array<[number, number]>
+}
+
+function parseSdf(text: string): RawParsedPose[] {
   const blocks = text.split(/\$\$\$\$/).map((b) => b.trim()).filter(Boolean)
-  const out: Array<{ title: string; affinityKcal: number | null; atoms: DockingAtom[]; bonds: Array<[number, number]> }> = []
+  const out: RawParsedPose[] = []
   for (let bi = 0; bi < blocks.length; bi++) {
     const lines = blocks[bi].split(/\r?\n/)
     if (lines.length < 5) continue
@@ -71,21 +124,18 @@ function parseSdf(text: string): Array<{ title: string; affinityKcal: number | n
       if (a1 >= 0 && a2 >= 0 && a1 < atoms.length && a2 < atoms.length) bonds.push([a1, a2])
     }
 
-    // 读取打分属性标签（Vina / Glide / Gnina / Smina 常见字段）
-    let affinityKcal: number | null = null
-    for (let li = bondStart; li < lines.length - 1; li++) {
-      const tag = lines[li]
-      if (/^>\s*<.*(score|affinity|vina|energy|kcal|docking).*>/i.test(tag)) {
-        const val = parseFloat((lines[li + 1] ?? '').trim())
-        if (Number.isFinite(val)) {
-          affinityKcal = Math.round(val * 100) / 100
-          break
-        }
-      }
-    }
+    const props = extractSdfProperties(lines, bondStart)
 
     if (atoms.length > 0) {
-      out.push({ title, affinityKcal, atoms, bonds: bonds.length > 0 ? bonds : inferBondsByDistance(atoms) })
+      out.push({
+        title,
+        affinityKcal: props.affinityKcal,
+        ic50nM: props.ic50nM,
+        pIC50: props.pIC50,
+        sdProps: Object.keys(props.sdProps).length > 0 ? props.sdProps : undefined,
+        atoms,
+        bonds: bonds.length > 0 ? bonds : inferBondsByDistance(atoms),
+      })
     }
   }
   return out
@@ -186,7 +236,7 @@ function heavyRmsd(a: DockingAtom[], b: DockingAtom[]): number {
 
 /** 针对当前受体结构实时评分单个对接位姿的氢键、疏水接触与空间碰撞 */
 export function scorePoseAgainstReceptor(
-  raw: { title: string; affinityKcal: number | null; atoms: DockingAtom[]; bonds: Array<[number, number]> },
+  raw: RawParsedPose,
   index: number,
   refAtoms: DockingAtom[],
   receptor: StructureData | null,
@@ -242,6 +292,9 @@ export function scorePoseAgainstReceptor(
     index,
     title: raw.title,
     affinityKcal: raw.affinityKcal,
+    ...(raw.ic50nM !== undefined ? { ic50nM: raw.ic50nM } : {}),
+    ...(raw.pIC50 !== undefined ? { pIC50: raw.pIC50 } : {}),
+    ...(raw.sdProps ? { sdProps: raw.sdProps } : {}),
     rmsdToFirst: index === 0 ? 0 : heavyRmsd(raw.atoms, refAtoms),
     atoms: raw.atoms,
     bonds: raw.bonds,
