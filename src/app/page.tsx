@@ -18,6 +18,7 @@ import { HistoryDialog } from '@/components/studio/HistoryDialog'
 import { CommandPalette } from '@/components/studio/CommandPalette'
 import { AgentPanel } from '@/components/studio/AgentPanel'
 import { ViewportHUD } from '@/components/studio/ViewportHUD'
+import { AnnotationOverlay } from '@/components/studio/AnnotationOverlay'
 import { useMolStore } from '@/lib/molecular/store'
 import { consumeShareLinkOnBoot } from '@/lib/molecular/share-link'
 import { useI18n } from '@/i18n'
@@ -62,6 +63,7 @@ export default function Home() {
                 <MolViewer />
                 {/* 取景器 OSD 读数：活动结构 · 原子数 · 主表示法（相机取景框信息条，不拦截交互） */}
                 <ViewportHUD />
+                <AnnotationOverlay />
                 {/* 仪器取景框：四角刻度线（签名细节，不拦截交互） */}
                 <div aria-hidden className="pointer-events-none absolute inset-0 z-10">
                   <span className="corner-tick tl" />

@@ -5,13 +5,15 @@
 // - 交互式 2D 热图：悬停十字准星读数 + 鼠标拖拽框选对角/非对角区块
 // - 与 3D 视口 & 底部 SequenceBar 实时联动：框选即高亮选中，支持聚焦 3D、单/双色结构域染色、自动划域与 PNG 导出
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { BookmarkPlus, Crosshair, Download, Grid3x3, Loader2, Palette, Sparkles, Upload } from 'lucide-react'
+import { BookmarkPlus, Cpu, Crosshair, Download, Grid3x3, Loader2, MapPin, Palette, Sparkles, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { dataRegistry, engineRef, useMolStore } from '@/lib/molecular/store'
+import { useAnnotationStore } from '@/lib/molecular/annotations'
 import {
-  blockMeanPae, computeChainInterfacePae, detectAlphaFoldAccession, detectPaeDomains,
-  extractPaeChains, fetchPaeForAccession, getCachedPae, paeColorRgb, PAE_DOMAIN_PALETTE,
-  parsePaeJson, setCachedPae, subscribePaeCache, type PaeDomain, type PaeMatrix,
+  blockMeanPae, computeChainInterfacePae, computeStructurePlddtSummary, detectAlphaFoldAccession,
+  detectPaeDomainsAsync, estimateConfidenceFromPae, extractPaeChains, fetchPaeForAccession,
+  getCachedPae, paeColorRgb, PAE_DOMAIN_PALETTE, parseConfidenceJson, parsePaeTextAsync,
+  setCachedPae, subscribePaeCache, type PaeChainInterfaceStat, type PaeDomain, type PaeMatrix,
 } from '@/lib/molecular/pae'
 import { downloadDataUrl } from '@/lib/molecular/image-export'
 import { buildCompositeFigureSvg } from '@/lib/molecular/figure-composer'
@@ -71,6 +73,14 @@ export function PaeMatrixSection() {
   const chainInterfaces = useMemo(
     () => (pae && chainSpans.length >= 2 ? computeChainInterfacePae(pae, chainSpans) : []),
     [pae, chainSpans],
+  )
+  const plddtSummary = useMemo(
+    () => (data && polymerResidues.length ? computeStructurePlddtSummary(data, polymerResidues) : null),
+    [data, polymerResidues],
+  )
+  const effectiveConfidence = useMemo(
+    () => (!pae ? null : pae.confidence ?? estimateConfidenceFromPae(pae, structureChainIds)),
+    [pae, structureChainIds],
   )
   const chainLabelAt = (idx: number): string => {
     if (chainSpans.length < 2) return ''
@@ -298,31 +308,120 @@ export function PaeMatrixSection() {
     }
   }
 
-  const handleUpload = async (file: File) => {
-    if (!activeId) return
+  const handleUploadFiles = async (fileList: FileList) => {
+    if (!activeId || fileList.length === 0) return
+    setLoading(true)
+    setError(null)
     try {
-      const text = await file.text()
-      const json = JSON.parse(text) as unknown
-      const mat = parsePaeJson(json, file.name.replace(/\.json$/i, ''))
-      setCachedPae(activeId, mat)
-      setPae(mat)
-      setBox(null)
-      setDomains([])
-      setError(null)
-      toast.success(tt({ zh: `已导入本地 PAE（${mat.length}×${mat.length}）`, en: `Imported local PAE (${mat.length}×${mat.length})` }))
+      let nextPae: PaeMatrix | null = pae
+      let mergedConf: ReturnType<typeof parseConfidenceJson> = null
+      let loadedPae = false
+      for (const file of Array.from(fileList)) {
+        const text = await file.text()
+        const lower = file.name.toLowerCase()
+        // 优先尝试独立置信度文件（AF3 summary_confidences.json / Boltz confidence_*.json）
+        if (lower.includes('summary_confidence') || lower.includes('confidence_') || lower.includes('scores')) {
+          try {
+            const c = parseConfidenceJson(JSON.parse(text) as unknown)
+            if (c) { mergedConf = c; continue }
+          } catch { /* 继续按 PAE 解析 */ }
+        }
+        try {
+          const mat = await parsePaeTextAsync(text, file.name.replace(/\.json$/i, ''), structureChainIds)
+          nextPae = mat
+          loadedPae = true
+        } catch (paeErr) {
+          const c = parseConfidenceJson(JSON.parse(text) as unknown)
+          if (c) {
+            mergedConf = c
+          } else {
+            throw paeErr
+          }
+        }
+      }
+      if (nextPae && mergedConf) {
+        nextPae = { ...nextPae, confidence: mergedConf }
+      }
+      if (!nextPae) {
+        throw new Error(tt({ zh: '请先加载 PAE 矩阵文件（或与 summary_confidences.json 一起上传）', en: 'Load a PAE JSON first (or upload together with summary_confidences.json)' }))
+      }
+      setCachedPae(activeId, nextPae)
+      setPae(nextPae)
+      if (loadedPae) { setBox(null); setDomains([]) }
+      const modeTag = nextPae.computedInWorker ? ` · Worker ${nextPae.parseMs ?? 0}ms` : ''
+      toast.success(tt({
+        zh: loadedPae
+          ? `已导入 PAE（${nextPae.length}×${nextPae.length}${modeTag}）${mergedConf ? ' + 置信度摘要' : ''}`
+          : `已合并 AF3/Boltz 置信度摘要（ipTM ${mergedConf?.iptm?.toFixed(2) ?? '—'} · pTM ${mergedConf?.ptm.toFixed(2) ?? '—'}）`,
+        en: loadedPae
+          ? `Imported PAE (${nextPae.length}×${nextPae.length}${modeTag})${mergedConf ? ' + confidence summary' : ''}`
+          : `Merged AF3/Boltz confidence summary (ipTM ${mergedConf?.iptm?.toFixed(2) ?? '—'} · pTM ${mergedConf?.ptm.toFixed(2) ?? '—'})`,
+      }))
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : tt({ zh: 'PAE JSON 解析失败', en: 'Failed to parse PAE JSON' }))
+      toast.error(e instanceof Error ? e.message : tt({ zh: 'PAE / 置信度 JSON 解析失败', en: 'Failed to parse PAE / confidence JSON' }))
+    } finally {
+      setLoading(false)
     }
   }
 
-  const handleAutoDomains = () => {
+  const handleAutoDomains = async () => {
     if (!pae) return
-    const found = detectPaeDomains(pae, 6.5, Math.min(22, Math.max(10, Math.floor(pae.length * 0.08))))
-    setDomains(found)
-    if (!found.length) {
-      toast.info(tt({ zh: '未检测到明显的低误差刚性域（整体可能较柔性）', en: 'No compact low-PAE domains detected' }))
-    } else {
-      toast.success(tt({ zh: `自动识别 ${found.length} 个低误差结构域`, en: `Detected ${found.length} compact low-PAE domain(s)` }))
+    setLoading(true)
+    try {
+      const res = await detectPaeDomainsAsync(pae, 6.5, Math.min(22, Math.max(10, Math.floor(pae.length * 0.08))))
+      setDomains(res.domains)
+      if (!res.domains.length) {
+        toast.info(tt({ zh: '未检测到明显的低误差刚性域（整体可能较柔性）', en: 'No compact low-PAE domains detected' }))
+      } else {
+        toast.success(tt({
+          zh: `自动识别 ${res.domains.length} 个低误差结构域（${res.inWorker ? 'Worker' : 'Main'} · ${res.elapsedMs}ms）`,
+          en: `Detected ${res.domains.length} compact low-PAE domain(s) (${res.inWorker ? 'Worker' : 'Main'} · ${res.elapsedMs}ms)`,
+        }))
+      }
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const pinBoxToReview = () => {
+    if (!activeId || !box || !boxStats) return
+    selectBoxIn3D(box)
+    const sel = useMolStore.getState().selection
+    if (sel.structureId && sel.indices.length) {
+      engineRef.current?.fitView([{ structureId: sel.structureId, indices: sel.indices }])}
+    const spanLabel = boxStats.isDiagonal
+      ? `Domain ${boxStats.loR + 1}-${boxStats.hiR + 1}`
+      : `PAE ${boxStats.loR + 1}-${boxStats.hiR + 1} × ${boxStats.loC + 1}-${boxStats.hiC + 1}`
+    const category = boxStats.mean >= 15 ? 'issue' : boxStats.mean < 5 ? 'hotspot' : 'refine'
+    const severity = boxStats.mean >= 15 ? 'P0' : boxStats.mean >= 8 ? 'P1' : 'info'
+    const pin = useAnnotationStore.getState().addPinFromCurrent({
+      title: `${spanLabel} (PAE ${boxStats.mean.toFixed(1)}Å)`,
+      body: `AF3/PAE mean=${boxStats.mean.toFixed(1)} Å${boxStats.localPlddt !== null ? ` · local pLDDT=${boxStats.localPlddt.toFixed(1)}` : ''}`,
+      category,
+      severity,
+    })
+    if (pin) {
+      toast.success(tt({ zh: `已钉入 3D 评审便签：${spanLabel}`, en: `Pinned PAE region to 3D Review: ${spanLabel}` }))
+    }
+  }
+
+  const pinInterfaceToReview = (item: PaeChainInterfaceStat) => {
+    if (!activeId) return
+    const next = { r1: item.spanA.start, r2: item.spanA.end, c1: item.spanB.start, c2: item.spanB.end }
+    setBox(next)
+    selectBoxIn3D(next)
+    const sel = useMolStore.getState().selection
+    if (sel.structureId && sel.indices.length) {
+      engineRef.current?.fitView([{ structureId: sel.structureId, indices: sel.indices }])
+    }
+    const pin = useAnnotationStore.getState().addPinFromCurrent({
+      title: `Interface ${item.chainA}↔${item.chainB} (ipAE ${item.interfacePae.toFixed(1)}Å)`,
+      body: `ipAE=${item.interfacePae.toFixed(1)} Å · minPAE=${item.minPae.toFixed(1)} Å${item.iptm != null ? ` · ipTM=${item.iptm.toFixed(2)}` : ''} · <10Å=${item.lowErrorPct}%`,
+      category: item.confidence === 'low' ? 'issue' : item.confidence === 'high' ? 'approved' : 'refine',
+      severity: item.confidence === 'low' ? 'P0' : item.confidence === 'medium' ? 'P1' : 'info',
+    })
+    if (pin) {
+      toast.success(tt({ zh: `已将界面 ${item.chainA}↔${item.chainB} 钉入 3D 评审`, en: `Pinned interface ${item.chainA}↔${item.chainB} to 3D Review` }))
     }
   }
 
@@ -444,18 +543,25 @@ export function PaeMatrixSection() {
     toast.success(tt({ zh: '已导出 4 面板 PAE 出版级矢量图（SVG）', en: 'Exported 4-panel PAE publication SVG' }))
   }
 
-  // 当前框选统计
+  // 当前框选统计（含区域局部 pLDDT 均值）
   const boxStats = useMemo(() => {
     if (!pae || !box) return null
     const loR = Math.min(box.r1, box.r2), hiR = Math.max(box.r1, box.r2)
     const loC = Math.min(box.c1, box.c2), hiC = Math.max(box.c1, box.c2)
     const mean = blockMeanPae(pae, loR, hiR, loC, hiC)
-    // 判断是否为对角块（行、列重叠 > 50%）
     const overlap = Math.max(0, Math.min(hiR, hiC) - Math.max(loR, loC) + 1)
     const minSpan = Math.min(hiR - loR + 1, hiC - loC + 1)
     const isDiagonal = overlap / Math.max(1, minSpan) > 0.5
-    return { loR, hiR, loC, hiC, mean, isDiagonal }
-  }, [pae, box])
+    let localPlddt: number | null = null
+    if (data && polymerResidues.length) {
+      const resSet = new Set<number>()
+      for (let k = loR; k <= Math.min(hiR, polymerResidues.length - 1); k++) resSet.add(polymerResidues[k])
+      for (let k = loC; k <= Math.min(hiC, polymerResidues.length - 1); k++) resSet.add(polymerResidues[k])
+      const sub = computeStructurePlddtSummary(data, Array.from(resSet))
+      localPlddt = sub?.mean ?? null
+    }
+    return { loR, hiR, loC, hiC, mean, isDiagonal, localPlddt }
+  }, [pae, box, data, polymerResidues])
 
   if (!activeId || !data) return null
 
@@ -464,10 +570,19 @@ export function PaeMatrixSection() {
       <div className="flex items-center justify-between gap-1.5">
         <SectionTitle className="mb-0 flex items-center gap-1.5">
           <Grid3x3 className="h-3 w-3 text-emerald-500" />
-          {t({ zh: 'AlphaFold PAE 结构域矩阵', en: 'AlphaFold PAE domain matrix' })}
+          {t({ zh: 'AF3 / Boltz / PAE 评估台', en: 'AF3 / Boltz / PAE Workbench' })}
         </SectionTitle>
         {pae && (
           <div className="flex items-center gap-1">
+            {pae.computedInWorker && (
+              <span
+                title={t({ zh: '由 WebWorker 后台线程零阻塞解析', en: 'Parsed off-thread in WebWorker pool' })}
+                className="flex items-center gap-0.5 rounded bg-violet-500/12 px-1 py-0.5 font-mono text-[8.5px] font-semibold text-violet-600 dark:text-violet-300"
+              >
+                <Cpu className="h-2.5 w-2.5" />
+                {pae.parseMs ?? 0}ms
+              </span>
+            )}
             {chainSpans.length >= 2 && (
               <span className="rounded bg-sky-500/12 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-sky-600 dark:text-sky-400">
                 {t({ zh: `${chainSpans.length} 链`, en: `${chainSpans.length} chains` })}
@@ -501,7 +616,7 @@ export function PaeMatrixSection() {
           type="button"
           onClick={() => fileRef.current?.click()}
           className="flex h-7 shrink-0 items-center gap-1 rounded-md border border-border bg-background px-2 text-[10px] font-medium text-muted-foreground transition hover:bg-accent hover:text-foreground"
-          title={t({ zh: '上传本地 AlphaFold2 / AF3 / ColabFold PAE JSON', en: 'Upload local AlphaFold2 / AF3 / ColabFold PAE JSON' })}
+          title={t({ zh: '上传本地 AF3 / Boltz / Chai-1 / AF2 PAE JSON（可多选同时导入 summary_confidences.json）', en: 'Upload AF3 / Boltz / Chai-1 / AF2 PAE JSON (multi-select supported with summary_confidences.json)' })}
         >
           <Upload className="h-3 w-3" />
           JSON
@@ -510,10 +625,10 @@ export function PaeMatrixSection() {
           ref={fileRef}
           type="file"
           accept=".json"
+          multiple
           className="hidden"
           onChange={e => {
-            const f = e.target.files?.[0]
-            if (f) void handleUpload(f)
+            if (e.target.files?.length) void handleUploadFiles(e.target.files)
             e.target.value = ''
           }}
         />
@@ -536,6 +651,50 @@ export function PaeMatrixSection() {
 
       {pae && (
         <div className="space-y-2 rounded-lg border border-border/80 bg-muted/20 p-2">
+          {/* AF3 / Boltz / Chai-1 置信度 KPI 条 + pLDDT 分布条 */}
+          {effectiveConfidence && (
+            <div className="space-y-1.5 rounded-md border border-border/70 bg-background/80 p-1.5">
+              <div className="grid grid-cols-4 gap-1 text-center">
+                <div className="rounded bg-muted/40 px-1 py-1">
+                  <div className="text-[8px] uppercase text-muted-foreground">Rank</div>
+                  <div className="font-mono text-[10.5px] font-bold text-foreground">{effectiveConfidence.rankingScore.toFixed(2)}</div>
+                </div>
+                <div className="rounded bg-muted/40 px-1 py-1">
+                  <div className="text-[8px] uppercase text-muted-foreground">ipTM</div>
+                  <div className={`font-mono text-[10.5px] font-bold ${effectiveConfidence.iptm === null ? 'text-muted-foreground' : effectiveConfidence.iptm >= 0.75 ? 'text-emerald-600 dark:text-emerald-400' : effectiveConfidence.iptm >= 0.5 ? 'text-amber-600 dark:text-amber-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                    {effectiveConfidence.iptm !== null ? effectiveConfidence.iptm.toFixed(2) : '—'}
+                  </div>
+                </div>
+                <div className="rounded bg-muted/40 px-1 py-1">
+                  <div className="text-[8px] uppercase text-muted-foreground">pTM</div>
+                  <div className="font-mono text-[10.5px] font-bold text-foreground">{effectiveConfidence.ptm.toFixed(2)}</div>
+                </div>
+                <div className="rounded bg-muted/40 px-1 py-1">
+                  <div className="text-[8px] uppercase text-muted-foreground">pLDDT</div>
+                  <div className="font-mono text-[10.5px] font-bold text-sky-600 dark:text-sky-400">
+                    {plddtSummary ? plddtSummary.mean.toFixed(1) : '—'}
+                  </div>
+                </div>
+              </div>
+              {plddtSummary && (
+                <div className="space-y-0.5">
+                  <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                    <div style={{ width: `${plddtSummary.veryHighPct}%`, backgroundColor: '#0053d6' }} title={`>90: ${plddtSummary.veryHighPct}%`} />
+                    <div style={{ width: `${plddtSummary.confidentPct}%`, backgroundColor: '#65cbf3' }} title={`70-90: ${plddtSummary.confidentPct}%`} />
+                    <div style={{ width: `${plddtSummary.lowPct}%`, backgroundColor: '#ffdb13' }} title={`50-70: ${plddtSummary.lowPct}%`} />
+                    <div style={{ width: `${plddtSummary.veryLowPct}%`, backgroundColor: '#ff7d45' }} title={`<50: ${plddtSummary.veryLowPct}%`} />
+                  </div>
+                  <div className="flex items-center justify-between text-[8px] text-muted-foreground">
+                    <span>&gt;90: {plddtSummary.veryHighPct}% · 70–90: {plddtSummary.confidentPct}%</span>
+                    <span className="font-mono">
+                      {effectiveConfidence.estimated ? t({ zh: 'PAE估算', en: 'Est.' }) : effectiveConfidence.sourceKind.toUpperCase()}
+                      {effectiveConfidence.hasClash ? ' · Clash!' : ''}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
           {/* 热图画布 + 色标 */}
           <div className="flex flex-col items-center">
             <canvas
@@ -597,17 +756,24 @@ export function PaeMatrixSection() {
                     ? t({ zh: `结构域 ${boxStats.loR + 1}–${boxStats.hiR + 1}`, en: `Domain ${boxStats.loR + 1}–${boxStats.hiR + 1}` })
                     : `${boxStats.loR + 1}–${boxStats.hiR + 1} × ${boxStats.loC + 1}–${boxStats.hiC + 1}`}
                 </span>
-                <span
-                  className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold ${
-                    boxStats.mean < 5
-                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                      : boxStats.mean < 15
-                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                        : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                  }`}
-                >
-                  PAE {boxStats.mean.toFixed(1)} Å
-                </span>
+                <div className="flex items-center gap-1">
+                  {boxStats.localPlddt !== null && (
+                    <span className="rounded bg-sky-500/15 px-1 py-0.5 font-mono text-[8.5px] font-semibold text-sky-700 dark:text-sky-300">
+                      pLDDT {boxStats.localPlddt.toFixed(0)}
+                    </span>
+                  )}
+                  <span
+                    className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold ${
+                      boxStats.mean < 5
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                        : boxStats.mean < 15
+                          ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                          : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    PAE {boxStats.mean.toFixed(1)} Å
+                  </span>
+                </div>
               </div>
               <div className="flex flex-wrap gap-1">
                 <button
@@ -664,6 +830,15 @@ export function PaeMatrixSection() {
                   <BookmarkPlus className="h-3 w-3" />
                   {t({ zh: '存选区', en: 'Save' })}
                 </button>
+                <button
+                  type="button"
+                  onClick={pinBoxToReview}
+                  title={t({ zh: '一键将当前 PAE 区块与置信度钉入 3D 评审便签', en: 'Pin this PAE block to 3D Review annotations' })}
+                  className="flex h-6 items-center gap-1 rounded border border-rose-500/35 bg-rose-500/10 px-1.5 text-[10px] font-medium text-rose-700 transition hover:bg-rose-500/20 dark:text-rose-300"
+                >
+                  <MapPin className="h-3 w-3" />
+                  {t({ zh: '钉评审', en: 'Pin' })}
+                </button>
               </div>
             </div>
           )}
@@ -672,7 +847,7 @@ export function PaeMatrixSection() {
           <div className="flex flex-wrap items-center gap-1">
             <button
               type="button"
-              onClick={handleAutoDomains}
+              onClick={() => void handleAutoDomains()}
               className="flex h-6 items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 text-[10px] font-medium text-emerald-700 transition hover:bg-emerald-500/18 dark:text-emerald-300"
             >
               <Sparkles className="h-3 w-3" />
@@ -759,8 +934,13 @@ export function PaeMatrixSection() {
                         <span className={`shrink-0 rounded px-1 py-0.5 font-mono text-[8.5px] font-bold ${badgeCls}`}>
                           ipAE {item.interfacePae.toFixed(1)}Å
                         </span>
+                        {item.iptm != null && (
+                          <span className="shrink-0 rounded bg-sky-500/12 px-1 py-0.5 font-mono text-[8px] font-semibold text-sky-700 dark:text-sky-300">
+                            ipTM {item.iptm.toFixed(2)}
+                          </span>
+                        )}
                         <span className="truncate font-mono text-[8.5px] text-muted-foreground">
-                          min {item.minPae.toFixed(1)} · {confLabel}
+                          {confLabel}
                         </span>
                       </button>
                       <button
@@ -799,6 +979,14 @@ export function PaeMatrixSection() {
                         title={t({ zh: '蓝/橙双色标记两条链并聚焦 3D 界面', en: 'Color both chains in blue/amber and focus in 3D' })}
                       >
                         {t({ zh: '聚焦', en: 'Focus' })}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => pinInterfaceToReview(item)}
+                        className="shrink-0 rounded border border-rose-500/35 bg-rose-500/10 p-0.5 text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-300"
+                        title={t({ zh: '将此链间界面钉入 3D 评审便签', en: 'Pin this inter-chain interface to 3D Review' })}
+                      >
+                        <MapPin className="h-3 w-3" />
                       </button>
                     </div>
                   )

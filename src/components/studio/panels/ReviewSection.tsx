@@ -1,0 +1,470 @@
+'use client'
+
+// 3D 异步评审便签面板：创建空间锚定批注 + 状态快照飞入 + 回复串 + .molvision-review.json 导入导出
+import { useEffect, useRef, useState } from 'react'
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Circle,
+  Download,
+  Eye,
+  EyeOff,
+  GitCompare,
+  Link2,
+  MapPin,
+  MessageSquarePlus,
+  Presentation,
+  Send,
+  Trash2,
+  Upload,
+} from 'lucide-react'
+import { useMolStore } from '@/lib/molecular/store'
+import {
+  useAnnotationStore,
+  type AnnotationCategory,
+  type AnnotationSeverity,
+} from '@/lib/molecular/annotations'
+import { copyReviewShareLinkToClipboard } from '@/lib/molecular/share-link'
+import { useI18n } from '@/i18n'
+import { cn } from '@/lib/utils'
+
+const CAT_BADGE: Record<AnnotationCategory, { zh: string; en: string; cls: string }> = {
+  issue: { zh: '问题', en: 'Issue', cls: 'bg-rose-500/15 text-rose-700 dark:text-rose-300' },
+  refine: { zh: '修模', en: 'Refine', cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-300' },
+  hotspot: { zh: '热点', en: 'Hotspot', cls: 'bg-teal-500/15 text-teal-700 dark:text-teal-300' },
+  approved: { zh: '通过', en: 'Approved', cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' },
+}
+
+export function ReviewSection() {
+  const { t } = useI18n()
+  const activeId = useMolStore((s) => s.activeId)
+
+  const annotations = useAnnotationStore((s) => s.annotations)
+  const showPins = useAnnotationStore((s) => s.showPins)
+  const reviewMode = useAnnotationStore((s) => s.reviewMode)
+  const activePinId = useAnnotationStore((s) => s.activePinId)
+  const authorName = useAnnotationStore((s) => s.authorName)
+  const hydrate = useAnnotationStore((s) => s.hydrate)
+  const setShowPins = useAnnotationStore((s) => s.setShowPins)
+  const setReviewMode = useAnnotationStore((s) => s.setReviewMode)
+  const setAuthorName = useAnnotationStore((s) => s.setAuthorName)
+  const addPinFromCurrent = useAnnotationStore((s) => s.addPinFromCurrent)
+  const toggleResolve = useAnnotationStore((s) => s.toggleResolve)
+  const addReply = useAnnotationStore((s) => s.addReply)
+  const removePin = useAnnotationStore((s) => s.removePin)
+  const flyToPin = useAnnotationStore((s) => s.flyToPin)
+  const remapPinsToActiveStructure = useAnnotationStore((s) => s.remapPinsToActiveStructure)
+  const exportReviewPackage = useAnnotationStore((s) => s.exportReviewPackage)
+  const importReviewPackage = useAnnotationStore((s) => s.importReviewPackage)
+
+  const [open, setOpen] = useState(false)
+  const [filter, setFilter] = useState<'all' | 'open' | 'resolved'>('all')
+  const [title, setTitle] = useState('')
+  const [body, setBody] = useState('')
+  const [category, setCategory] = useState<AnnotationCategory>('issue')
+  const [severity, setSeverity] = useState<AnnotationSeverity>('P1')
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({})
+  const [statusMsg, setStatusMsg] = useState<string | null>(null)
+  const importRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    hydrate()
+  }, [hydrate])
+
+  const openCount = annotations.filter((a) => a.status === 'open').length
+  const filtered = annotations.filter((a) => (filter === 'all' ? true : a.status === filter))
+
+  const handleAdd = () => {
+    if (!activeId) return
+    const pin = addPinFromCurrent({
+      title: title.trim() || t({ zh: '评审位点', en: 'Review Note' }),
+      body,
+      category,
+      severity,
+    })
+    if (pin) {
+      setTitle('')
+      setBody('')
+      setOpen(true)
+      setStatusMsg(t({ zh: `已锚定至 ${pin.anchorLabel} 并保存视角快照`, en: `Pinned to ${pin.anchorLabel} with camera snapshot` }))
+    }
+  }
+
+  const handleExport = () => {
+    const json = exportReviewPackage()
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `molvision-review-${new Date().toISOString().slice(0, 10)}.molvision-review.json`
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 5000)
+  }
+
+  const handleImport = async (file: File) => {
+    const text = await file.text()
+    const res = importReviewPackage(text)
+    if (res.ok) {
+      setOpen(true)
+      setStatusMsg(t({ zh: `已导入 ${res.count} 条 3D 评审便签`, en: `Imported ${res.count} 3D review pins` }))
+    } else {
+      setStatusMsg(res.error)
+    }
+  }
+
+  const handleCopyReviewLink = async () => {
+    const ok = await copyReviewShareLinkToClipboard()
+    setOpen(true)
+    setStatusMsg(
+      ok
+        ? t({ zh: '已复制 Review 评审链接（含 ?mode=review 与批注快照）', en: 'Copied ?mode=review share link with pins' })
+        : t({ zh: '复制失败：请检查剪贴板权限或先加载结构', en: 'Copy failed: check clipboard permissions or load a structure' }),
+    )
+  }
+
+  const handleRemap = () => {
+    const res = remapPinsToActiveStructure()
+    setOpen(true)
+    if (!res) {
+      setStatusMsg(t({ zh: '请先加载目标结构并至少保留 1 条批注', en: 'Load a target structure with at least 1 pin first' }))
+      return
+    }
+    setStatusMsg(
+      t({
+        zh: `已重映射至 ${res.targetName}：匹配 ${res.matched}/${res.total} 条批注（已计算 Δr / ΔB）`,
+        en: `Remapped to ${res.targetName}: matched ${res.matched}/${res.total} pins (Δr / ΔB updated)`,
+      }),
+    )
+  }
+
+  return (
+    <div className="border-t border-border/50 pt-3">
+      <div className="flex items-center justify-between gap-1.5">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className="flex items-center gap-1.5 text-[11px] font-medium text-foreground/90 hover:text-foreground"
+        >
+          {open ? <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" /> : <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />}
+          <MapPin className="h-3.5 w-3.5 text-rose-500" />
+          <span>{t({ zh: '3D 评审与批注', en: '3D Review & Pins' })}</span>
+          {annotations.length > 0 && (
+            <span className="rounded bg-rose-500/15 px-1 py-0.5 font-mono text-[9px] text-rose-700 dark:text-rose-300">
+              {openCount}/{annotations.length}
+            </span>
+          )}
+        </button>
+
+        <div className="flex items-center gap-1">
+          <input
+            ref={importRef}
+            type="file"
+            accept=".json"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0]
+              if (f) void handleImport(f)
+              e.target.value = ''
+            }}
+          />
+          {annotations.length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !reviewMode
+                  setReviewMode(next)
+                  if (next && !activePinId && annotations[0]) flyToPin(annotations[0].id)
+                }}
+                title={t({ zh: '切换 3D 评审巡检导览模式', en: 'Toggle 3D Review Tour Mode' })}
+                className={cn(
+                  'rounded border p-1 transition',
+                  reviewMode
+                    ? 'border-rose-500/60 bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                    : 'border-border/60 text-muted-foreground hover:bg-muted hover:text-foreground',
+                )}
+              >
+                <Presentation className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyReviewLink()}
+                title={t({ zh: '复制 ?mode=review 评审分享链接', en: 'Copy ?mode=review share link' })}
+                className="rounded border border-border/60 p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <Link2 className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={handleRemap}
+                disabled={!activeId}
+                title={t({ zh: '重映射至当前激活结构并计算 Δr / ΔB 修订差异', en: 'Remap pins to active structure (Δr / ΔB diff)' })}
+                className="rounded border border-border/60 p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+              >
+                <GitCompare className="h-3 w-3" />
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowPins(!showPins)}
+            title={t({ zh: '切换 3D 便签徽章显示', en: 'Toggle 3D pin badges' })}
+            className="rounded border border-border/60 p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            {showPins ? <Eye className="h-3 w-3 text-rose-500" /> : <EyeOff className="h-3 w-3" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => importRef.current?.click()}
+            title={t({ zh: '导入评审包 (.molvision-review.json)', en: 'Import review package' })}
+            className="rounded border border-border/60 p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <Upload className="h-3 w-3" />
+          </button>
+          {annotations.length > 0 && (
+            <button
+              type="button"
+              onClick={handleExport}
+              title={t({ zh: '导出评审包 (.molvision-review.json)', en: 'Export review package' })}
+              className="rounded border border-border/60 p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <Download className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {open && (
+        <div className="mt-2.5 space-y-2">
+          {/* 新建便签表单 */}
+          <div className="space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-2">
+            <div className="flex gap-1">
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder={t({ zh: '批注标题（自动锚定当前选区/中心）', en: 'Pin title (anchors to selection/center)' })}
+                className="min-w-0 flex-1 rounded border border-border/60 bg-background px-2 py-1 text-[10.5px] outline-none focus:border-rose-500/60"
+              />
+              <input
+                type="text"
+                value={authorName}
+                onChange={(e) => setAuthorName(e.target.value)}
+                title={t({ zh: '评审人署名', en: 'Reviewer name' })}
+                className="w-16 rounded border border-border/60 bg-background px-1.5 py-1 text-[10px] outline-none focus:border-rose-500/60"
+              />
+            </div>
+            <textarea
+              rows={2}
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+              placeholder={t({ zh: '评审意见、修模建议或成药性说明…', en: 'Review note, refinement suggestion…' })}
+              className="w-full resize-none rounded border border-border/60 bg-background px-2 py-1 text-[10px] outline-none focus:border-rose-500/60"
+            />
+            <div className="flex items-center justify-between gap-1">
+              <div className="flex gap-1">
+                {(['issue', 'refine', 'hotspot', 'approved'] as AnnotationCategory[]).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setCategory(cat)}
+                    className={cn(
+                      'rounded px-1.5 py-0.5 text-[9px] font-medium transition',
+                      category === cat ? CAT_BADGE[cat].cls + ' ring-1 ring-current' : 'bg-muted/60 text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {t(CAT_BADGE[cat])}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1">
+                <select
+                  value={severity}
+                  onChange={(e) => setSeverity(e.target.value as AnnotationSeverity)}
+                  className="rounded border border-border/60 bg-background px-1 py-0.5 font-mono text-[9px]"
+                >
+                  <option value="P0">P0</option>
+                  <option value="P1">P1</option>
+                  <option value="info">Info</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={!activeId}
+                  onClick={handleAdd}
+                  className={cn(
+                    'flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-medium transition',
+                    activeId
+                      ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 hover:bg-rose-500/20 dark:text-rose-300'
+                      : 'cursor-not-allowed border-border/50 bg-muted/40 text-muted-foreground/60',
+                  )}
+                >
+                  <MessageSquarePlus className="h-2.5 w-2.5" />
+                  {t({ zh: '钉住', en: 'Pin' })}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {statusMsg && (
+            <div className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[9.5px] text-emerald-700 dark:text-emerald-300">
+              {statusMsg}
+            </div>
+          )}
+
+          {/* 状态筛选 */}
+          {annotations.length > 0 && (
+            <div className="flex gap-1 rounded border border-border/60 bg-muted/30 p-0.5 text-[9.5px]">
+              {(['all', 'open', 'resolved'] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => setFilter(f)}
+                  className={cn(
+                    'flex-1 rounded py-0.5 font-medium transition',
+                    filter === f ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {f === 'all'
+                    ? t({ zh: `全部 (${annotations.length})`, en: `All (${annotations.length})` })
+                    : f === 'open'
+                      ? t({ zh: `待解决 (${openCount})`, en: `Open (${openCount})` })
+                      : t({ zh: `已解决 (${annotations.length - openCount})`, en: `Resolved (${annotations.length - openCount})` })}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* 批注列表 */}
+          <div className="max-h-60 space-y-1.5 overflow-y-auto pr-0.5">
+            {filtered.map((a) => {
+              const num = annotations.findIndex((x) => x.id === a.id) + 1
+              const isAct = activePinId === a.id
+              return (
+                <div
+                  key={a.id}
+                  className={cn(
+                    'rounded border bg-background/70 p-2 transition',
+                    isAct ? 'border-rose-500/60 ring-1 ring-rose-500/30' : 'border-border/60',
+                    a.status === 'resolved' && 'opacity-70',
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-1">
+                    <button
+                      type="button"
+                      onClick={() => flyToPin(a.id)}
+                      className="min-w-0 flex-1 text-left"
+                      title={t({ zh: '点击飞入该批注的 3D 视角与切层快照', en: 'Click to fly to saved 3D camera & slab snapshot' })}
+                    >
+                      <div className="flex items-center gap-1 text-[10.5px] font-semibold text-foreground">
+                        <span className="font-mono text-rose-500">#{num}</span>
+                        <span className="truncate">{a.title}</span>
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[8.5px]">
+                        <span className={cn('rounded px-1 py-0.2 font-medium', CAT_BADGE[a.category].cls)}>
+                          {t(CAT_BADGE[a.category])}
+                        </span>
+                        <span className="rounded bg-muted px-1 py-0.2 font-mono text-muted-foreground">{a.severity}</span>
+                        <span className="font-mono text-muted-foreground">{a.anchorLabel}</span>
+                        {a.revisionDelta && (
+                          <span
+                            title={a.revisionDelta.targetName}
+                            className={cn(
+                              'rounded px-1 py-0.2 font-mono',
+                              !a.revisionDelta.matched
+                                ? 'bg-muted text-muted-foreground'
+                                : a.revisionDelta.shiftA > 1.0
+                                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                  : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+                            )}
+                          >
+                            {a.revisionDelta.matched
+                              ? `Δr ${a.revisionDelta.shiftA.toFixed(2)}Å${a.revisionDelta.deltaB != null ? ` · ΔB ${a.revisionDelta.deltaB >= 0 ? '+' : ''}${a.revisionDelta.deltaB.toFixed(1)}` : ''}`
+                              : t({ zh: '未匹配', en: 'Unmatched' })}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+
+                    <div className="flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleResolve(a.id)}
+                        title={a.status === 'open' ? t({ zh: '标记已解决', en: 'Mark resolved' }) : t({ zh: '重新打开', en: 'Reopen' })}
+                        className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-emerald-600"
+                      >
+                        {a.status === 'resolved' ? <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" /> : <Circle className="h-3.5 w-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removePin(a.id)}
+                        title={t({ zh: '删除批注', en: 'Delete pin' })}
+                        className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-rose-500"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {a.thumbnail && (
+                    <button
+                      type="button"
+                      onClick={() => flyToPin(a.id)}
+                      className="mt-1.5 block w-full overflow-hidden rounded border border-border/50 bg-black/20 hover:border-rose-500/50"
+                      title={t({ zh: '点击缩略图飞入该视角', en: 'Click thumbnail to fly to view' })}
+                    >
+                      <img src={a.thumbnail} alt={a.title} className="h-20 w-full object-cover" />
+                    </button>
+                  )}
+                  {a.body && <p className="mt-1 whitespace-pre-wrap text-[10px] text-foreground/85">{a.body}</p>}
+                  <div className="mt-1 text-[8.5px] text-muted-foreground">
+                    {a.author} · {a.createdAt}
+                  </div>
+
+                  {/* 回复串 */}
+                  {a.replies.length > 0 && (
+                    <div className="mt-1.5 space-y-1 border-l-2 border-border pl-2">
+                      {a.replies.map((r) => (
+                        <div key={r.id} className="text-[9.5px]">
+                          <span className="font-medium text-foreground">{r.author}: </span>
+                          <span className="text-foreground/85">{r.text}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="mt-1.5 flex gap-1">
+                    <input
+                      type="text"
+                      value={replyDrafts[a.id] ?? ''}
+                      onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [a.id]: e.target.value }))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && (replyDrafts[a.id] ?? '').trim()) {
+                          addReply(a.id, replyDrafts[a.id])
+                          setReplyDrafts((prev) => ({ ...prev, [a.id]: '' }))
+                        }
+                      }}
+                      placeholder={t({ zh: '回复…', en: 'Reply…' })}
+                      className="min-w-0 flex-1 rounded border border-border/50 bg-muted/20 px-1.5 py-0.5 text-[9.5px] outline-none focus:border-rose-500/50"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!(replyDrafts[a.id] ?? '').trim()) return
+                        addReply(a.id, replyDrafts[a.id])
+                        setReplyDrafts((prev) => ({ ...prev, [a.id]: '' }))
+                      }}
+                      className="rounded border border-border/60 px-1.5 py-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    >
+                      <Send className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

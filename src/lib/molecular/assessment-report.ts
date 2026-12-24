@@ -9,6 +9,8 @@ import { useWaterMetalStore } from './water-metal'
 import { useDockingStore } from './docking'
 import { useGlycanStore } from './glycans'
 import { useMultiCompareStore } from './multi-compare'
+import { useAnnotationStore } from './annotations'
+import { computeChainInterfacePae, computeStructurePlddtSummary, estimateConfidenceFromPae, extractPaeChains, getCachedPae, renderPaeHeatmapDataUrl } from './pae'
 import { computeRama } from './rama'
 import { buildScenePymolScript } from './pml-export'
 import { buildSceneChimeraXScript } from './cxc-export'
@@ -36,6 +38,8 @@ export function buildStructuralAssessmentHtml(opts?: { title?: string }): {
   const dock = useDockingStore.getState()
   const glycan = useGlycanStore.getState().report
   const multi = useMultiCompareStore.getState().result
+  const reviewPins = useAnnotationStore.getState().annotations
+  const cachedPae = active ? getCachedPae(active.id) : null
 
   const rama = activeData ? computeRama(activeData) : null
   const snapshot = engineRef.current?.capture({ scale: 2 }) ?? null
@@ -196,7 +200,51 @@ export function buildStructuralAssessmentHtml(opts?: { title?: string }): {
     `)
   }
 
-  // 8. Reproducible Scripts Appendix
+  // 8. 3D Review Annotations & Sign-Off
+  if (reviewPins.length > 0) {
+    sectionsIncluded.push('3D Review Pins')
+    const openPins = reviewPins.filter((p) => p.status === 'open').length
+    bodyBlocks.push(`
+      <section class="card">
+        <h2>8. 3D Review Annotations &amp; Sign-Off</h2>
+        <p class="meta">Total pins: <strong>${reviewPins.length}</strong> · Open: <strong>${openPins}</strong> · Resolved: ${reviewPins.length - openPins}</p>
+        <table>
+          <thead><tr><th>#</th><th>Anchor</th><th>Category / Severity</th><th>Status</th><th>Title &amp; Notes</th><th>Author</th></tr></thead>
+          <tbody>
+            ${reviewPins.map((p, idx) => `<tr><td class="mono">#${idx + 1}</td><td class="mono">${esc(p.anchorLabel)}${p.revisionDelta?.matched ? `<br/><small>Δr ${p.revisionDelta.shiftA.toFixed(2)}Å / ΔB ${p.revisionDelta.deltaB >= 0 ? '+' : ''}${p.revisionDelta.deltaB.toFixed(1)}</small>` : ''}</td><td>${esc(p.category.toUpperCase())} · ${esc(p.severity)}</td><td><span class="badge ${p.status === 'resolved' ? 'badge-ok' : 'badge-warn'}">${p.status.toUpperCase()}</span></td><td>${p.thumbnail ? `<img src="${p.thumbnail}" alt="${esc(p.title)}" style="width:120px;height:72px;object-fit:cover;border-radius:4px;border:1px solid #e2e8f0;margin-bottom:4px;display:block;" />` : ''}<strong>${esc(p.title)}</strong>${p.body ? `<br/>${esc(p.body)}` : ''}${p.replies.length > 0 ? `<br/><em>${p.replies.length} reply(ies)</em>` : ''}</td><td>${esc(p.author)}</td></tr>`).join('')}
+          </tbody>
+        </table>
+      </section>
+    `)
+  }
+
+  // 9. AF3 / Boltz / AlphaFold PAE & Confidence Summary
+  if (cachedPae) {
+    sectionsIncluded.push('AF3 / PAE Confidence')
+    const chainIds = activeData
+      ? activeData.residues.filter((r) => r.polymer).map((r) => r.chainId || 'A')
+      : undefined
+    const conf = cachedPae.confidence ?? estimateConfidenceFromPae(cachedPae, chainIds)
+    const plddt = activeData ? computeStructurePlddtSummary(activeData) : null
+    const spans = extractPaeChains(cachedPae, chainIds)
+    const ifaces = spans.length >= 2 ? computeChainInterfacePae(cachedPae, spans) : []
+    const paeImg = renderPaeHeatmapDataUrl(cachedPae, 220)
+    bodyBlocks.push(`
+      <section class="card">
+        <h2>9. AF3 / Boltz / AlphaFold PAE &amp; Confidence</h2>
+        <div class="kpi-grid">
+          <div class="kpi"><div class="kpi-label">Ranking Score</div><div class="kpi-val">${conf.rankingScore.toFixed(2)}</div><div class="kpi-sub">${esc(conf.estimated ? 'PAE-estimated' : conf.sourceKind.toUpperCase())}</div></div>
+          <div class="kpi"><div class="kpi-label">ipTM</div><div class="kpi-val">${conf.iptm !== null ? conf.iptm.toFixed(2) : '—'}</div><div class="kpi-sub">Inter-chain confidence</div></div>
+          <div class="kpi"><div class="kpi-label">pTM</div><div class="kpi-val">${conf.ptm.toFixed(2)}</div><div class="kpi-sub">Global fold</div></div>
+          <div class="kpi"><div class="kpi-label">Mean pLDDT</div><div class="kpi-val">${plddt ? plddt.mean.toFixed(1) : '—'}</div><div class="kpi-sub">${plddt ? `&gt;90: ${plddt.veryHighPct}% · &lt;50: ${plddt.veryLowPct}%` : 'N/A'}</div></div>
+        </div>
+        ${paeImg ? `<div style="margin-top:12px;text-align:center"><img src="${paeImg}" alt="PAE Heatmap" style="width:220px;height:220px;border-radius:6px;border:1px solid #e2e8f0" /></div>` : ''}
+        ${ifaces.length > 0 ? `<table><thead><tr><th>Chain Pair</th><th>ipAE</th><th>min PAE</th><th>ipTM</th><th>&lt;10 Å</th><th>Confidence</th></tr></thead><tbody>${ifaces.map((x) => `<tr><td class="mono"><strong>${esc(x.chainA)}↔${esc(x.chainB)}</strong></td><td class="mono">${x.interfacePae.toFixed(1)} Å</td><td class="mono">${x.minPae.toFixed(1)} Å</td><td class="mono">${x.iptm != null ? x.iptm.toFixed(2) : '—'}</td><td class="mono">${x.lowErrorPct}%</td><td><span class="badge ${x.confidence === 'high' ? 'badge-ok' : 'badge-warn'}">${x.confidence.toUpperCase()}</span></td></tr>`).join('')}</tbody></table>` : ''}
+      </section>
+    `)
+  }
+
+  // 10. Reproducible Scripts Appendix
   sectionsIncluded.push('PyMOL & ChimeraX Scripts')
   bodyBlocks.push(`
     <section class="card">

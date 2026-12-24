@@ -2,6 +2,25 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [5.7.0] — 2026-12-24
+
+Adds a **zero-dependency inline Blob WebWorker compute pool (`worker-pool.ts`)** and upgrades the **AF3 / Boltz / Chai-1 PAE & Confidence Assessment Workbench (`pae.ts`, `PaeMatrixSection.tsx`)** with native/estimated `pTM` / `ipTM` / `Ranking Score`, 4-band `pLDDT` distribution, 1-click 3D Review Pin integration, and HTML report export.
+
+### WebWorker Compute Pool
+- **Inline Blob Worker Pool (`worker-pool.ts`)**: provides a 2-slot off-thread compute pool with Transferable `ArrayBuffer` zero-copy returns, 30s timeout protection, telemetry (`getWorkerPoolStats`), and automatic fallback to `runHeavyTask` in SSR/restricted environments; offloads large PAE JSON parsing, `pTM`/`ipTM` estimation, and domain segmentation (`pae-parse`, `pae-domains`) without blocking the main UI thread.
+
+### AF3 / Boltz / Chai-1 PAE & Confidence Workbench
+- **Native & PAE-Estimated Confidence Metrics (`pae.ts`, `PaeMatrixSection.tsx`, `assessment-report.ts`, `scripts/smoke-v5.mjs`)**: supports multi-file upload combining PAE JSON with `summary_confidences.json` / Boltz `confidence_*.json` / Chai-1 `scores.json`; extracts or estimates `Ranking Score`, `ipTM`, `pTM`, per-chain-pair `ipTM`, `has_clash`, and `fraction_disordered`, alongside active-structure 4-band `pLDDT` distribution (auto-detecting 0–1 vs. 0–100 scale).
+- **Closed-Loop 3D Review & Report Integration**: adds 1-click **Pin to 3D Review** (`pinBoxToReview` / `pinInterfaceToReview`) directly from dragged PAE blocks or chain-pair interface rows, and adds Section 9 (**AF3 / Boltz / AlphaFold PAE & Confidence**) to the standalone HTML Structural Assessment Report.
+
+## [5.6.0] — 2026-12-24
+
+Adds the **3D Async Review & Collaboration Layer ("Figma for Structural Biology")**: spatially anchored 3D review pins, auto-captured view thumbnails, `?mode=review` shareable tour links, floating Review Mode Tour Bar, and cross-revision `Δr / ΔB` remapping & sign-off.
+
+### 3D Spatial Annotations & Review Tour Mode
+- **Pinned 3D Annotations & Projection Overlay (`annotations.ts`, `AnnotationOverlay.tsx`, `ReviewSection.tsx`, `page.tsx`, `AnalysisPanel.tsx`)**: pins review notes (`issue` / `refine` / `hotspot` / `approved`, `P0` / `P1` / `info`) to 3D residue/selection anchors with saved camera, slab, and ~200×120 px JPEG thumbnails; projects interactive numbered pin badges onto the 3D viewport with threaded replies, resolve/reopen sign-off, `.molvision-review.json` import/export, and a floating top-center **Review Mode Tour Bar** (`← / →` stepping).
+- **Shareable Review Links, Revision Remap & CLI (`share-link.ts`, `assessment-report.ts`, `commands.ts`, `route.ts`, `scripts/smoke-v5.mjs`)**: encodes pins and `?mode=review` state into shareable URLs (`copyReviewShareLinkToClipboard`); adds `remapPinsToActiveStructure()` to track per-pin spatial shift `Δr (Å)` and `ΔB` across refined model versions; embeds Section 8 (**3D Review Annotations & Sign-Off**) with thumbnails and revision deltas into the HTML report; registers `pin <note>` and `review [tour|share|remap|export|show|hide|clear]`.
+
 ## [5.5.0] — 2026-12-24
 
 Adds **N/O-glycosylation SNFG 3D geometric symbol rendering (`glycans`)**, a **global 2-slot non-blocking async heavy-task scheduler**, and a **zero-dependency v5.x core regression & integrity smoke-test script (`scripts/smoke-v5.mjs`)**.

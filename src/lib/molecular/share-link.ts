@@ -10,6 +10,7 @@ import { tt } from '@/i18n'
 import type { RepConfig, Settings, RigidTransform } from './types'
 import { useViewsStore, type ViewBookmark } from './views-store'
 import { useMapStore } from './map-store'
+import { useAnnotationStore, type ReviewAnnotation } from './annotations'
 import { restoreSessionData, type SessionData, type SessionStructure, type SessionMap } from './session'
 import { fetchStructureTextWithFallback } from './loader'
 
@@ -48,6 +49,10 @@ export interface ShareSnapshot {
   /** 视角书签（缩略图 dataURL 已剥离——接收端按需重生成） */
   views?: ViewBookmark[]
   map?: SessionMap
+  /** 3D 评审便签（缩略图已剥离，控制 URL 体积） */
+  annotations?: ReviewAnnotation[]
+  /** 是否以只读评审导览模式打开（?mode=review） */
+  reviewMode?: boolean
 }
 
 export type ShareLinkOutcome =
@@ -75,9 +80,9 @@ function b64UrlDecode(b64: string): string {
 
 // ---------- 生成侧 ----------
 
-/** 从当前工作区提取轻量快照并编码为分享 URL（#s=base64url）。
+/** 从当前工作区提取轻量快照并编码为分享 URL（#s=base64url；reviewMode=true 时附加 ?mode=review）。
  *  无可分享结构（空场景 / 全部为本地文件结构）或快照超限时返回失败原因。 */
-export function buildShareLink(): ShareLinkOutcome {
+export function buildShareLink(opts?: { reviewMode?: boolean }): ShareLinkOutcome {
   const s = useMolStore.getState()
   if (!s.structures.length) {
     return { ok: false, reason: tt({ zh: '无可分享的会话（先加载结构）', en: 'Nothing to share (load a structure first)' }) }
@@ -164,6 +169,15 @@ export function buildShareLink(): ShareLinkOutcome {
     namedSelections,
     ...(views.length ? { views } : {}),
     ...(map ? { map } : {}),
+    ...(useAnnotationStore.getState().annotations.length
+      ? {
+          annotations: useAnnotationStore.getState().annotations.map(({ thumbnail: _t, atomIndices, ...rest }) => ({
+            ...rest,
+            atomIndices: atomIndices.slice(0, 64),
+          })),
+        }
+      : {}),
+    ...(opts?.reviewMode ? { reviewMode: true } : {}),
   }
   const b64 = b64UrlEncode(JSON.stringify(snap))
   if (b64.length > SHARE_LIMIT) {
@@ -181,7 +195,31 @@ export function buildShareLink(): ShareLinkOutcome {
       en: `${droppedSels} large selection${droppedSels === 1 ? '' : 's'} (no expression to recompute) excluded from the share link`,
     }))
   }
-  return { ok: true, url: `${location.origin}${location.pathname}#s=${b64}`, shared: shareable.length, skippedLocal, views: views.length, bytes: b64.length }
+  const query = opts?.reviewMode ? '?mode=review' : ''
+  return { ok: true, url: `${location.origin}${location.pathname}${query}#s=${b64}`, shared: shareable.length, skippedLocal, views: views.length, bytes: b64.length }
+}
+
+/** 生成只读评审分享链接（?mode=review#s=...）并复制到剪贴板 */
+export async function copyReviewShareLinkToClipboard(): Promise<boolean> {
+  const r = buildShareLink({ reviewMode: true })
+  if (!r.ok) {
+    toast.error(r.reason)
+    return false
+  }
+  try {
+    await navigator.clipboard.writeText(r.url)
+    const pins = useAnnotationStore.getState().annotations.length
+    toast.success(tt({ zh: '3D 评审分享链接已复制（?mode=review）', en: '3D Review share link copied (?mode=review)' }), {
+      description: tt({
+        zh: `${r.shared} 个结构 · ${pins} 条 3D 评审便签 · ${(r.bytes / 1024).toFixed(1)} KB`,
+        en: `${r.shared} structure(s) · ${pins} 3D pin(s) · ${(r.bytes / 1024).toFixed(1)} KB`,
+      }),
+    })
+    return true
+  } catch {
+    toast.error(tt({ zh: '复制失败（浏览器剪贴板权限）', en: 'Copy failed (clipboard permission)' }))
+    return false
+  }
 }
 
 /** 生成分享链接并复制到剪贴板（Toolbar / ScenePanel / 命令面板 / 命令行统一入口）。 */
@@ -328,11 +366,18 @@ export async function applyShareSnapshot(snap: ShareSnapshot): Promise<number> {
     for (const st of [...store.structures]) store.removeStructure(st.id)
     const restored = restoreSessionData(data)
     if (!restored) throw new Error(tt({ zh: '分享快照恢复失败（结构数据无效）', en: 'Share snapshot restore failed (invalid structure data)' }))
-    // 诚实总结：拉取失败数 / 发送端本地结构数 / 书签数
+    if (snap.annotations?.length) {
+      useAnnotationStore.getState().hydrateAnnotationsFromShare(snap.annotations)
+    }
+    if (snap.reviewMode) {
+      useAnnotationStore.getState().setReviewMode(true)
+    }
+    // 诚实总结：拉取失败数 / 发送端本地结构数 / 书签数 / 批注数
     const bits: string[] = []
     if (failed) bits.push(tt({ zh: `${failed} 个结构拉取失败`, en: `${failed} structure${failed === 1 ? '' : 's'} failed to fetch` }))
     if (snap.skippedLocal) bits.push(tt({ zh: `发送端 ${snap.skippedLocal} 个本地文件结构未入链`, en: `${snap.skippedLocal} local-file structure${snap.skippedLocal === 1 ? '' : 's'} at the sender were not in the link` }))
     if (snap.views?.length) bits.push(tt({ zh: `${snap.views.length} 个视角书签`, en: `${snap.views.length} view bookmark${snap.views.length === 1 ? '' : 's'}` }))
+    if (snap.annotations?.length) bits.push(tt({ zh: `${snap.annotations.length} 条 3D 评审便签`, en: `${snap.annotations.length} 3D review pin(s)` }))
     toast.success(tt({ zh: `已从分享链接加载会话：${restored} 个结构`, en: `Session loaded from share link: ${restored} structure${restored === 1 ? '' : 's'}` }), {
       description: bits.length ? bits.join(' · ') : undefined,
     })
@@ -343,15 +388,19 @@ export async function applyShareSnapshot(snap: ShareSnapshot): Promise<number> {
 }
 
 /** 启动时消费 URL 片段中的分享链接（page.tsx 挂载一次性调用）。
- *  立即清除 hash（history.replaceState——防刷新重复加载/书签污染），再异步重拉恢复。
- *  幂等：StrictMode 双效应下第二次调用 hash 已清 → decode 返回 null 直接退出。 */
+ *  支持 ?mode=review 自动进入评审导览模式。 */
 export async function consumeShareLinkOnBoot(): Promise<boolean> {
   if (typeof window === 'undefined') return false
+  const isReviewUrl = new URLSearchParams(location.search).get('mode') === 'review'
+  if (isReviewUrl) {
+    useAnnotationStore.getState().setReviewMode(true)
+  }
   const snap = decodeShareLink()
   if (!snap) return false
   history.replaceState(null, '', location.pathname + location.search)
   try {
     await applyShareSnapshot(snap)
+    if (isReviewUrl) useAnnotationStore.getState().setReviewMode(true)
     return true
   } catch (e) {
     toast.error(tt({ zh: `分享链接加载失败：${e instanceof Error ? e.message : String(e)}`, en: `Share link failed to load: ${e instanceof Error ? e.message : String(e)}` }), {

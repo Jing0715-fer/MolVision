@@ -1,4 +1,37 @@
-// AlphaFold PAE (Predicted Aligned Error) 解析、色标映射、自动结构域划分与拉取工具
+// AlphaFold / AF3 / Boltz / Chai-1 PAE (Predicted Aligned Error) 解析、ipTM/pTM 置信度评估、自动结构域划分与 Worker 加速工具
+import type { StructureData } from './parser'
+import { runWorkerKernel } from './worker-pool'
+
+export interface PaeConfidenceSummary {
+  /** 全局 pTM（0–1） */
+  ptm: number
+  /** 链间界面 ipTM（0–1，单体时为 null） */
+  iptm: number | null
+  /** 综合排序分（AF3 ranking_score / Boltz confidence_score / 0.8*ipTM + 0.2*pTM） */
+  rankingScore: number
+  /** 可选：AF3 summary_confidences.json 中的逐链对 ipTM 矩阵 */
+  chainPairIptm?: number[][]
+  /** 可选：AF3 无序区占比（0–1） */
+  fractionDisordered: number | null
+  /** 可选：AF3 / Boltz 冲突标记 */
+  hasClash: boolean | null
+  /** 识别到的数据来源格式 */
+  sourceKind: 'af3' | 'boltz' | 'chai1' | 'af2' | 'colabfold' | 'estimated'
+  /** true 表示由 PAE 矩阵通过 AlphaFold d0(N) 公式估算，false 表示文件原生指标 */
+  estimated: boolean
+}
+
+export interface StructurePlddtSummary {
+  mean: number
+  veryHighPct: number
+  confidentPct: number
+  lowPct: number
+  veryLowPct: number
+  count: number
+  /** 原始 B-factor 是否为 0–1 标度（Boltz/Chai 常见） */
+  scaledFromUnit: boolean
+}
+
 export interface PaeMatrix {
   /** 矩阵边长（残基数 N） */
   length: number
@@ -10,6 +43,12 @@ export interface PaeMatrix {
   source: string
   /** 可选：AF3 / Multimer JSON 自带的逐 token/残基链 ID（长度 N） */
   chainIds?: string[]
+  /** 可选：AF3 / Boltz / Chai-1 原生或 PAE 估算的置信度指标 */
+  confidence?: PaeConfidenceSummary
+  /** 最近一次解析/计算耗时（ms） */
+  parseMs?: number
+  /** 是否在 WebWorker 后台线程中完成解析 */
+  computedInWorker?: boolean
 }
 
 export interface PaeDomain {
@@ -68,7 +107,10 @@ export function parsePaeJson(raw: unknown, source: string): PaeMatrix {
     const chainIds = Array.isArray(rawChains) && rawChains.length === n
       ? rawChains.map(c => String(c || 'A'))
       : undefined
-    return { length: n, values, maxPae, source, chainIds }
+    const base: PaeMatrix = { length: n, values, maxPae, source, chainIds }
+    const nativeConf = extractConfidenceFromObject(obj)
+    base.confidence = nativeConf ?? estimateConfidenceFromPae(base)
+    return base
   }
 
   // 2. 旧版 AFDB 扁平三数组格式：residue1 / residue2 / distance
@@ -97,7 +139,9 @@ export function parsePaeJson(raw: unknown, source: string): PaeMatrix {
     const maxPae = typeof obj.max_predicted_aligned_error === 'number' && obj.max_predicted_aligned_error > 0
       ? obj.max_predicted_aligned_error
       : Math.max(30, maxFound)
-    return { length: n, values, maxPae, source }
+    const base: PaeMatrix = { length: n, values, maxPae, source }
+    base.confidence = estimateConfidenceFromPae(base)
+    return base
   }
 
   throw new Error('未识别的 PAE JSON 结构（需含 predicted_aligned_error 或 pae 二维数组）')
@@ -286,6 +330,8 @@ export interface PaeChainInterfaceStat {
   interfacePae: number
   /** 链间残基对中 PAE < 10 Å 的占比（0–100%） */
   lowErrorPct: number
+  /** 链对界面 ipTM（优先取 AF3 chain_pair_iptm，否则基于 PAE 的 TM 期望估算） */
+  iptm?: number
   confidence: 'high' | 'medium' | 'low'
 }
 
@@ -329,6 +375,10 @@ export function computeChainInterfacePae(pae: PaeMatrix, chains: PaeChainSpan[])
   const n = pae.length
   const stats: PaeChainInterfaceStat[] = []
 
+  const d0 = Math.max(0.5, 1.24 * Math.cbrt(Math.max(19, n) - 15) - 1.8)
+  const invD0Sq = 1 / (d0 * d0)
+  const nativePair = pae.confidence?.chainPairIptm
+
   for (let i = 0; i < chains.length; i++) {
     for (let j = i + 1; j < chains.length; j++) {
       const a = chains[i]
@@ -341,9 +391,12 @@ export function computeChainInterfacePae(pae: PaeMatrix, chains: PaeChainSpan[])
       let minVal = Infinity
       let lowSum = 0
       let lowCnt = 0
+      let maxRowTm = 0
 
       for (let r = a.start; r <= a.end; r += stepA) {
         const offR = r * n
+        let rowTmSum = 0
+        let rowTmCnt = 0
         for (let c = b.start; c <= b.end; c += stepB) {
           const v1 = pae.values[offR + c]
           const v2 = pae.values[c * n + r]
@@ -355,6 +408,12 @@ export function computeChainInterfacePae(pae: PaeMatrix, chains: PaeChainSpan[])
             lowSum += sym
             lowCnt++
           }
+          rowTmSum += 1 / (1 + sym * sym * invD0Sq)
+          rowTmCnt++
+        }
+        if (rowTmCnt > 0) {
+          const avg = rowTmSum / rowTmCnt
+          if (avg > maxRowTm) maxRowTm = avg
         }
       }
 
@@ -362,10 +421,14 @@ export function computeChainInterfacePae(pae: PaeMatrix, chains: PaeChainSpan[])
       const minPae = Number.isFinite(minVal) ? Number(minVal.toFixed(2)) : pae.maxPae
       const interfacePae = lowCnt > 0 ? Number((lowSum / lowCnt).toFixed(2)) : minPae
       const lowErrorPct = cnt > 0 ? Number(((lowCnt / cnt) * 100).toFixed(1)) : 0
+      const rawNativeIptm = nativePair?.[i]?.[j]
+      const iptm = typeof rawNativeIptm === 'number' && Number.isFinite(rawNativeIptm)
+        ? Number(rawNativeIptm.toFixed(3))
+        : Number(Math.min(1, Math.max(0, maxRowTm)).toFixed(3))
       const confidence: PaeChainInterfaceStat['confidence'] =
-        minPae < 5 && interfacePae < 6.5
+        (minPae < 5 && interfacePae < 6.5) || iptm >= 0.75
           ? 'high'
-          : minPae < 10
+          : minPae < 10 || iptm >= 0.5
             ? 'medium'
             : 'low'
 
@@ -378,12 +441,13 @@ export function computeChainInterfacePae(pae: PaeMatrix, chains: PaeChainSpan[])
         minPae,
         interfacePae,
         lowErrorPct,
+        iptm,
         confidence,
       })
     }
   }
 
-  stats.sort((x, y) => x.interfacePae - y.interfacePae || x.minPae - y.minPae)
+  stats.sort((x, y) => (y.iptm ?? 0) - (x.iptm ?? 0) || x.interfacePae - y.interfacePae)
   return stats
 }
 
@@ -416,4 +480,183 @@ export function renderPaeHeatmapDataUrl(pae: PaeMatrix, size = 256): string | un
   }
   ctx.putImageData(img, 0, 0)
   return canvas.toDataURL('image/png')
+}
+
+/** 从 AF3 summary_confidences.json / Boltz confidence_*.json / Chai-1 JSON 提取原生置信度 */
+export function extractConfidenceFromObject(obj: Record<string, unknown>): PaeConfidenceSummary | null {
+  const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+  const ptm = num(obj.ptm)
+  const iptm = num(obj.iptm) ?? num(obj.protein_iptm)
+  const ranking = num(obj.ranking_score) ?? num(obj.confidence_score) ?? num(obj.aggregate_score)
+  const chainPairIptm = Array.isArray(obj.chain_pair_iptm) ? (obj.chain_pair_iptm as number[][]) : undefined
+  const fractionDisordered = num(obj.fraction_disordered)
+  const hasClash = typeof obj.has_clash === 'number' ? obj.has_clash > 0 : typeof obj.has_clash === 'boolean' ? obj.has_clash : null
+  if (ptm === null && iptm === null && ranking === null && !chainPairIptm) return null
+
+  const effPtm = ptm ?? (ranking ?? 0)
+  const effRanking = ranking ?? (iptm !== null ? Number((0.8 * iptm + 0.2 * effPtm).toFixed(3)) : effPtm)
+  const sourceKind: PaeConfidenceSummary['sourceKind'] =
+    obj.token_chain_ids || chainPairIptm || fractionDisordered !== null
+      ? 'af3'
+      : obj.confidence_score !== undefined || obj.complex_plddt !== undefined
+        ? 'boltz'
+        : obj.aggregate_score !== undefined
+          ? 'chai1'
+          : 'colabfold'
+
+  return {
+    ptm: Number(effPtm.toFixed(3)),
+    iptm: iptm !== null ? Number(iptm.toFixed(3)) : null,
+    rankingScore: Number(effRanking.toFixed(3)),
+    chainPairIptm,
+    fractionDisordered,
+    hasClash,
+    sourceKind,
+    estimated: false,
+  }
+}
+
+/** 解析独立的 AF3 summary_confidences.json / Boltz confidence_*.json 文件 */
+export function parseConfidenceJson(raw: unknown): PaeConfidenceSummary | null {
+  const root = Array.isArray(raw) ? raw[0] : raw
+  if (!root || typeof root !== 'object') return null
+  return extractConfidenceFromObject(root as Record<string, unknown>)
+}
+
+/** 基于 AlphaFold d0(N) 公式从 PAE 矩阵估算全局 pTM 与链间 ipTM */
+export function estimateConfidenceFromPae(pae: PaeMatrix, fallbackChainIds?: string[]): PaeConfidenceSummary {
+  const n = pae.length
+  if (n <= 0) {
+    return { ptm: 0, iptm: null, rankingScore: 0, fractionDisordered: null, hasClash: null, sourceKind: 'estimated', estimated: true }
+  }
+  const d0 = Math.max(0.5, 1.24 * Math.cbrt(Math.max(19, n) - 15) - 1.8)
+  const invD0Sq = 1 / (d0 * d0)
+  const step = Math.max(1, Math.floor(n / 180))
+  const chains = pae.chainIds?.length === n ? pae.chainIds : (fallbackChainIds?.length === n ? fallbackChainIds : null)
+  const hasMulti = !!chains && chains.some((c) => c !== chains[0])
+
+  let maxRowTm = 0
+  let maxInterTm = -1
+  for (let r = 0; r < n; r += step) {
+    const off = r * n
+    let rowSum = 0, rowCnt = 0
+    let interSum = 0, interCnt = 0
+    const chR = hasMulti && chains ? chains[r] : null
+    for (let c = 0; c < n; c += step) {
+      const e = pae.values[off + c]
+      const tm = 1 / (1 + e * e * invD0Sq)
+      rowSum += tm
+      rowCnt++
+      if (hasMulti && chains && chains[c] !== chR) {
+        interSum += tm
+        interCnt++
+      }
+    }
+    if (rowCnt > 0) maxRowTm = Math.max(maxRowTm, rowSum / rowCnt)
+    if (interCnt > 0) maxInterTm = Math.max(maxInterTm, interSum / interCnt)
+  }
+  const ptm = Number(Math.min(1, Math.max(0, maxRowTm)).toFixed(3))
+  const iptm = maxInterTm >= 0 ? Number(Math.min(1, Math.max(0, maxInterTm)).toFixed(3)) : null
+  const rankingScore = iptm !== null ? Number((0.8 * iptm + 0.2 * ptm).toFixed(3)) : ptm
+  return {
+    ptm,
+    iptm,
+    rankingScore,
+    fractionDisordered: null,
+    hasClash: null,
+    sourceKind: 'estimated',
+    estimated: true,
+  }
+}
+
+/** 统计当前 3D 结构（或指定聚合物残基子集）的 pLDDT 分布（自动兼容 0–100 与 0–1 标度） */
+export function computeStructurePlddtSummary(data: StructureData, polymerResidueIndices?: number[]): StructurePlddtSummary | null {
+  const vals: number[] = []
+  const list = polymerResidueIndices ?? data.residues.map((r, i) => (r.polymer ? i : -1)).filter((i) => i >= 0)
+  for (const ri of list) {
+    const r = data.residues[ri]
+    if (!r) continue
+    let b = NaN
+    for (let ai = r.start; ai < r.end; ai++) {
+      if (data.atoms.name[ai] === 'CA' || data.atoms.name[ai] === 'P') {
+        b = data.atoms.bfactor[ai]
+        break
+      }
+    }
+    if (!Number.isFinite(b) && r.start < r.end) b = data.atoms.bfactor[r.start]
+    if (Number.isFinite(b) && b >= 0) vals.push(b)
+  }
+  if (!vals.length) return null
+  let maxVal = 0
+  for (const v of vals) if (v > maxVal) maxVal = v
+  const scaledFromUnit = maxVal > 0 && maxVal <= 1.05
+  const scale = scaledFromUnit ? 100 : 1
+  let sum = 0, vh = 0, conf = 0, low = 0, vlow = 0
+  for (const raw of vals) {
+    const v = raw * scale
+    sum += v
+    if (v >= 90) vh++
+    else if (v >= 70) conf++
+    else if (v >= 50) low++
+    else vlow++
+  }
+  const n = vals.length
+  return {
+    mean: Number((sum / n).toFixed(1)),
+    veryHighPct: Number(((vh / n) * 100).toFixed(1)),
+    confidentPct: Number(((conf / n) * 100).toFixed(1)),
+    lowPct: Number(((low / n) * 100).toFixed(1)),
+    veryLowPct: Number(((vlow / n) * 100).toFixed(1)),
+    count: n,
+    scaledFromUnit,
+  }
+}
+
+/** WebWorker 异步解析本地 PAE JSON（含原生/估算 pTM & ipTM），自动回退主线程 */
+export async function parsePaeTextAsync(
+  text: string,
+  source: string,
+  fallbackChainIds?: string[],
+): Promise<PaeMatrix> {
+  const res = await runWorkerKernel<{
+    length: number
+    values: Float32Array
+    maxPae: number
+    chainIds?: string[]
+    confidence?: PaeConfidenceSummary
+  }>(
+    'pae-parse',
+    { text, fallbackChainIds },
+    () => {
+      const parsed = parsePaeJson(JSON.parse(text) as unknown, source)
+      if (parsed.confidence?.estimated && fallbackChainIds?.length === parsed.length) {
+        parsed.confidence = estimateConfidenceFromPae(parsed, fallbackChainIds)
+      }
+      return parsed
+    },
+  )
+  return {
+    length: res.data.length,
+    values: res.data.values,
+    maxPae: res.data.maxPae,
+    source,
+    chainIds: res.data.chainIds,
+    confidence: res.data.confidence,
+    parseMs: res.elapsedMs,
+    computedInWorker: res.inWorker,
+  }
+}
+
+/** WebWorker 异步执行 PAE 自动结构域划分，避免大复合物阻塞 UI */
+export async function detectPaeDomainsAsync(
+  pae: PaeMatrix,
+  threshold = 6.5,
+  minLen = 22,
+): Promise<{ domains: PaeDomain[]; elapsedMs: number; inWorker: boolean }> {
+  const res = await runWorkerKernel<PaeDomain[]>(
+    'pae-domains',
+    { values: pae.values, length: pae.length, threshold, minLen },
+    () => detectPaeDomains(pae, threshold, minLen),
+  )
+  return { domains: res.data, elapsedMs: res.elapsedMs, inWorker: res.inWorker }
 }

@@ -42,6 +42,10 @@ const requiredFiles = [
   'src/lib/molecular/assessment-report.ts',
   'src/lib/molecular/glycans.ts',
   'src/lib/molecular/heavy-scheduler.ts',
+  'src/lib/molecular/worker-pool.ts',
+  'src/lib/molecular/annotations.ts',
+  'src/components/studio/AnnotationOverlay.tsx',
+  'src/components/studio/panels/ReviewSection.tsx',
   'src/components/studio/panels/MapOrthoSliceSection.tsx',
   'src/components/studio/panels/MutagenesisSection.tsx',
   'src/components/studio/panels/ConservationSection.tsx',
@@ -67,6 +71,7 @@ for (const comp of [
   '<DockingSection />',
   '<GlycanSection />',
   '<MultiCompareSection />',
+  '<ReviewSection />',
 ]) {
   assert(analysisPanel.includes(comp), `AnalysisPanel mounts ${comp}`)
 }
@@ -81,10 +86,14 @@ assert(scenePanel.includes('slabAxis') && scenePanel.includes('slabInvert'), 'Sc
 const agentPanel = read('src/components/studio/AgentPanel.tsx') || ''
 assert(agentPanel.includes('buildSceneChimeraXScript') && agentPanel.includes('buildScenePymolScript'), 'AgentPanel wires .cxc and .pml exports')
 
+const paePanel = read('src/components/studio/panels/PaeMatrixSection.tsx') || ''
+assert(paePanel.includes('parsePaeTextAsync') && paePanel.includes('detectPaeDomainsAsync'), 'PaeMatrixSection uses WebWorker async kernels')
+assert(paePanel.includes('pinBoxToReview') && paePanel.includes('pinInterfaceToReview'), 'PaeMatrixSection closes loop to 3D Review pins')
+
 // 3. CLI 命令与 Agent 白名单一致性校验
 const commandsTs = read('src/lib/molecular/commands.ts') || ''
 const routeTs = read('src/app/api/agent/route.ts') || ''
-const expectedHeads = ['locres', 'conservation', 'cxc', 'pml', 'report', 'clip', 'antibody', 'cdr', 'matrix', 'water', 'metal', 'docking', 'glycans']
+const expectedHeads = ['locres', 'conservation', 'cxc', 'pml', 'report', 'clip', 'antibody', 'cdr', 'matrix', 'water', 'metal', 'docking', 'glycans', 'pin', 'review']
 for (const h of expectedHeads) {
   assert(commandsTs.includes(`'${h}'`), `commands.ts handles '${h}'`)
   assert(routeTs.includes(`'${h}'`), `route.ts KNOWN_CMD_HEADS includes '${h}'`)

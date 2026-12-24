@@ -2,7 +2,7 @@
 import { PRESETS, useMolStore, engineRef, dataRegistry, buildNamedMasks } from './store'
 import { FIGURE_TEMPLATES, runTemplateCommands, adaptTemplateCommands, logAdaptNotes } from './figure-templates'
 import { saveSession, clearSession, sessionInfo, exportSessionFile, newSession } from './session'
-import { buildShareLink } from './share-link'
+import { buildShareLink, copyReviewShareLinkToClipboard } from './share-link'
 import { parseCssColor, COLOR_SCHEME_LABELS, type ColorScheme } from './colors'
 import { hydropathy } from './chemistry'
 import { REP_LABELS, type RepType } from './types'
@@ -20,6 +20,7 @@ import { buildStructuralAssessmentHtml } from './assessment-report'
 import { analyzeWaterAndMetals, useWaterMetalStore } from './water-metal'
 import { generateDemoDockingPoses, useDockingStore } from './docking'
 import { analyzeGlycans, useGlycanStore } from './glycans'
+import { useAnnotationStore } from './annotations'
 import { usePoreStore } from './pore-store'
 import { useContactStore } from './contacts-store'
 import { useSasaStore } from './sasa-store'
@@ -3867,6 +3868,77 @@ export function runCommand(raw: string): void {
       en: rep.nodes.length > 0
         ? `SNFG glycans (${rep.ms}ms): ${rep.nodes.length} monosaccharides across ${rep.trees.length} trees (${rep.trees.slice(0, 3).map((t) => t.id).join(', ')})`
         : 'No standard glycan residues detected',
+    }))
+  }
+
+  if (cmd === 'pin') {
+    const note = input.slice(parts[0].length).trim()
+    if (!note) return err(tt({ zh: '用法：pin <批注内容>（在当前选区或结构中心钉住 3D 评审便签并保存相机快照）', en: 'Usage: pin <note> (pins a 3D review annotation with camera snapshot)' }))
+    const pin = useAnnotationStore.getState().addPinFromCurrent({ title: note.slice(0, 48), body: note.length > 48 ? note : '' })
+    if (!pin) return err(tt({ zh: '请先加载结构再添加 3D 批注', en: 'Load a structure first before pinning' }))
+    return ok(tt({
+      zh: `已钉住 3D 评审便签至 ${pin.anchorLabel}（已保存相机与切层快照）`,
+      en: `Pinned 3D review note at ${pin.anchorLabel} (camera & slab snapshot saved)`,
+    }))
+  }
+
+  if (cmd === 'review') {
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    const arg2 = (parts[2] ?? '').toLowerCase()
+    const store = useAnnotationStore.getState()
+    if (arg1 === 'clear') {
+      store.clearAll()
+      return ok(tt({ zh: '已清空全部 3D 评审便签', en: 'Cleared all 3D review pins' }))
+    }
+    if (arg1 === 'hide' || arg1 === 'off') {
+      store.setShowPins(false)
+      return ok(tt({ zh: '已隐藏 3D 评审便签徽章', en: '3D review pin badges hidden' }))
+    }
+    if (arg1 === 'show' || arg1 === 'on') {
+      store.setShowPins(true)
+      return ok(tt({ zh: '已显示 3D 评审便签徽章', en: '3D review pin badges shown' }))
+    }
+    if (arg1 === 'tour') {
+      const next = arg2 === 'off' ? false : arg2 === 'on' ? true : !store.reviewMode
+      store.setReviewMode(next)
+      if (next && store.annotations.length > 0 && !store.activePinId) {
+        store.flyToPin(store.annotations[0].id)
+      }
+      return ok(tt({
+        zh: next ? '已进入 3D 评审巡检导览模式（顶部导览条可 ←/→ 逐条巡检）' : '已退出 3D 评审巡检导览模式',
+        en: next ? 'Entered 3D Review Tour Mode (use top tour bar ←/→ to step pins)' : 'Exited 3D Review Tour Mode',
+      }))
+    }
+    if (arg1 === 'share') {
+      void copyReviewShareLinkToClipboard()
+      return ok(tt({
+        zh: `已生成并复制 ?mode=review 评审分享链接（含 ${store.annotations.length} 条 3D 批注）`,
+        en: `Copied ?mode=review share link (${store.annotations.length} pins included)`,
+      }))
+    }
+    if (arg1 === 'remap') {
+      const res = store.remapPinsToActiveStructure()
+      if (!res) return err(tt({ zh: '请先加载目标结构并至少保留 1 条 3D 批注', en: 'Load a target structure with at least 1 pin first' }))
+      return ok(tt({
+        zh: `已重映射至 ${res.targetName}：匹配 ${res.matched}/${res.total} 条批注（已计算 Δr / ΔB 修订差异）`,
+        en: `Remapped pins to ${res.targetName}: matched ${res.matched}/${res.total} (Δr / ΔB updated)`,
+      }))
+    }
+    if (arg1 === 'export') {
+      const json = store.exportReviewPackage()
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `molvision-review-${new Date().toISOString().slice(0, 10)}.molvision-review.json`
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(url), 5000)
+      return ok(tt({ zh: `已导出评审包（共 ${store.annotations.length} 条 3D 批注）`, en: `Exported review package (${store.annotations.length} pins)` }))
+    }
+    const openCnt = store.annotations.filter((a) => a.status === 'open').length
+    return ok(tt({
+      zh: `当前共 ${store.annotations.length} 条 3D 评审便签（待解决 ${openCnt} 条）· 可用 pin <内容> | review tour|share|remap|export|hide|show|clear`,
+      en: `${store.annotations.length} 3D review pins (${openCnt} open) · use pin <note> | review tour|share|remap|export|hide|show|clear`,
     }))
   }
 

@@ -29,6 +29,7 @@ import { MultiCompareSection } from './MultiCompareSection'
 import { WaterMetalSection } from './WaterMetalSection'
 import { DockingSection } from './DockingSection'
 import { GlycanSection } from './GlycanSection'
+import { ReviewSection } from './ReviewSection'
 import { buildStructuralAssessmentHtml } from '@/lib/molecular/assessment-report'
 import { buildScenePymolScript } from '@/lib/molecular/pml-export'
 import { Slider } from '@/components/ui/slider'
@@ -976,6 +977,7 @@ export function AnalysisPanel() {
           <DockingSection />
           <GlycanSection />
           <MultiCompareSection />
+          <ReviewSection />
           <div className="border-t border-border/50 pt-3">
             <div className="grid grid-cols-2 gap-1.5">
               <button
