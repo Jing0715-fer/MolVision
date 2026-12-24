@@ -1,11 +1,14 @@
 // MolVision v7.0-C WebGL2 Instanced Sphere Impostor 与渐进式异步 Marching Cubes 单元测试
 import { describe, expect, test } from 'bun:test'
+import * as THREE from 'three'
 import {
   createSphereImpostorMesh,
   estimateImpostorTriangleSavings,
   IMPOSTOR_AUTO_ATOM_THRESHOLD,
   IMPOSTOR_FRAGMENT_SHADER,
+  pickSphereImpostorRay,
   shouldUseSphereImpostor,
+  useImpostorStore,
 } from '../impostor-shader'
 import {
   benchmarkSyntheticMarchingCubes,
@@ -47,6 +50,30 @@ describe('v7.0-C WebGL2 Instanced Sphere Impostor', () => {
 
     mesh.geometry.dispose()
     ;(mesh.material as { dispose: () => void }).dispose()
+  })
+
+  test('pickSphereImpostorRay returns nearest intersected atom and ignores misses', () => {
+    const centers = new Float32Array([0, 0, -10, 0, 0, -5, 5, 5, -5])
+    const radii = new Float32Array([1.5, 1.5, 1.5])
+    const atomMap = new Int32Array([101, 202, 303])
+    const hit = pickSphereImpostorRay(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -1), centers, radii, atomMap)
+    expect(hit).not.toBeNull()
+    expect(hit!.atomIdx).toBe(202)
+    expect(hit!.distance).toBeCloseTo(3.5, 4)
+
+    const miss = pickSphereImpostorRay(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0), centers, radii, atomMap)
+    expect(miss).toBeNull()
+  })
+
+  test('useImpostorStore tracks mode and live active runtime atom count', () => {
+    const st = useImpostorStore.getState()
+    st.setMode('on')
+    st.setRuntime(true, 42_000)
+    expect(useImpostorStore.getState().mode).toBe('on')
+    expect(useImpostorStore.getState().active).toBe(true)
+    expect(useImpostorStore.getState().activeAtoms).toBe(42_000)
+    st.setRuntime(false, 0)
+    st.setMode('auto')
   })
 })
 

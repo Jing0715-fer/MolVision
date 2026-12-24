@@ -164,6 +164,12 @@ for (const fn of ['setMutantOverlay', 'setWaterMetalOverlay', 'setDockingPoseOve
 for (const grp of ['this.mutantGroup', 'this.waterMetalGroup', 'this.dockingGroup', 'this.glycanGroup', 'this.qscoreGroup']) {
   assert(engineTs.includes(`this.clearGroupChildren(${grp})`), `engine.ts disposes ${grp}`)
 }
+assert(engineTs.includes('createSphereImpostorMesh('), 'engine.ts wires WebGL2 createSphereImpostorMesh in spacefill path')
+assert(engineTs.includes('syncImpostorRuntime('), 'engine.ts reports Sphere Impostor runtime state')
+const statusBarTs = read('src/components/studio/StatusBar.tsx') || ''
+assert(statusBarTs.includes('useImpostorStore'), 'StatusBar.tsx displays WebGL2 Sphere Impostor status badge')
+const molViewerTs = read('src/components/molecular/MolViewer.tsx') || ''
+assert(molViewerTs.includes('useImpostorStore.subscribe'), 'MolViewer.tsx syncs engine on Impostor mode change')
 
 // 5. 可选在线 Dev Server 探活
 const liveIdx = process.argv.indexOf('--live')

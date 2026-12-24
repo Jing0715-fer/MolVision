@@ -9,6 +9,7 @@ import { loadFiles, fetchPdbId } from '@/lib/molecular/loader'
 import { saveSession } from '@/lib/molecular/session'
 import { flushEngineReady } from '@/lib/molecular/engine-ready'
 import { useMapStore } from '@/lib/molecular/map-store'
+import { useImpostorStore } from '@/lib/molecular/impostor-shader'
 import { useTheme } from 'next-themes'
 import { toast } from 'sonner'
 import { GraduationCap } from 'lucide-react'
@@ -210,11 +211,16 @@ export default function MolViewer() {
       lastMapSig = sig
       scheduleSave()
     })
+    // v7.0-C：WebGL2 Sphere Impostor 模式切换（perf impostor auto|on|off）立即触发引擎同步
+    const unsubImpostor = useImpostorStore.subscribe((s, prev) => {
+      if (prev.mode !== s.mode) engine.current?.sync(useMolStore.getState())
+    })
     const onBeforeUnload = () => saveSession()
     window.addEventListener('beforeunload', onBeforeUnload)
     return () => {
       unsub()
       unsubMap()
+      unsubImpostor()
       window.removeEventListener('beforeunload', onBeforeUnload)
       if (saveTimer) clearTimeout(saveTimer)
       eng.dispose()

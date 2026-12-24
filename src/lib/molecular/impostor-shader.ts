@@ -185,12 +185,64 @@ export function createSphereImpostorMesh(
   return mesh
 }
 
+export interface ImpostorPickHit {
+  atomIdx: number
+  distance: number
+}
+
+/**
+ * 对 Instanced Sphere Impostor 执行解析射线-球体求交（供 engine.ts pickAt 拾取原子）。
+ * 与 THREE.Raycaster 保持一致：仅返回 rayOrigin 前方（t > 0）距离最近的命中球体。
+ */
+export function pickSphereImpostorRay(
+  rayOrigin: THREE.Vector3,
+  rayDir: THREE.Vector3,
+  centers: Float32Array,
+  radii: Float32Array,
+  atomMap: Int32Array,
+): ImpostorPickHit | null {
+  const ox = rayOrigin.x, oy = rayOrigin.y, oz = rayOrigin.z
+  const dx = rayDir.x, dy = rayDir.y, dz = rayDir.z
+  const count = Math.min(Math.floor(centers.length / 3), radii.length, atomMap.length)
+  let bestDist = Infinity
+  let bestAtom = -1
+  for (let k = 0; k < count; k++) {
+    const k3 = k * 3
+    const vx = centers[k3] - ox
+    const vy = centers[k3 + 1] - oy
+    const vz = centers[k3 + 2] - oz
+    const tca = vx * dx + vy * dy + vz * dz
+    if (tca < 0) continue
+    const r = radii[k]
+    const d2 = vx * vx + vy * vy + vz * vz - tca * tca
+    const r2 = r * r
+    if (d2 > r2) continue
+    const thc = Math.sqrt(r2 - d2)
+    const t = tca - thc > 0 ? tca - thc : tca + thc
+    if (t > 0 && t < bestDist) {
+      bestDist = t
+      bestAtom = atomMap[k]
+    }
+  }
+  return bestAtom >= 0 ? { atomIdx: bestAtom, distance: bestDist } : null
+}
+
 interface ImpostorState {
   mode: ImpostorMode
+  /** 当前场景中是否有可见的 spacefill 表示正通过 WebGL2 Sphere Impostor 渲染 */
+  active: boolean
+  /** 当前由 Sphere Impostor 渲染的可见原子总数 */
+  activeAtoms: number
   setMode: (mode: ImpostorMode) => void
+  setRuntime: (active: boolean, activeAtoms: number) => void
 }
 
 export const useImpostorStore = create<ImpostorState>()((set) => ({
   mode: 'auto',
+  active: false,
+  activeAtoms: 0,
   setMode: (mode) => set({ mode }),
+  setRuntime: (active, activeAtoms) => set((prev) =>
+    prev.active === active && prev.activeAtoms === activeAtoms ? prev : { active, activeAtoms },
+  ),
 }))

@@ -9,6 +9,7 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
 import { EdgeShader, srgbComponents } from './edge-shader'
 import { usePerfStore } from './perf-store'
 import { evaluateGpuMemoryPressure, evaluateInteractiveLod, LOD_RESTORE_DELAY_MS, marchingCubesLod, type GpuTelemetry, type InteractiveLodDecision } from './perf-lod'
+import { createSphereImpostorMesh, pickSphereImpostorRay, shouldUseSphereImpostor, useImpostorStore } from './impostor-shader'
 import { useViewportStore } from './viewport-store'
 import { AnaglyphEffect } from 'three/examples/jsm/effects/AnaglyphEffect.js'
 import { mateTransforms, orthoMatrix, symOpsFor, type CrystalCell } from './symmetry'
@@ -910,6 +911,7 @@ export class MolEngine {
       // 封盖深度明暗：把场景包围盒投影到 NDC 取 z 范围（shader 内归一化视深用）
       if (capUniforms.uCapShadeOn.value > 0.5) this.updateCapDepthRange(cam)
     }
+    this.syncImpostorClipUniforms(cam)
     // 渲染：stereo 红蓝立体优先，其次 v6.2-B 3D 卷帘双通分屏（setScissor），再其次 GTAO/轮廓线 composer，最后直接渲染
     const swipeBase = this.swipeCompare ? this.views.get(this.swipeCompare.baseId) : undefined
     const swipeHead = this.swipeCompare ? this.views.get(this.swipeCompare.headId) : undefined
@@ -2167,9 +2169,28 @@ export class MolEngine {
     if (!list.length) return null
     this.raycaster.setFromCamera(ndc, this.activeCamera)
     this.raycaster.params.Line = { threshold: 0.35 }
-    const objs = list.map(l => l.obj)
-    const hits = this.raycaster.intersectObjects(objs, false)
+    const regularObjs: THREE.Object3D[] = []
+    let bestImpostor: { structureId: string; atomIdx: number; residueIdx: number; distance: number } | null = null
+    for (const item of list) {
+      const impPick = item.obj.userData?.impostorPick as { centers: Float32Array; radii: Float32Array; atomMap: Int32Array } | undefined
+      if (impPick) {
+        const data = dataRegistry.get(item.structureId)
+        if (!data) continue
+        const invMat = new THREE.Matrix4().copy(item.obj.matrixWorld).invert()
+        const localRay = this.raycaster.ray.clone().applyMatrix4(invMat)
+        const ih = pickSphereImpostorRay(localRay.origin, localRay.direction, impPick.centers, impPick.radii, impPick.atomMap)
+        if (ih && (!bestImpostor || ih.distance < bestImpostor.distance)) {
+          bestImpostor = { structureId: item.structureId, atomIdx: ih.atomIdx, residueIdx: data.atomResidue[ih.atomIdx], distance: ih.distance }
+        }
+      } else {
+        regularObjs.push(item.obj)
+      }
+    }
+    const hits = regularObjs.length ? this.raycaster.intersectObjects(regularObjs, false) : []
     for (const hit of hits) {
+      if (bestImpostor && bestImpostor.distance <= hit.distance) {
+        return { structureId: bestImpostor.structureId, atomIdx: bestImpostor.atomIdx, residueIdx: bestImpostor.residueIdx }
+      }
       const entry = list.find(l => l.obj === hit.object)
       if (!entry) continue
       const data = dataRegistry.get(entry.structureId)
@@ -2214,6 +2235,9 @@ export class MolEngine {
         }
         return { structureId: entry.structureId, atomIdx: best, residueIdx: data.atomResidue[best] }
       }
+    }
+    if (bestImpostor) {
+      return { structureId: bestImpostor.structureId, atomIdx: bestImpostor.atomIdx, residueIdx: bestImpostor.residueIdx }
     }
     return null
   }
@@ -2370,6 +2394,8 @@ export class MolEngine {
         }
       }
     }
+    // v7.0-C：同步 WebGL2 Sphere Impostor 实时激活状态至 StatusBar
+    this.syncImpostorRuntime()
     // 晶胞盒（show cell）
     this.updateCellBox(state)
     // 脂双层板（membrane 命令：键控重建）
@@ -5242,7 +5268,8 @@ export class MolEngine {
     const sel = rep.excludeSelections?.length
       ? `${rep.selection} ${rep.excludeSelections.join(' ')}`
       : rep.selection
-    if (!sel || !/[A-Za-z]/.test(sel)) return ''
+    const impostorTag = rep.type === 'spacefill' ? `|imp:${useImpostorStore.getState().mode}` : ''
+    if (!sel || !/[A-Za-z]/.test(sel)) return impostorTag
     const store = useMolStore.getState()
     let out = ''
     // 当前选择（sele/sel；zone 改写形式也含 sele）
@@ -5270,7 +5297,7 @@ export class MolEngine {
     if (/(^|[^A-Za-z0-9_])model\d+(?![A-Za-z0-9_])/.test(sel)) {
       out += `|mdl:${store.structures.length}`
     }
-    return out
+    return out + impostorTag
   }
 
   private buildRep(entry: StructureEntry, rep: RepConfig, data: StructureData, view: StructureView, settings: Settings, filtersKey: string) {
@@ -5348,9 +5375,50 @@ export class MolEngine {
     const opts = { quality: settings.quality }
     let build: RepBuild
     switch (rep.type) {
-      case 'spacefill':
-        build = buildSpheres(data, atomIdx, colors, 'vdw', rep.ballScale, opts)
+      case 'spacefill': {
+        const impMode = useImpostorStore.getState().mode
+        if (this.renderer.capabilities.isWebGL2 && shouldUseSphereImpostor(atomIdx.length, impMode)) {
+          const n = atomIdx.length
+          const centers = new Float32Array(n * 3)
+          const radii = new Float32Array(n)
+          const colArr = new Float32Array(n * 3)
+          const atomMap = new Int32Array(n)
+          const pos = data.atoms.positions
+          for (let k = 0; k < n; k++) {
+            const i = atomIdx[k]
+            const k3 = k * 3
+            const i3 = i * 3
+            centers[k3] = pos[i3]
+            centers[k3 + 1] = pos[i3 + 1]
+            centers[k3 + 2] = pos[i3 + 2]
+            radii[k] = elementInfo(data.atoms.elements[i]).vdw * rep.ballScale
+            colArr[k3] = colors[i3]
+            colArr[k3 + 1] = colors[i3 + 1]
+            colArr[k3 + 2] = colors[i3 + 2]
+            atomMap[k] = i
+          }
+          const mesh = createSphereImpostorMesh(centers, radii, colArr, {
+            radiusScale: 1.0,
+            specular: settings.specular ? 0.22 : 0,
+          })
+          mesh.userData.isSphereImpostor = true
+          mesh.userData.impostorAtoms = n
+          mesh.userData.impostorPick = { centers, radii, atomMap }
+          const group = new THREE.Group()
+          group.add(mesh)
+          build = {
+            group,
+            pickables: [{ mesh, kind: 'spheres', atomMap }],
+            dispose: () => {
+              mesh.geometry.dispose()
+              ;(mesh.material as THREE.Material).dispose()
+            },
+          }
+        } else {
+          build = buildSpheres(data, atomIdx, colors, 'vdw', rep.ballScale, opts)
+        }
         break
+      }
       case 'ballstick':
       case 'sticks': {
         const group = new THREE.Group()
@@ -6203,6 +6271,11 @@ export class MolEngine {
     this.scene.traverse(o => {
       const mesh = o as THREE.Mesh
       if (!mesh.material) return
+      if (mesh.userData?.isSphereImpostor) {
+        const raw = mesh.material as THREE.RawShaderMaterial
+        if (raw.uniforms?.uSpecular) raw.uniforms.uSpecular.value = specular ? 0.22 : 0
+        return
+      }
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
       for (const m of mats) {
         const std = m as THREE.MeshStandardMaterial
@@ -6212,6 +6285,45 @@ export class MolEngine {
         std.envMapIntensity = specular ? 1 : 0
       }
     })
+  }
+
+  /** v7.0-C：汇总当前可见 Sphere Impostor 原子规模并上报 useImpostorStore */
+  private syncImpostorRuntime() {
+    let activeAtoms = 0
+    for (const view of this.views.values()) {
+      if (!view.group.visible) continue
+      for (const rv of view.reps.values()) {
+        if (!rv.build.group.visible) continue
+        rv.build.group.traverse(o => {
+          if (o.userData?.isSphereImpostor && typeof o.userData.impostorAtoms === 'number') {
+            activeAtoms += o.userData.impostorAtoms
+          }
+        })
+      }
+    }
+    useImpostorStore.getState().setRuntime(activeAtoms > 0, activeAtoms)
+  }
+
+  /** v7.0-C：将 slab 主裁剪面同步至活跃 Sphere Impostor 的视图空间 uniform */
+  private syncImpostorClipUniforms(cam: THREE.Camera) {
+    if (!useImpostorStore.getState().active) return
+    const slabOn = !!this.settings?.slab
+    const viewPlane = slabOn ? this.clippingPlanes[0].clone().applyMatrix4(cam.matrixWorldInverse) : null
+    for (const view of this.views.values()) {
+      if (!view.group.visible) continue
+      for (const rv of view.reps.values()) {
+        if (!rv.build.group.visible) continue
+        rv.build.group.traverse(o => {
+          if (!o.userData?.isSphereImpostor) return
+          const mat = (o as THREE.Mesh).material as THREE.RawShaderMaterial
+          if (!mat?.uniforms?.uClipEnabled || !mat.uniforms.uClipPlaneView) return
+          mat.uniforms.uClipEnabled.value = slabOn ? 1 : 0
+          if (viewPlane) {
+            mat.uniforms.uClipPlaneView.value.set(viewPlane.normal.x, viewPlane.normal.y, viewPlane.normal.z, viewPlane.constant)
+          }
+        })
+      }
+    }
   }
 
   private setClippingInfinite() {
@@ -7056,6 +7168,7 @@ export class MolEngine {
 
   dispose() {
     this.disposed = true
+    useImpostorStore.getState().setRuntime(false, 0)
     if (this.lodRestoreTimer !== null) { clearTimeout(this.lodRestoreTimer); this.lodRestoreTimer = null }
     cancelAnimationFrame(this.raf)
     this.ro.disconnect()

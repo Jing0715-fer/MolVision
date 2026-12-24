@@ -15,6 +15,7 @@ import { useContactStore } from '@/lib/molecular/contacts-store'
 import { useSasaStore } from '@/lib/molecular/sasa-store'
 import { useMapStore } from '@/lib/molecular/map-store'
 import { usePerfStore } from '@/lib/molecular/perf-store'
+import { estimateImpostorTriangleSavings, useImpostorStore } from '@/lib/molecular/impostor-shader'
 import { useI18n } from '@/i18n'
 import { LanguageToggle } from './LanguageToggle'
 import { cn } from '@/lib/utils'
@@ -137,6 +138,10 @@ function PerfBadges() {
   const { t } = useI18n()
   const showFps = useMolStore(s => s.settings.showFps)
   const perf = usePerfStore(s => s)
+  const impostorMode = useImpostorStore(s => s.mode)
+  const impostorActive = useImpostorStore(s => s.active)
+  const impostorAtoms = useImpostorStore(s => s.activeAtoms)
+  const impostorEst = impostorActive && impostorAtoms > 0 ? estimateImpostorTriangleSavings(impostorAtoms) : null
   return (
     <>
       {/* 自动性能模式降级徽章（琥珀警示：后处理已临时关闭、像素比 ×0.6） */}
@@ -156,6 +161,28 @@ function PerfBadges() {
           title={t({ zh: '交互动态 LOD 已激活：拖拽期间临时旁路后处理并限幅像素比，松手 150ms 后自动恢复全画质（perf lod off 可关闭）', en: 'Interactive LOD active: post-processing bypassed & pixel ratio capped while dragging; restores 150ms after release (perf lod off to disable)' })}
         >
           LOD
+        </span>
+      )}
+
+      {/* v7.0-C：WebGL2 Instanced Sphere Impostor 状态徽章（spacefill 启用或手动 ON 时显示） */}
+      {(impostorActive || impostorMode === 'on') && (
+        <span
+          className={cn(
+            'status-val hidden shrink-0 items-center gap-1 font-semibold md:flex',
+            impostorActive ? 'text-cyan-400' : 'text-cyan-400/70',
+          )}
+          title={impostorEst
+            ? t({
+                zh: `WebGL2 Sphere Impostor 已激活（模式 ${impostorMode.toUpperCase()} · ${impostorAtoms.toLocaleString()} 原子 · 三角形降幅 ${impostorEst.reductionPct}% · perf impostor auto|on|off）`,
+                en: `WebGL2 Sphere Impostor active (${impostorMode.toUpperCase()} · ${impostorAtoms.toLocaleString()} atoms · −${impostorEst.reductionPct}% triangles · perf impostor auto|on|off)`,
+              })
+            : t({
+                zh: 'WebGL2 Sphere Impostor 已强制开启（切换至 spacefill 空间填充表示后自动生效 · perf impostor auto|off）',
+                en: 'WebGL2 Sphere Impostor armed ON (applies automatically to spacefill representations · perf impostor auto|off)',
+              })}
+        >
+          <Dot tone={impostorActive ? 'bg-cyan-400' : 'bg-cyan-400/50'} />
+          Impostor{impostorActive && impostorAtoms > 0 ? ` ${impostorAtoms >= 1000 ? `${(impostorAtoms / 1000).toFixed(impostorAtoms >= 10_000 ? 0 : 1)}k` : impostorAtoms}` : ' ON'}
         </span>
       )}
 
