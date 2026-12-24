@@ -6,7 +6,6 @@ import { ChevronDown, ChevronRight, Download, Grid3x3, Layers, Play, Trash2 } fr
 import { dataRegistry, engineRef, useMolStore, buildNamedMasks } from '@/lib/molecular/store'
 import { evaluateSelection } from '@/lib/molecular/selection'
 import { exportMultiCompareCsv, useMultiCompareStore } from '@/lib/molecular/multi-compare'
-import { runHeavyTask } from '@/lib/molecular/heavy-scheduler'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 
@@ -41,7 +40,7 @@ export function MultiCompareSection() {
   const result = useMultiCompareStore((s) => s.result)
   const computing = useMultiCompareStore((s) => s.computing)
   const error = useMultiCompareStore((s) => s.error)
-  const run = useMultiCompareStore((s) => s.run)
+  const runAsync = useMultiCompareStore((s) => s.runAsync)
   const clear = useMultiCompareStore((s) => s.clear)
 
   const [open, setOpen] = useState(false)
@@ -52,7 +51,7 @@ export function MultiCompareSection() {
 
   const handleRun = async () => {
     setStatusMsg(null)
-    const res = await runHeavyTask(() => run())
+    const res = await runAsync()
     if (res) setOpen(true)
   }
 

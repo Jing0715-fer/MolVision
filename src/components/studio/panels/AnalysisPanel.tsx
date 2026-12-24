@@ -30,6 +30,7 @@ import { WaterMetalSection } from './WaterMetalSection'
 import { DockingSection } from './DockingSection'
 import { GlycanSection } from './GlycanSection'
 import { ReviewSection } from './ReviewSection'
+import { getWorkspacePresetDef, isAnalysisSectionVisible, useWorkspacePresetStore, type AnalysisSectionId } from '@/lib/molecular/workspace-preset'
 import { buildStructuralAssessmentHtml } from '@/lib/molecular/assessment-report'
 import { buildScenePymolScript } from '@/lib/molecular/pml-export'
 import { Slider } from '@/components/ui/slider'
@@ -55,6 +56,10 @@ const XBSA_EXPR_EXAMPLES: { label: string; expr: string }[] = [
 export function AnalysisPanel() {
   const { t, locale } = useI18n()
   const activeId = useMolStore(s => s.activeId)
+  const workspacePreset = useWorkspacePresetStore(s => s.preset)
+  const setWorkspacePreset = useWorkspacePresetStore(s => s.setPreset)
+  const showSection = (id: AnalysisSectionId) => isAnalysisSectionVisible(workspacePreset, id)
+  const activePresetDef = getWorkspacePresetDef(workspacePreset)
   const structures = useMolStore(s => s.structures)
   const setSelection = useMolStore(s => s.setSelection)
   const setActive = useMolStore(s => s.setActive)
@@ -955,29 +960,47 @@ export function AnalysisPanel() {
             </button>
           </div>
 
+          {workspacePreset !== 'all' && (
+            <div className="mx-2 mt-3 flex items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/5 px-2.5 py-1.5 text-[10px]">
+              <span className="truncate text-foreground/85">
+                {t({
+                  zh: `场景聚焦：${activePresetDef.label.zh}（${activePresetDef.sections.length}/16 模块）`,
+                  en: `Focused: ${activePresetDef.label.en} (${activePresetDef.sections.length}/16 modules)`,
+                })}
+              </span>
+              <button
+                type="button"
+                onClick={() => setWorkspacePreset('all')}
+                className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 font-medium text-primary transition hover:bg-primary/15"
+              >
+                {t({ zh: '显示全部', en: 'Show all' })}
+              </button>
+            </div>
+          )}
+
           {/* 2D 配体-蛋白互作图（LigPlot+ 风格 SVG/PNG 导出 + 3D 侧链聚焦） */}
-          <Ligand2DSection />
+          {showSection('ligand2d') && <Ligand2DSection />}
 
           {/* AlphaFold PAE 交互矩阵（自动拉取/本地上传 + 框选结构域 + 3D/SequenceBar 联动） */}
-          <PaeMatrixSection />
+          {showSection('pae') && <PaeMatrixSection />}
 
           {/* r113：拉马钱德兰图 QC（孤儿模块 rama.ts 接入 UI——φ/ψ 散点 + 分区背景 + 离群审计/选择） */}
-          <RamaSection />
+          {showSection('rama') && <RamaSection />}
 
           {/* 全模型空间碰撞（Clashscore）、主链断链与顺式肽键 3D 诊断 */}
-          <ClashValidationSection />
-          <BfactorProfileSection />
-          <RmsdProfileSection />
-          <StabilizingNetSection />
-          <MutagenesisSection />
-          <ConservationSection />
-          <MembraneSection />
-          <AntibodySection />
-          <WaterMetalSection />
-          <DockingSection />
-          <GlycanSection />
-          <MultiCompareSection />
-          <ReviewSection />
+          {showSection('clash') && <ClashValidationSection />}
+          {showSection('bfactor') && <BfactorProfileSection />}
+          {showSection('rmsd') && <RmsdProfileSection />}
+          {showSection('stabilizing') && <StabilizingNetSection />}
+          {showSection('mutagenesis') && <MutagenesisSection />}
+          {showSection('conservation') && <ConservationSection />}
+          {showSection('membrane') && <MembraneSection />}
+          {showSection('antibody') && <AntibodySection />}
+          {showSection('waterMetal') && <WaterMetalSection />}
+          {showSection('docking') && <DockingSection />}
+          {showSection('glycan') && <GlycanSection />}
+          {showSection('multiCompare') && <MultiCompareSection />}
+          {showSection('review') && <ReviewSection />}
           <div className="border-t border-border/50 pt-3">
             <div className="grid grid-cols-2 gap-1.5">
               <button

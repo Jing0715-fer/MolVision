@@ -2,11 +2,12 @@
 
 // 左侧面板：图标栏 + 分页面板（结构/表示/颜色/选择/测量/分析/密度图/场景/信息）
 // 面板宽度可拖拽调整（右缘把手，持久化 + 双击复位）
-import { useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   Boxes, Info, Palette, Ruler, Settings2, Shapes, Target, ChevronLeft, FlaskConical, Grid3x3,
 } from 'lucide-react'
 import { useMolStore } from '@/lib/molecular/store'
+import { WORKSPACE_PRESETS, useWorkspacePresetStore } from '@/lib/molecular/workspace-preset'
 import { useI18n, type DualText } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { StructuresPanel } from './panels/StructuresPanel'
@@ -66,12 +67,19 @@ export function LeftPanel() {
   const { t } = useI18n()
   const ui = useMolStore(s => s.ui)
   const setUi = useMolStore(s => s.setUi)
+  const preset = useWorkspacePresetStore(s => s.preset)
+  const setPreset = useWorkspacePresetStore(s => s.setPreset)
+  const hydratePreset = useWorkspacePresetStore(s => s.hydrate)
   const [mobileOpen, setMobileOpen] = useState(false)
   // 面板宽度：拖拽中用户值优先；否则恢复持久化宽度（水合后；首帧用默认值避免 SSR 不一致）
   const mounted = useMounted()
   const [userW, setUserW] = useState<number | null>(null)
   const panelW = userW ?? (mounted ? loadPanelWidth() : PANEL_W_DEFAULT)
   const drag = useRef<{ startX: number; startW: number } | null>(null)
+
+  useEffect(() => {
+    hydratePreset()
+  }, [hydratePreset])
 
   const onHandleDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault() // 防止拖拽中选中文本
@@ -116,6 +124,32 @@ export function LeftPanel() {
         >
           <ChevronLeft className="h-3.5 w-3.5" />
         </button>
+      </div>
+      {/* v5.9 场景工作区预设切换条（全部 / 电镜验收 / 药化 SAR / 抗体评估） */}
+      <div
+        role="group"
+        aria-label={t({ zh: '场景工作区预设', en: 'Workspace scenario presets' })}
+        className="flex shrink-0 items-center gap-1 border-b border-border/60 bg-muted/30 px-2 py-1.5 dark:bg-background/40"
+      >
+        {WORKSPACE_PRESETS.map((wp) => {
+          const active = preset === wp.id
+          return (
+            <button
+              key={wp.id}
+              type="button"
+              onClick={() => setPreset(wp.id, { switchPanel: wp.id !== 'all' })}
+              title={`${t(wp.label)} — ${t(wp.desc)}`}
+              className={cn(
+                'flex-1 cursor-pointer rounded-md px-1.5 py-1 text-[10px] font-medium transition',
+                active
+                  ? 'bg-primary/15 text-primary ring-1 ring-primary/30'
+                  : 'text-muted-foreground hover:bg-accent/70 hover:text-foreground',
+              )}
+            >
+              {t(wp.shortLabel)}
+            </button>
+          )
+        })}
       </div>
       <div className="mol-scroll flex-1 overflow-y-auto">
         {ui.panel === 'structures' && <StructuresPanel />}

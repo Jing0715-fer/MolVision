@@ -1,8 +1,9 @@
-// 多结构全两两 Cα RMSD 矩阵与结合口袋 / 配体接触对比引擎
+// 多结构全两两 Cα RMSD 矩阵与结合口袋 / 配体接触对比引擎（支持 WebWorker 批量 Kabsch RMSD 卸载）
 import { create } from 'zustand'
 import { dataRegistry, useMolStore } from './store'
-import { superposeStructures } from './superpose'
+import { alignSequences, extractAllSequences, superposeStructures } from './superpose'
 import { detectProteinPockets } from './pockets'
+import { runWorkerKernel } from './worker-pool'
 import type { StructureData } from './parser'
 
 export interface PairwiseRmsdCell {
@@ -40,6 +41,7 @@ export interface MultiCompareResult {
   meanRmsd: number
   pockets: StructurePocketSummary[]
   computeMs: number
+  inWorker?: boolean
 }
 
 /** 统计单结构蛋白-配体 4.0 Å 内重原子接触数与配体名称列表 */
@@ -119,8 +121,40 @@ function summarizeLigandContacts(data: StructureData): {
   }
 }
 
-/** 计算同屏多结构的全两两 Cα RMSD 矩阵与结合口袋/配体对比表 */
-export function computeMultiStructureMatrix(structureIds?: string[]): MultiCompareResult | null {
+
+/** 导出两两 RMSD 矩阵与口袋对比表为 CSV */
+export function exportMultiCompareCsv(result: MultiCompareResult): string {
+  const lines: string[] = []
+  lines.push('# Pairwise CA RMSD Matrix (Angstrom)')
+  lines.push(['Structure', ...result.names.map((n) => `"${n.replace(/"/g, '""')}"`)].join(','))
+  for (let i = 0; i < result.names.length; i++) {
+    const row = [
+      `"${result.names[i].replace(/"/g, '""')}"`,
+      ...result.rmsdMatrix[i].map((v) => (v === null ? '' : v.toFixed(2))),
+    ]
+    lines.push(row.join(','))
+  }
+  lines.push('')
+  lines.push('# Pocket & Ligand Comparison')
+  lines.push('Structure,PolymerResidues,LigandCount,Ligands,LigandContacts_4A,PocketsFound,TopPocketVol_A3,TopPocketHydrophobic,Druggability')
+  for (const p of result.pockets) {
+    lines.push([
+      `"${p.name.replace(/"/g, '""')}"`,
+      p.residueCount,
+      p.ligandCount,
+      `"${p.ligandNames.join(';')}"`,
+      p.ligandContactCount,
+      p.pocketCount,
+      p.topPocketVolume,
+      `${Math.round(p.topPocketHydrophobic * 100)}%`,
+      p.topPocketDruggability,
+    ].join(','))
+  }
+  return lines.join('\n')
+}
+
+/** 异步版多结构矩阵计算：将两两匹配 Cα 坐标的 Horn-Kabsch RMSD 批量卸载至 WebWorker 池，失败时自动降级主线程 */
+export async function computeMultiStructureMatrixAsync(structureIds?: string[]): Promise<MultiCompareResult | null> {
   const t0 = performance.now()
   const store = useMolStore.getState()
   const candidates = (structureIds && structureIds.length > 0
@@ -134,6 +168,63 @@ export function computeMultiStructureMatrix(structureIds?: string[]): MultiCompa
   const ids = candidates.map((s) => s.id)
   const names = candidates.map((s) => s.name)
   const datas = ids.map((id) => dataRegistry.get(id)!)
+  const primarySeqs = datas.map((d) => extractAllSequences(d)[0] ?? null)
+
+  interface PairJobMeta {
+    i: number
+    j: number
+    matched: number
+    mobileChain: string
+    refChain: string
+    a: Float32Array
+    b: Float32Array
+  }
+  const pairMetas: PairJobMeta[] = []
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const si = primarySeqs[i]
+      const sj = primarySeqs[j]
+      if (!si || !sj) {
+        pairMetas.push({ i, j, matched: 0, mobileChain: si?.chainId ?? '', refChain: sj?.chainId ?? '', a: new Float32Array(0), b: new Float32Array(0) })
+        continue
+      }
+      const aligned = alignSequences(si.sequence, sj.sequence).pairs
+      const posI = datas[i].atoms.positions
+      const posJ = datas[j].atoms.positions
+      const aCoords: number[] = []
+      const bCoords: number[] = []
+      for (const [pi, pj] of aligned) {
+        const ai = si.caAtoms[pi]
+        const aj = sj.caAtoms[pj]
+        if (ai < 0 || aj < 0) continue
+        aCoords.push(posI[ai * 3], posI[ai * 3 + 1], posI[ai * 3 + 2])
+        bCoords.push(posJ[aj * 3], posJ[aj * 3 + 1], posJ[aj * 3 + 2])
+      }
+      pairMetas.push({
+        i,
+        j,
+        matched: aCoords.length / 3,
+        mobileChain: si.chainId,
+        refChain: sj.chainId,
+        a: new Float32Array(aCoords),
+        b: new Float32Array(bCoords),
+      })
+    }
+  }
+
+  const workerRes = await runWorkerKernel<{ rmsds: Float32Array }>(
+    'rmsd-pairwise',
+    { pairs: pairMetas.map((p) => ({ a: p.a, b: p.b })) },
+    () => {
+      const rmsds = new Float32Array(pairMetas.length)
+      for (let k = 0; k < pairMetas.length; k++) {
+        const { i, j } = pairMetas[k]
+        const res = superposeStructures(datas[i], datas[j])
+        rmsds[k] = res.ok && Number.isFinite(res.rmsd) ? res.rmsd : NaN
+      }
+      return { rmsds }
+    },
+  )
 
   const rmsdMatrix: (number | null)[][] = Array.from({ length: n }, (_, i) =>
     Array.from({ length: n }, (_, j) => (i === j ? 0 : null)),
@@ -142,34 +233,32 @@ export function computeMultiStructureMatrix(structureIds?: string[]): MultiCompa
     Array.from({ length: n }, (_, j) => (i === j ? datas[i].residues.filter((r) => r.polymer).length : 0)),
   )
   const pairDetails: PairwiseRmsdCell[] = []
-
   let minRmsd = Infinity
   let maxRmsd = 0
   let sumRmsd = 0
   let validPairs = 0
 
-  for (let i = 0; i < n; i++) {
-    for (let j = i + 1; j < n; j++) {
-      const res = superposeStructures(datas[i], datas[j])
-      const val = res.ok && Number.isFinite(res.rmsd) ? Math.round(res.rmsd * 100) / 100 : null
-      rmsdMatrix[i][j] = val
-      rmsdMatrix[j][i] = val
-      matchedMatrix[i][j] = res.matched
-      matchedMatrix[j][i] = res.matched
-      pairDetails.push({
-        i,
-        j,
-        rmsd: val,
-        matched: res.matched,
-        mobileChain: res.mobileChain,
-        refChain: res.refChain,
-      })
-      if (val !== null) {
-        if (val < minRmsd) minRmsd = val
-        if (val > maxRmsd) maxRmsd = val
-        sumRmsd += val
-        validPairs++
-      }
+  for (let k = 0; k < pairMetas.length; k++) {
+    const meta = pairMetas[k]
+    const raw = workerRes.data.rmsds[k]
+    const val = Number.isFinite(raw) ? Math.round(raw * 100) / 100 : null
+    rmsdMatrix[meta.i][meta.j] = val
+    rmsdMatrix[meta.j][meta.i] = val
+    matchedMatrix[meta.i][meta.j] = meta.matched
+    matchedMatrix[meta.j][meta.i] = meta.matched
+    pairDetails.push({
+      i: meta.i,
+      j: meta.j,
+      rmsd: val,
+      matched: meta.matched,
+      mobileChain: meta.mobileChain,
+      refChain: meta.refChain,
+    })
+    if (val !== null) {
+      if (val < minRmsd) minRmsd = val
+      if (val > maxRmsd) maxRmsd = val
+      sumRmsd += val
+      validPairs++
     }
   }
 
@@ -223,45 +312,15 @@ export function computeMultiStructureMatrix(structureIds?: string[]): MultiCompa
     meanRmsd: validPairs > 0 ? Math.round((sumRmsd / validPairs) * 100) / 100 : 0,
     pockets,
     computeMs: Math.round(performance.now() - t0),
+    inWorker: workerRes.inWorker,
   }
-}
-
-/** 导出两两 RMSD 矩阵与口袋对比表为 CSV */
-export function exportMultiCompareCsv(result: MultiCompareResult): string {
-  const lines: string[] = []
-  lines.push('# Pairwise CA RMSD Matrix (Angstrom)')
-  lines.push(['Structure', ...result.names.map((n) => `"${n.replace(/"/g, '""')}"`)].join(','))
-  for (let i = 0; i < result.names.length; i++) {
-    const row = [
-      `"${result.names[i].replace(/"/g, '""')}"`,
-      ...result.rmsdMatrix[i].map((v) => (v === null ? '' : v.toFixed(2))),
-    ]
-    lines.push(row.join(','))
-  }
-  lines.push('')
-  lines.push('# Pocket & Ligand Comparison')
-  lines.push('Structure,PolymerResidues,LigandCount,Ligands,LigandContacts_4A,PocketsFound,TopPocketVol_A3,TopPocketHydrophobic,Druggability')
-  for (const p of result.pockets) {
-    lines.push([
-      `"${p.name.replace(/"/g, '""')}"`,
-      p.residueCount,
-      p.ligandCount,
-      `"${p.ligandNames.join(';')}"`,
-      p.ligandContactCount,
-      p.pocketCount,
-      p.topPocketVolume,
-      `${Math.round(p.topPocketHydrophobic * 100)}%`,
-      p.topPocketDruggability,
-    ].join(','))
-  }
-  return lines.join('\n')
 }
 
 interface MultiCompareState {
   result: MultiCompareResult | null
   computing: boolean
   error: string | null
-  run: (structureIds?: string[]) => MultiCompareResult | null
+  runAsync: (structureIds?: string[]) => Promise<MultiCompareResult | null>
   clear: () => void
 }
 
@@ -269,10 +328,10 @@ export const useMultiCompareStore = create<MultiCompareState>((set) => ({
   result: null,
   computing: false,
   error: null,
-  run: (structureIds) => {
+  runAsync: async (structureIds) => {
     set({ computing: true, error: null })
     try {
-      const res = computeMultiStructureMatrix(structureIds)
+      const res = await computeMultiStructureMatrixAsync(structureIds)
       if (!res) {
         set({ computing: false, error: 'Need at least 2 loaded structures' })
         return null

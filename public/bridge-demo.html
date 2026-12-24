@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>MolVision Bridge v1 Host Demo</title>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; background: #0f172a; color: #e2e8f0; }
+    header { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: #1e293b; border-bottom: 1px solid #334155; }
+    button { background: #0d9488; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; font-size: 12px; cursor: pointer; }
+    button.sec { background: #334155; }
+    main { flex: 1; display: grid; grid-template-columns: 1fr 300px; min-height: 0; }
+    iframe { width: 100%; height: 100%; border: 0; background: #020617; }
+    aside { border-left: 1px solid #334155; padding: 10px; overflow: auto; font-size: 12px; }
+    pre { white-space: pre-wrap; word-break: break-all; background: #020617; padding: 8px; border-radius: 6px; font-size: 11px; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>MolVision Bridge v1 宿主联调页</strong>
+    <button id="btn-load">推入示例 Bundle (1CRN + 批注)</button>
+    <button id="btn-cryoem" class="sec">切换 Cryo-EM 验收</button>
+    <button id="btn-medchem" class="sec">切换药化 SAR</button>
+    <button id="btn-focus" class="sec">聚焦残基 1-15</button>
+  </header>
+  <main>
+    <iframe id="mv" src="/"></iframe>
+    <aside>
+      <div><strong>事件日志（MolVision → 宿主）</strong></div>
+      <pre id="log">等待 READY…</pre>
+    </aside>
+  </main>
+  <script>
+    const PROTOCOL = 'molvision-bridge/v1';
+    const frame = document.getElementById('mv');
+    const logEl = document.getElementById('log');
+    function log(label, data) {
+      logEl.textContent = `[${new Date().toLocaleTimeString()}] ${label}\n${JSON.stringify(data, null, 2)}\n\n` + logEl.textContent;
+    }
+    window.addEventListener('message', (ev) => {
+      if (ev.data && ev.data.protocol === PROTOCOL) log(ev.data.type, ev.data);
+    });
+    document.getElementById('btn-load').onclick = () => {
+      frame.contentWindow.postMessage({
+        protocol: PROTOCOL,
+        type: 'LOAD_BUNDLE',
+        bundle: {
+          version: 1,
+          workspace: 'medchem',
+          receptor: { name: '1CRN (Demo)', pdbId: '1CRN' },
+          initialPins: [{ title: '示例审阅点', note: '由外部宿主平台通过 Bridge v1 注入', anchorResidue: 'chain A and resi 1-5', severity: 'info' }],
+          meta: { sourceApp: 'BridgeHostDemo', projectId: 'demo-001' }
+        }
+      }, '*');
+    };
+    document.getElementById('btn-cryoem').onclick = () => frame.contentWindow.postMessage({ protocol: PROTOCOL, type: 'SET_WORKSPACE', workspace: 'cryoem' }, '*');
+    document.getElementById('btn-medchem').onclick = () => frame.contentWindow.postMessage({ protocol: PROTOCOL, type: 'SET_WORKSPACE', workspace: 'medchem' }, '*');
+    document.getElementById('btn-focus').onclick = () => frame.contentWindow.postMessage({ protocol: PROTOCOL, type: 'FOCUS_TARGET', selection: 'resi 1-15' }, '*');
+  </script>
+</body>
+</html>

@@ -790,10 +790,9 @@ check "gen-thumbs非零退出闸"    "fails -eq 0" "scripts/gen-template-thumbs.
 # ---- r102 主代理：死依赖大扫除 + global-error 兜底 ----
 # 24 个零引用包（src/ 全模式 import 穷尽实证 + examples/config/middleware/交叉引用零命中）
 # + 7 个死 shadcn 模板件（calendar/input-otp/form/carousel/chart/drawer/resizable——
-# 业务引用 0 文件）移除；prisma/@prisma/client/db.ts 保留（平台标准栈 + db:* 脚本，
-# 零运行时代价）。负向守卫防依赖回潮（package.json 再现即 FAIL——倒逼新需求走
-# 既有栈或显式论证后同步移除守卫）
-check0 "死依赖不回潮"            "framer-motion|@dnd-kit|@mdxeditor|next-auth|next-intl|react-query|react-table|syntax-highlighter|embla-carousel|recharts|input-otp|react-hook-form|react-day-picker|react-resizable-panels|@reactuses|@hookform|react-markdown|@mdxeditor" "package.json"
+# 业务引用 0 文件）移除；v5.8.0 进一步清理 26 个死文件 + 17 个零引用依赖（含 prisma/@prisma/client/db.ts）。
+# 负向守卫防依赖回潮（package.json 再现即 FAIL——倒逼新需求走既有栈或显式论证后同步移除守卫）
+check0 "死依赖不回潮"            "framer-motion|@dnd-kit|@mdxeditor|next-auth|next-intl|react-query|react-table|syntax-highlighter|embla-carousel|recharts|input-otp|react-hook-form|react-day-picker|react-resizable-panels|@reactuses|@hookform|react-markdown|@prisma/client|\"prisma\"" "package.json"
 # 死模板件的独占符号零复活（文件已删——RechartsPrimitive/useCarousel/DrawerPrimitive
 # 只存在于已删的 chart/carousel/drawer.tsx）
 check0 "死模板符号不复活"        "RechartsPrimitive|useCarousel|DrawerPrimitive|OTPInput" "src"

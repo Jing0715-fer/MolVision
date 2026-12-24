@@ -1,0 +1,502 @@
+// v5.2–v5.8 高阶科学分析、Cryo-EM、协作评审与脚本导出命令域处理器
+// 从 commands.ts 独立拆出以降低单文件复杂度；由 runCommand 统一委托调用
+import { dataRegistry, engineRef, useMolStore } from '../store'
+import { copyReviewShareLinkToClipboard } from '../share-link'
+import { annotateAntibody, useAntibodyStore } from '../antibody'
+import { useMultiCompareStore } from '../multi-compare'
+import { useMapDiffStore } from '../map-diff'
+import {
+  clearLocalResolutionMap,
+  recomputeMapDiffNorm,
+  restoreBaseMapFromDiff,
+  updateLocalResolutionStyle,
+} from '../map-load'
+import { buildSceneChimeraXScript } from '../cxc-export'
+import { buildScenePymolScript } from '../pml-export'
+import { buildStructuralAssessmentHtml } from '../assessment-report'
+import { analyzeWaterAndMetals, useWaterMetalStore } from '../water-metal'
+import { generateDemoDockingPoses, useDockingStore } from '../docking'
+import { analyzeGlycans, useGlycanStore } from '../glycans'
+import { useAnnotationStore } from '../annotations'
+import { useQScoreStore } from '../qscore'
+import { useLocResStore, type LocResPalette } from '../locres'
+import {
+  computeConservationReport,
+  exportConservationCsv,
+  generateDemoHomologMsa,
+  useConservationStore,
+  writeConservationToStructure,
+} from '../conservation'
+import { tt } from '@/i18n'
+import { downloadTextFile } from '../agent/workflow-export'
+import { getWorkspacePresetDef, parseWorkspacePreset, useWorkspacePresetStore } from '../workspace-preset'
+import { useMapFilterStore, type MapFilterMode } from '../map-filter'
+import type { CommandContext } from './types'
+
+/**
+ * 尝试分发并执行 v5.2–v5.9 领域命令；若命中则返回 true，否则返回 false 交由主路由器继续处理。
+ */
+export function tryRunV5AnalysisCommand(ctx: CommandContext): boolean {
+  const { cmd, parts, input, ok, err, store: s } = ctx
+
+  if (cmd === 'mapfilter') {
+    const arg1 = (parts[1] ?? '').trim().toLowerCase()
+    const mode: MapFilterMode | null = arg1 === 'raw' || arg1 === 'reset' || arg1 === 'off'
+      ? 'raw'
+      : arg1 === 'sharpen' || arg1 === 'sharp'
+        ? 'sharpen'
+        : arg1 === 'blur' || arg1 === 'smooth'
+          ? 'blur'
+          : null
+    if (!mode) {
+      const cur = useMapFilterStore.getState().mode
+      ok(tt({
+        zh: `当前密度图滤波模式：${cur}（可选：mapfilter raw | sharpen | blur）`,
+        en: `Active map filter: ${cur} (options: mapfilter raw | sharpen | blur)`,
+      }))
+      return true
+    }
+    const res = useMapFilterStore.getState().apply(mode)
+    if (!res.ok) {
+      err(res.error || tt({ zh: '请先加载密度图', en: 'Load a density map first' }))
+      return true
+    }
+    ok(tt({
+      zh: `密度图已切换至 ${mode.toUpperCase()} 模式（${res.ms}ms）`,
+      en: `Map filter switched to ${mode.toUpperCase()} (${res.ms}ms)`,
+    }))
+    return true
+  }
+
+  if (cmd === 'workspace' || cmd === 'ws') {
+    const arg1 = parts[1]?.trim()
+    if (!arg1) {
+      const cur = getWorkspacePresetDef(useWorkspacePresetStore.getState().preset)
+      ok(tt({
+        zh: `当前场景工作区：${cur.label.zh}（可选：workspace all | cryoem | medchem | antibody）`,
+        en: `Active workspace: ${cur.label.en} (options: workspace all | cryoem | medchem | antibody)`,
+      }))
+      return true
+    }
+    const next = parseWorkspacePreset(arg1)
+    if (!next) {
+      err(tt({ zh: `未知工作区预设 '${arg1}'，支持 all / cryoem / medchem / antibody`, en: `Unknown workspace preset '${arg1}'; use all / cryoem / medchem / antibody` }))
+      return true
+    }
+    useWorkspacePresetStore.getState().setPreset(next, { switchPanel: next !== 'all' })
+    const def = getWorkspacePresetDef(next)
+    ok(tt({
+      zh: `已切换场景工作区：${def.label.zh}（${def.desc.zh}）`,
+      en: `Switched workspace preset: ${def.label.en} (${def.desc.en})`,
+    }))
+    return true
+  }
+
+  if (cmd === 'antibody' || cmd === 'cdr') {
+    const sid = s.activeId
+    if (!sid) { err(tt({ zh: '没有加载结构，请先加载抗体或抗原-抗体复合物', en: 'No structure loaded; load an antibody or complex first' })); return true }
+    const data = dataRegistry.get(sid)
+    if (!data) { err(tt({ zh: '未找到结构数据', en: 'Structure data not found' })); return true }
+    const res = annotateAntibody(sid, data)
+    if (!res.ok) { err(res.error); return true }
+    const rep = res.report
+    useAntibodyStore.getState().setReport(rep)
+    const allCdrAtoms = rep.chains.flatMap((c) => c.allCdrAtomIndices)
+    if (allCdrAtoms.length > 0) s.setSelection(sid, allCdrAtoms)
+    const chainSummary = rep.chains.map((c) => `${c.chainId}(${c.kind})`).join(', ')
+    ok(tt({
+      zh: `抗体 CDR 注释完成（${rep.ms}ms）：识别 ${chainSummary} · 抗原链 ${rep.antigenChains.join(',') || '无'} · 互补位 ${rep.paratopeResCount} / 表位 ${rep.epitopeResCount} 残基 · 估算 ΔBSA ~${rep.estimatedInterfaceBsaA2} Å²（已高亮选中全部 CDR 环）`,
+      en: `Antibody CDR annotation (${rep.ms}ms): ${chainSummary} · Antigen ${rep.antigenChains.join(',') || 'none'} · Paratope ${rep.paratopeResCount} / Epitope ${rep.epitopeResCount} res · est. ΔBSA ~${rep.estimatedInterfaceBsaA2} Å² (all CDR loops selected)`,
+    }))
+    return true
+  }
+
+  if (cmd === 'matrix' || cmd === 'rmsdmatrix') {
+    void useMultiCompareStore.getState().runAsync().then((res) => {
+      if (!res) {
+        err(tt({ zh: '需要同屏加载至少 2 个结构才能计算两两 RMSD 矩阵', en: 'Load at least 2 structures to compute the pairwise RMSD matrix' }))
+        return
+      }
+      const modeTag = res.inWorker ? 'Worker' : 'Main'
+      ok(tt({
+        zh: `多结构对比矩阵完成（${res.ids.length} 个结构，${res.computeMs}ms · ${modeTag}）：两两 Cα RMSD 范围 ${res.minRmsd.toFixed(2)}–${res.maxRmsd.toFixed(2)} Å（均值 ${res.meanRmsd.toFixed(2)} Å），已在分析面板展开热图与口袋表`,
+        en: `Multi-structure matrix (${res.ids.length} structures, ${res.computeMs}ms · ${modeTag}): pairwise Cα RMSD ${res.minRmsd.toFixed(2)}–${res.maxRmsd.toFixed(2)} Å (mean ${res.meanRmsd.toFixed(2)} Å); see Analysis panel`,
+      }))
+    })
+    return true
+  }
+
+  if (cmd === 'mapdiff') {
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    const ds = useMapDiffStore.getState()
+    if (arg1 === 'reset' || arg1 === 'restore' || arg1 === 'off' || arg1 === 'clear') {
+      if (!restoreBaseMapFromDiff()) {
+        err(tt({ zh: '当前未处于双图差分（Map Diff）模式', en: 'Not currently in dual Map Diff mode' }))
+        return true
+      }
+      ok(tt({ zh: '已还原基础密度图 A', en: 'Restored base density map A' }))
+      return true
+    }
+    if (arg1 === 'zscore' || arg1 === 'z' || arg1 === 'z-score' || arg1 === 'sigma') {
+      const res = recomputeMapDiffNorm('zscore')
+      if (res.ok) ok(res.message); else err(res.error)
+      return true
+    }
+    if (arg1 === 'raw' || arg1 === 'abs') {
+      const res = recomputeMapDiffNorm('raw')
+      if (res.ok) ok(res.message); else err(res.error)
+      return true
+    }
+    if (ds.activeDiff) {
+      const d = ds.activeDiff
+      ok(tt({
+        zh: `Map Diff：${d.baseName} − ${d.otherName}（${d.normMode === 'zscore' ? 'Z-score σ' : 'Raw'}${d.resampled ? '·重采样' : ''}·重合 ${d.overlapPct}% · +3σ ${d.posPeakVoxels.toLocaleString()} / −3σ ${d.negPeakVoxels.toLocaleString()} 体素）`,
+        en: `Map Diff: ${d.baseName} − ${d.otherName} (${d.normMode === 'zscore' ? 'Z-score σ' : 'Raw'}${d.resampled ? '·resampled' : ''}·overlap ${d.overlapPct}% · +3σ ${d.posPeakVoxels.toLocaleString()} / −3σ ${d.negPeakVoxels.toLocaleString()} vox)`,
+      }))
+      return true
+    }
+    ok(tt({
+      zh: `Map Diff 当前模式：${ds.normMode === 'zscore' ? 'Z-score σ' : 'Raw'}（在 Maps 面板上传对比图 B 开始做差；支持 mapdiff zscore|raw|reset）`,
+      en: `Map Diff mode: ${ds.normMode === 'zscore' ? 'Z-score σ' : 'Raw'} (upload map B in Maps panel; supports "mapdiff zscore|raw|reset")`,
+    }))
+    return true
+  }
+
+  if (cmd === 'cxc') {
+    const rawName = parts[1]?.trim() || `${useMolStore.getState().structures[0]?.name || 'molvision'}-chimerax.cxc`
+    const fileName = rawName.toLowerCase().endsWith('.cxc') ? rawName : `${rawName}.cxc`
+    const { script, lineCount } = buildSceneChimeraXScript()
+    downloadTextFile(fileName, script, 'text/plain;charset=utf-8')
+    ok(tt({
+      zh: `已导出 ChimeraX 脚本：${fileName}（${lineCount} 条有效命令）`,
+      en: `Exported ChimeraX script: ${fileName} (${lineCount} commands)`,
+    }))
+    return true
+  }
+
+  if (cmd === 'pml') {
+    const rawName = parts[1]?.trim() || `${useMolStore.getState().structures[0]?.name || 'molvision'}-pymol.pml`
+    const fileName = rawName.toLowerCase().endsWith('.pml') ? rawName : `${rawName}.pml`
+    const { script, lineCount } = buildScenePymolScript()
+    downloadTextFile(fileName, script, 'text/plain;charset=utf-8')
+    ok(tt({
+      zh: `已导出 PyMOL 脚本：${fileName}（${lineCount} 条有效命令）`,
+      en: `Exported PyMOL script: ${fileName} (${lineCount} commands)`,
+    }))
+    return true
+  }
+
+  if (cmd === 'report') {
+    const { html, fileName, sectionsIncluded } = buildStructuralAssessmentHtml()
+    downloadTextFile(fileName, html, 'text/html;charset=utf-8')
+    ok(tt({
+      zh: `已导出离线结构评估报告：${fileName}（包含 ${sectionsIncluded.join(' / ')}）`,
+      en: `Exported structural assessment report: ${fileName} (${sectionsIncluded.join(' / ')})`,
+    }))
+    return true
+  }
+
+  if (cmd === 'water' || cmd === 'metal') {
+    const sid = s.activeId
+    if (!sid) { err(tt({ zh: '没有加载结构', en: 'No structure loaded' })); return true }
+    const data = dataRegistry.get(sid)
+    if (!data) { err(tt({ zh: '未找到结构数据', en: 'Structure data not found' })); return true }
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    if (arg1 === 'off' || arg1 === 'clear') {
+      useWaterMetalStore.getState().clear()
+      engineRef.current?.setWaterMetalOverlay(null)
+      ok(tt({ zh: '已清除水分子网络与金属配位叠加层', en: 'Cleared water/metal overlay' }))
+      return true
+    }
+    const rep = analyzeWaterAndMetals(sid, data)
+    useWaterMetalStore.getState().setReport(rep)
+    useWaterMetalStore.getState().setShowOverlay(true)
+    ok(tt({
+      zh: `水/金属配位诊断完成（${rep.ms}ms）：桥连水 ${rep.bridgingWaters.length} 个 · 有序口袋水 ${rep.orderedPocketWaters.length} 个 · 金属配位位点 ${rep.metalSites.length} 个`,
+      en: `Water/Metal analysis (${rep.ms}ms): ${rep.bridgingWaters.length} bridging waters · ${rep.orderedPocketWaters.length} ordered pocket waters · ${rep.metalSites.length} metal sites`,
+    }))
+    return true
+  }
+
+  if (cmd === 'docking' || cmd === 'dock') {
+    const sid = s.activeId
+    if (!sid) { err(tt({ zh: '没有加载受体结构', en: 'No receptor structure loaded' })); return true }
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    if (arg1 === 'off' || arg1 === 'clear') {
+      useDockingStore.getState().clear()
+      engineRef.current?.setDockingPoseOverlay(null)
+      ok(tt({ zh: '已清除对接位姿叠加层', en: 'Cleared docking pose overlay' }))
+      return true
+    }
+    if (arg1 === 'demo') {
+      const data = dataRegistry.get(sid)
+      if (!data) { err(tt({ zh: '未找到受体数据', en: 'Receptor data not found' })); return true }
+      const poses = generateDemoDockingPoses(data)
+      useDockingStore.getState().setPoses(`${data.name}-demo.pdbqt`, poses)
+      ok(tt({
+        zh: `已生成 ${poses.length} 组演示对接位姿（#1 亲和力 ${poses[0]?.affinityKcal?.toFixed(1)} kcal/mol），可在分析面板切换与导出复合物`,
+        en: `Generated ${poses.length} demo docking poses (#1: ${poses[0]?.affinityKcal?.toFixed(1)} kcal/mol); browse in Analysis panel`,
+      }))
+      return true
+    }
+    const n = parseInt(arg1, 10)
+    const ds = useDockingStore.getState()
+    if (Number.isFinite(n) && n >= 1 && n <= ds.poses.length) {
+      ds.setActiveIndex(n - 1)
+      const p = ds.poses[n - 1]
+      ok(tt({
+        zh: `已切换至对接位姿 #${n}（${p.title} · 亲和力 ${p.affinityKcal ?? 'N/A'} kcal/mol · 氢键 ${p.hbonds.length} · Clash ${p.clashes.length}）`,
+        en: `Switched to docking pose #${n} (${p.title} · ${p.affinityKcal ?? 'N/A'} kcal/mol · HB ${p.hbonds.length} · Clashes ${p.clashes.length})`,
+      }))
+      return true
+    }
+    ok(tt({ zh: '用法：docking demo | docking <位姿编号> | docking off（或在分析面板上传 .sdf / .mol2 / .pdbqt）', en: 'Usage: docking demo | docking <pose#> | docking off (or load .sdf/.mol2/.pdbqt in Analysis panel)' }))
+    return true
+  }
+
+  if (cmd === 'glycans' || cmd === 'glycan') {
+    const sid = s.activeId
+    if (!sid) { err(tt({ zh: '没有加载结构', en: 'No structure loaded' })); return true }
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    if (arg1 === 'off' || arg1 === 'clear') {
+      useGlycanStore.getState().clear()
+      engineRef.current?.setGlycanOverlay(null)
+      ok(tt({ zh: '已关闭 SNFG 3D 糖基化符号显示', en: 'SNFG 3D glycan symbols off' }))
+      return true
+    }
+    const data = dataRegistry.get(sid)
+    if (!data) { err(tt({ zh: '未找到结构数据', en: 'Structure data not found' })); return true }
+    const rep = analyzeGlycans(sid, data)
+    useGlycanStore.getState().setReport(rep)
+    useGlycanStore.getState().setShowSnfg(true)
+    engineRef.current?.setGlycanOverlay(
+      rep.nodes.length > 0
+        ? { nodes: rep.nodes.map((n) => ({ center: n.center, shape: n.shape, color: n.color })), links: rep.links }
+        : null,
+    )
+    ok(tt({
+      zh: rep.nodes.length > 0
+        ? `SNFG 糖基化检测完成（${rep.ms}ms）：共 ${rep.nodes.length} 个单糖残基，聚合为 ${rep.trees.length} 条糖链（${rep.trees.slice(0, 3).map((t) => t.id).join(', ')}）`
+        : '当前结构未检出标准糖基化残基（如 NAG / MAN / FUC / GAL / SIA）',
+      en: rep.nodes.length > 0
+        ? `SNFG glycans (${rep.ms}ms): ${rep.nodes.length} monosaccharides across ${rep.trees.length} trees (${rep.trees.slice(0, 3).map((t) => t.id).join(', ')})`
+        : 'No standard glycan residues detected',
+    }))
+    return true
+  }
+
+  if (cmd === 'pin') {
+    const note = input.slice(parts[0].length).trim()
+    if (!note) { err(tt({ zh: '用法：pin <批注内容>（在当前选区或结构中心钉住 3D 评审便签并保存相机快照）', en: 'Usage: pin <note> (pins a 3D review annotation with camera snapshot)' })); return true }
+    const pin = useAnnotationStore.getState().addPinFromCurrent({ title: note.slice(0, 48), body: note.length > 48 ? note : '' })
+    if (!pin) { err(tt({ zh: '请先加载结构再添加 3D 批注', en: 'Load a structure first before pinning' })); return true }
+    ok(tt({
+      zh: `已钉住 3D 评审便签至 ${pin.anchorLabel}（已保存相机与切层快照）`,
+      en: `Pinned 3D review note at ${pin.anchorLabel} (camera & slab snapshot saved)`,
+    }))
+    return true
+  }
+
+  if (cmd === 'review') {
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    const arg2 = (parts[2] ?? '').toLowerCase()
+    const aStore = useAnnotationStore.getState()
+    if (arg1 === 'clear') {
+      aStore.clearAll()
+      ok(tt({ zh: '已清空全部 3D 评审便签', en: 'Cleared all 3D review pins' }))
+      return true
+    }
+    if (arg1 === 'hide' || arg1 === 'off') {
+      aStore.setShowPins(false)
+      ok(tt({ zh: '已隐藏 3D 评审便签徽章', en: '3D review pin badges hidden' }))
+      return true
+    }
+    if (arg1 === 'show' || arg1 === 'on') {
+      aStore.setShowPins(true)
+      ok(tt({ zh: '已显示 3D 评审便签徽章', en: '3D review pin badges shown' }))
+      return true
+    }
+    if (arg1 === 'tour') {
+      const next = arg2 === 'off' ? false : arg2 === 'on' ? true : !aStore.reviewMode
+      aStore.setReviewMode(next)
+      if (next && aStore.annotations.length > 0 && !aStore.activePinId) {
+        aStore.flyToPin(aStore.annotations[0].id)
+      }
+      ok(tt({
+        zh: next ? '已进入 3D 评审巡检导览模式（顶部导览条可 ←/→ 逐条巡检）' : '已退出 3D 评审巡检导览模式',
+        en: next ? 'Entered 3D Review Tour Mode (use top tour bar ←/→ to step pins)' : 'Exited 3D Review Tour Mode',
+      }))
+      return true
+    }
+    if (arg1 === 'share') {
+      void copyReviewShareLinkToClipboard()
+      ok(tt({
+        zh: `已生成并复制 ?mode=review 评审分享链接（含 ${aStore.annotations.length} 条 3D 批注）`,
+        en: `Copied ?mode=review share link (${aStore.annotations.length} pins included)`,
+      }))
+      return true
+    }
+    if (arg1 === 'remap') {
+      const res = aStore.remapPinsToActiveStructure()
+      if (!res) { err(tt({ zh: '请先加载目标结构并至少保留 1 条 3D 批注', en: 'Load a target structure with at least 1 pin first' })); return true }
+      ok(tt({
+        zh: `已重映射至 ${res.targetName}：匹配 ${res.matched}/${res.total} 条批注（已计算 Δr / ΔB 修订差异）`,
+        en: `Remapped pins to ${res.targetName}: matched ${res.matched}/${res.total} (Δr / ΔB updated)`,
+      }))
+      return true
+    }
+    if (arg1 === 'export') {
+      downloadTextFile(
+        `molvision-review-${new Date().toISOString().slice(0, 10)}.molvision-review.json`,
+        aStore.exportReviewPackage(),
+        'application/json;charset=utf-8',
+      )
+      ok(tt({ zh: `已导出评审包（共 ${aStore.annotations.length} 条 3D 批注）`, en: `Exported review package (${aStore.annotations.length} pins)` }))
+      return true
+    }
+    const openCnt = aStore.annotations.filter((a) => a.status === 'open').length
+    ok(tt({
+      zh: `当前共 ${aStore.annotations.length} 条 3D 评审便签（待解决 ${openCnt} 条）· 可用 pin <内容> | review tour|share|remap|export|hide|show|clear`,
+      en: `${aStore.annotations.length} 3D review pins (${openCnt} open) · use pin <note> | review tour|share|remap|export|hide|show|clear`,
+    }))
+    return true
+  }
+
+  if (cmd === 'qscore') {
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    const qs = useQScoreStore.getState()
+    if (arg1 === 'off' || arg1 === 'clear') {
+      qs.clear()
+      ok(tt({ zh: '已清除 Cryo-EM Q-score 与未建模密度峰叠加层', en: 'Cleared Cryo-EM Q-score & unmodeled peak overlay' }))
+      return true
+    }
+    if (arg1 === 'color') {
+      if (!qs.report) { err(tt({ zh: '请先运行 qscore 计算逐残基 Q-score', en: 'Run qscore first before coloring' })); return true }
+      qs.colorByQScore()
+      ok(tt({ zh: '已按逐残基 Q-score 为 3D 模型着色', en: 'Colored 3D model by per-residue Q-score' }))
+      return true
+    }
+    void qs.compute()
+    ok(tt({ zh: '正在计算 Cryo-EM 逐残基 Q-score 与未建模正残差密度峰（详见 Maps 面板）', en: 'Computing per-residue Cryo-EM Q-score & unmodeled density peaks (see Maps panel)' }))
+    return true
+  }
+
+  if (cmd === 'locres' || cmd === 'localres') {
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    const lr = useLocResStore.getState()
+    if (arg1 === 'off' || arg1 === 'clear' || arg1 === 'reset') {
+      clearLocalResolutionMap()
+      ok(tt({ zh: '已清除局部分辨率表面着色', en: 'Cleared local resolution surface coloring' }))
+      return true
+    }
+    if (arg1 === 'range' && parts.length >= 4) {
+      const lo = Number(parts[2]), hi = Number(parts[3])
+      if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= lo) {
+        err(tt({ zh: '用法：locres range <最小Å> <最大Å>', en: 'Usage: locres range <minA> <maxA>' }))
+        return true
+      }
+      updateLocalResolutionStyle({ minA: lo, maxA: hi })
+      ok(tt({ zh: `局部分辨率色阶范围已设为 ${lo.toFixed(1)}–${hi.toFixed(1)} Å`, en: `Local resolution range set to ${lo.toFixed(1)}–${hi.toFixed(1)} Å` }))
+      return true
+    }
+    if (arg1 === 'palette' || arg1 === 'color') {
+      const p = (parts[2] ?? '').toLowerCase() as LocResPalette
+      if (!['chimerax', 'rainbow', 'viridis', 'rdbu'].includes(p)) {
+        err(tt({ zh: '支持色板：chimerax | rainbow | viridis | rdbu', en: 'Supported palettes: chimerax | rainbow | viridis | rdbu' }))
+        return true
+      }
+      updateLocalResolutionStyle({ palette: p })
+      ok(tt({ zh: `局部分辨率色板已切换为 ${p}`, en: `Local resolution palette switched to ${p}` }))
+      return true
+    }
+    if (lr.active) {
+      ok(tt({
+        zh: `局部分辨率着色（${lr.fileName}）：范围 ${lr.minA.toFixed(1)}–${lr.maxA.toFixed(1)} Å · 色板 ${lr.palette}`,
+        en: `Local resolution (${lr.fileName}): ${lr.minA.toFixed(1)}–${lr.maxA.toFixed(1)} Å · palette ${lr.palette}`,
+      }))
+      return true
+    }
+    ok(tt({ zh: '未加载局部分辨率图——请在 Maps 面板上传 locres.mrc/.ccp4', en: 'No local resolution map loaded — upload locres.mrc/.ccp4 in Maps panel' }))
+    return true
+  }
+
+  if (cmd === 'conservation' || cmd === 'consurf') {
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    const st = useMolStore.getState()
+    const activeId = st.activeId
+    const data = activeId ? dataRegistry.get(activeId) : undefined
+    const cs = useConservationStore.getState()
+    if (arg1 === 'off' || arg1 === 'clear' || arg1 === 'reset') {
+      cs.clear()
+      ok(tt({ zh: '已清除序列保守性分析结果', en: 'Cleared sequence conservation analysis' }))
+      return true
+    }
+    if (!data || !activeId) { err(tt({ zh: '请先加载结构再执行 conservation', en: 'Load a structure before running conservation' })); return true }
+    if (arg1 === 'demo') {
+      const chainArg = parts[2]?.toUpperCase()
+      const demo = generateDemoHomologMsa(data, chainArg)
+      if (!demo) { err(tt({ zh: '当前结构不含蛋白链', en: 'Active structure has no protein chains' })); return true }
+      const report = computeConservationReport(data, demo, {
+        structureId: activeId,
+        chainId: chainArg,
+        metric: cs.metric,
+        applyToHomologs: cs.applyToHomologs,
+        sourceName: 'Synthetic Demo MSA',
+      })
+      writeConservationToStructure(data, report)
+      cs.setResult(activeId, report)
+      st.applyColor('conservation')
+      ok(tt({
+        zh: `已生成 16 条演示同源 MSA 并应用 color conservation：链 ${report.appliedChains.join(',')} · 均值 ${report.meanGrade.toFixed(1)}/9 · 高保守(≥8) ${report.conservedCount} 残基`,
+        en: `Generated 16-seq demo MSA & applied color conservation: chain(s) ${report.appliedChains.join(',')} · mean ${report.meanGrade.toFixed(1)}/9 · conserved(≥8) ${report.conservedCount} res`,
+      }))
+      return true
+    }
+    const report = cs.structureId === activeId ? cs.report : null
+    if (arg1 === 'color') {
+      if (!data.conservationValues) { err(tt({ zh: '尚未计算序列保守性——请在分析面板上传 MSA 或运行 conservation demo', en: 'No conservation scores yet — upload an MSA in Analysis panel or run conservation demo' })); return true }
+      st.applyColor('conservation')
+      ok(tt({ zh: '已按序列保守性（ConSurf 1–9）着色', en: 'Colored by sequence conservation (ConSurf 1–9)' }))
+      return true
+    }
+    if ((arg1 === 'conserved' || arg1 === 'variable') && report) {
+      const atoms: number[] = []
+      let cnt = 0
+      for (const r of report.residues) {
+        if (arg1 === 'conserved' ? r.grade >= 8 : r.grade <= 2) {
+          cnt++
+          const res = data.residues[r.resIndex]
+          if (res) for (let k = res.start; k < res.end; k++) atoms.push(k)
+        }
+      }
+      if (!atoms.length) { err(tt({ zh: '未找到符合阈值的残基', en: 'No residues match threshold' })); return true }
+      st.setSelection(activeId, atoms)
+      engineRef.current?.fitView([{ structureId: activeId, indices: atoms }])
+      ok(tt({
+        zh: arg1 === 'conserved' ? `已选中 ${cnt} 个高保守残基 (ConSurf ≥ 8)` : `已选中 ${cnt} 个高可变残基 (ConSurf ≤ 2)`,
+        en: arg1 === 'conserved' ? `Selected ${cnt} conserved residues (ConSurf ≥ 8)` : `Selected ${cnt} variable residues (ConSurf ≤ 2)`,
+      }))
+      return true
+    }
+    if (arg1 === 'csv' && report) {
+      downloadTextFile(
+        `${data.name.replace(/\.[^.]+$/, '')}_conservation_${report.chainId}.csv`,
+        exportConservationCsv(report),
+        'text/csv;charset=utf-8',
+      )
+      ok(tt({ zh: '已导出序列保守性打分 CSV', en: 'Exported conservation CSV' }))
+      return true
+    }
+    if (report) {
+      ok(tt({
+        zh: `序列保守性（${report.sourceName}，${report.msaCount} 条序列）：链 ${report.appliedChains.join(',')} · 均值 ${report.meanGrade.toFixed(1)}/9 · 高保守(≥8) ${report.conservedCount} · 高可变(≤2) ${report.variableCount}`,
+        en: `Conservation (${report.sourceName}, ${report.msaCount} seqs): chain(s) ${report.appliedChains.join(',')} · mean ${report.meanGrade.toFixed(1)}/9 · conserved(≥8) ${report.conservedCount} · variable(≤2) ${report.variableCount}`,
+      }))
+      return true
+    }
+    ok(tt({ zh: '请在分析面板上传 MSA 文件（FASTA/Clustal/Stockholm），或运行 conservation demo 立即预览 ConSurf 着色', en: 'Upload an MSA (FASTA/Clustal/Stockholm) in Analysis panel, or run "conservation demo" to preview ConSurf coloring' }))
+    return true
+  }
+
+  return false
+}

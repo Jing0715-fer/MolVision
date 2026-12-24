@@ -41,6 +41,12 @@ import { useMolStore, buildNamedMasks, dataRegistry } from './store'
 import { tt } from '@/i18n'
 import { patchCapMaterial, syncCapSettings, capState, applyCapSides, capUniforms } from './cap-material'
 import { SlotLane } from './heavy-queue'
+import {
+  populateMutantOverlay, populateWaterMetalOverlay, populateDockingPoseOverlay,
+  populateGlycanOverlay, populateQScoreOverlay,
+  type MutantOverlayItem, type WaterMetalOverlayData, type DockingPoseOverlayData,
+  type GlycanOverlayData, type QScoreOverlayData,
+} from './overlays'
 import type { AtomLabel, Measurement, RepConfig, Settings, StructureEntry } from './types'
 
 /** 视口右上角 3D 坐标轴指示器布局常量（CSS 像素）——引擎叠加渲染与 UI 点击覆盖层共用 */
@@ -2682,25 +2688,7 @@ export class MolEngine {
    * 将突变体最优 χ1 旋转异构体侧链重原子与共价键以半透明品红/元素色球棍叠加在原生位点，
    * 并用红色/琥珀色虚线标出空间碰撞原子对（depthTest=false，包埋口袋内亦清晰可见）。
    */
-  setMutantOverlay(overlayInput: {
-    mutationLabel: string
-    chain: string
-    resSeq: number
-    mutResName: string
-    caPos: [number, number, number]
-    atoms: Array<{ name: string; el: string; pos: [number, number, number] }>
-    bonds: Array<[[number, number, number], [number, number, number]]>
-    clashes: Array<{ a: [number, number, number]; b: [number, number, number]; severe: boolean; distance: number }>
-  } | Array<{
-    mutationLabel: string
-    chain: string
-    resSeq: number
-    mutResName: string
-    caPos: [number, number, number]
-    atoms: Array<{ name: string; el: string; pos: [number, number, number] }>
-    bonds: Array<[[number, number, number], [number, number, number]]>
-    clashes: Array<{ a: [number, number, number]; b: [number, number, number]; severe: boolean; distance: number }>
-  }> | null) {
+  setMutantOverlay(overlayInput: MutantOverlayItem | MutantOverlayItem[] | null) {
     this.clearGroupChildren(this.mutantGroup)
     if (!overlayInput) {
       this.currentMutantOverlays = []
@@ -2708,278 +2696,35 @@ export class MolEngine {
     }
     const overlays = Array.isArray(overlayInput) ? overlayInput : [overlayInput]
     this.currentMutantOverlays = overlays
-    if (!overlays.length) return
-
-    const elColor = (el: string): number => {
-      const u = el.toUpperCase()
-      if (u === 'N') return 0x2563eb
-      if (u === 'O') return 0xef4444
-      if (u === 'S') return 0xeab308
-      return 0xec4899 // 碳原子用亮品红以区别野生型侧链
-    }
-
-    const upVec = new THREE.Vector3(0, 1, 0)
-    for (const overlay of overlays) {
-      // 1. 突变侧链原子球体
-      for (const a of overlay.atoms) {
-        const geo = new THREE.SphereGeometry(0.24, 16, 12)
-        const mat = new THREE.MeshStandardMaterial({
-          color: elColor(a.el),
-          roughness: 0.35,
-          metalness: 0.08,
-          transparent: true,
-          opacity: 0.92,
-        })
-        const mesh = new THREE.Mesh(geo, mat)
-        mesh.position.set(a.pos[0], a.pos[1], a.pos[2])
-        this.mutantGroup.add(mesh)
-      }
-
-      // 2. 突变侧链共价键圆柱（含 CA–CB）
-      for (const [p0, p1] of overlay.bonds) {
-        const v0 = new THREE.Vector3(p0[0], p0[1], p0[2])
-        const v1 = new THREE.Vector3(p1[0], p1[1], p1[2])
-        const diff = new THREE.Vector3().subVectors(v1, v0)
-        const len = diff.length()
-        if (len < 1e-4) continue
-        const geo = new THREE.CylinderGeometry(0.13, 0.13, len, 12)
-        const mat = new THREE.MeshStandardMaterial({
-          color: 0xec4899,
-          roughness: 0.35,
-          metalness: 0.05,
-          transparent: true,
-          opacity: 0.88,
-        })
-        const cyl = new THREE.Mesh(geo, mat)
-        cyl.position.addVectors(v0, v1).multiplyScalar(0.5)
-        cyl.quaternion.setFromUnitVectors(upVec, diff.normalize())
-        this.mutantGroup.add(cyl)
-      }
-
-      // 3. 空间碰撞虚线（严重碰撞红线、轻度碰撞琥珀线）
-      for (const cl of overlay.clashes) {
-        const geo = new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(cl.a[0], cl.a[1], cl.a[2]),
-          new THREE.Vector3(cl.b[0], cl.b[1], cl.b[2]),
-        ])
-        const mat = new THREE.LineDashedMaterial({
-          color: cl.severe ? 0xdc2626 : 0xf59e0b,
-          transparent: true,
-          opacity: cl.severe ? 0.96 : 0.8,
-          dashSize: 0.22,
-          gapSize: 0.14,
-          depthTest: false,
-        })
-        const line = new THREE.Line(geo, mat)
-        line.computeLineDistances()
-        line.renderOrder = 9
-        this.mutantGroup.add(line)
-      }
-    }
+    if (overlays.length > 0) populateMutantOverlay(this.mutantGroup, overlays)
   }
 
   /** 渲染口袋水分子桥连氢键与金属配位几何 3D 叠加层 */
-  setWaterMetalOverlay(overlay: {
-    segments: Array<{ from: [number, number, number]; to: [number, number, number]; color: string }>
-    markers: Array<{ pos: [number, number, number]; color: string; radius?: number }>
-  } | null): void {
+  setWaterMetalOverlay(overlay: WaterMetalOverlayData | null): void {
     this.clearGroupChildren(this.waterMetalGroup)
-    if (!overlay) {
-      this.renderOnce()
-      return
-    }
-    for (const m of overlay.markers) {
-      const geo = new THREE.SphereGeometry(m.radius ?? 0.32, 16, 12)
-      const mat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(m.color),
-        roughness: 0.3,
-        metalness: 0.15,
-        transparent: true,
-        opacity: 0.85,
-      })
-      const mesh = new THREE.Mesh(geo, mat)
-      mesh.position.set(m.pos[0], m.pos[1], m.pos[2])
-      this.waterMetalGroup.add(mesh)
-    }
-    for (const seg of overlay.segments) {
-      const geo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(seg.from[0], seg.from[1], seg.from[2]),
-        new THREE.Vector3(seg.to[0], seg.to[1], seg.to[2]),
-      ])
-      const mat = new THREE.LineDashedMaterial({
-        color: new THREE.Color(seg.color),
-        dashSize: 0.24,
-        gapSize: 0.14,
-        transparent: true,
-        opacity: 0.92,
-        depthTest: false,
-      })
-      const line = new THREE.Line(geo, mat)
-      line.computeLineDistances()
-      line.renderOrder = 8
-      this.waterMetalGroup.add(line)
-    }
+    if (overlay) populateWaterMetalOverlay(this.waterMetalGroup, overlay)
     this.renderOnce()
   }
 
   /** 渲染分子对接当前选中位姿的 3D 球棍模型 + 氢键/碰撞虚线 */
-  setDockingPoseOverlay(pose: {
-    atoms: Array<{ x: number; y: number; z: number; element: string }>
-    bonds: Array<[number, number]>
-    hbonds?: Array<{ from: [number, number, number]; to: [number, number, number] }>
-    clashes?: Array<{ from: [number, number, number]; to: [number, number, number] }>
-  } | null): void {
+  setDockingPoseOverlay(pose: DockingPoseOverlayData | null): void {
     this.clearGroupChildren(this.dockingGroup)
-    if (!pose || pose.atoms.length === 0) {
-      this.renderOnce()
-      return
-    }
-    const elColor = (el: string): number => {
-      const u = el.toUpperCase()
-      if (u === 'N') return 0x2563eb
-      if (u === 'O') return 0xef4444
-      if (u === 'S') return 0xeab308
-      if (u === 'P') return 0xf97316
-      if (u === 'F' || u === 'CL') return 0x22c55e
-      if (u === 'BR') return 0x991b1b
-      if (u === 'H') return 0xe2e8f0
-      return 0x14b8a6 // 亮青色碳骨架以区别原配体
-    }
-    const upVec = new THREE.Vector3(0, 1, 0)
-    for (const a of pose.atoms) {
-      if (a.element.toUpperCase() === 'H') continue
-      const geo = new THREE.SphereGeometry(0.24, 16, 12)
-      const mat = new THREE.MeshStandardMaterial({
-        color: elColor(a.element),
-        roughness: 0.32,
-        metalness: 0.08,
-      })
-      const mesh = new THREE.Mesh(geo, mat)
-      mesh.position.set(a.x, a.y, a.z)
-      this.dockingGroup.add(mesh)
-    }
-    for (const [i, j] of pose.bonds) {
-      const a = pose.atoms[i]
-      const b = pose.atoms[j]
-      if (!a || !b || a.element.toUpperCase() === 'H' || b.element.toUpperCase() === 'H') continue
-      const v0 = new THREE.Vector3(a.x, a.y, a.z)
-      const v1 = new THREE.Vector3(b.x, b.y, b.z)
-      const diff = new THREE.Vector3().subVectors(v1, v0)
-      const len = diff.length()
-      if (len < 1e-4) continue
-      const geo = new THREE.CylinderGeometry(0.13, 0.13, len, 12)
-      const mat = new THREE.MeshStandardMaterial({ color: 0x0d9488, roughness: 0.35, metalness: 0.05 })
-      const cyl = new THREE.Mesh(geo, mat)
-      cyl.position.addVectors(v0, v1).multiplyScalar(0.5)
-      cyl.quaternion.setFromUnitVectors(upVec, diff.normalize())
-      this.dockingGroup.add(cyl)
-    }
-    for (const hb of pose.hbonds ?? []) {
-      const geo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(hb.from[0], hb.from[1], hb.from[2]),
-        new THREE.Vector3(hb.to[0], hb.to[1], hb.to[2]),
-      ])
-      const mat = new THREE.LineDashedMaterial({ color: 0x06b6d4, dashSize: 0.22, gapSize: 0.14, depthTest: false })
-      const line = new THREE.Line(geo, mat)
-      line.computeLineDistances()
-      line.renderOrder = 9
-      this.dockingGroup.add(line)
-    }
-    for (const cl of pose.clashes ?? []) {
-      const geo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(cl.from[0], cl.from[1], cl.from[2]),
-        new THREE.Vector3(cl.to[0], cl.to[1], cl.to[2]),
-      ])
-      const mat = new THREE.LineDashedMaterial({ color: 0xef4444, dashSize: 0.18, gapSize: 0.12, depthTest: false })
-      const line = new THREE.Line(geo, mat)
-      line.computeLineDistances()
-      line.renderOrder = 10
-      this.dockingGroup.add(line)
-    }
+    if (pose && pose.atoms.length > 0) populateDockingPoseOverlay(this.dockingGroup, pose)
     this.renderOnce()
   }
 
   /** 渲染 N/O-糖基化标准 SNFG 3D 几何符号（蓝立方体/绿球/红锥/紫八面体）与糖苷键连接柱 */
-  setGlycanOverlay(overlay: {
-    nodes: Array<{ center: [number, number, number]; shape: 'cube' | 'sphere' | 'cone' | 'diamond'; color: string }>
-    links: Array<{ from: [number, number, number]; to: [number, number, number]; kind: 'glycosidic' | 'protein-link' }>
-  } | null): void {
+  setGlycanOverlay(overlay: GlycanOverlayData | null): void {
     this.clearGroupChildren(this.glycanGroup)
-    if (!overlay || overlay.nodes.length === 0) {
-      this.renderOnce()
-      return
-    }
-    const upVec = new THREE.Vector3(0, 1, 0)
-    for (const nd of overlay.nodes) {
-      let geo: THREE.BufferGeometry
-      if (nd.shape === 'cube') geo = new THREE.BoxGeometry(1.85, 1.85, 1.85)
-      else if (nd.shape === 'cone') geo = new THREE.ConeGeometry(1.15, 2.0, 16)
-      else if (nd.shape === 'diamond') geo = new THREE.OctahedronGeometry(1.25)
-      else geo = new THREE.SphereGeometry(1.08, 20, 16)
-      const mat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(nd.color),
-        roughness: 0.3,
-        metalness: 0.08,
-        transparent: true,
-        opacity: 0.92,
-      })
-      const mesh = new THREE.Mesh(geo, mat)
-      mesh.position.set(nd.center[0], nd.center[1], nd.center[2])
-      this.glycanGroup.add(mesh)
-    }
-    for (const lk of overlay.links) {
-      const v0 = new THREE.Vector3(lk.from[0], lk.from[1], lk.from[2])
-      const v1 = new THREE.Vector3(lk.to[0], lk.to[1], lk.to[2])
-      const diff = new THREE.Vector3().subVectors(v1, v0)
-      const len = diff.length()
-      if (len < 1e-4) continue
-      const geo = new THREE.CylinderGeometry(0.24, 0.24, len, 12)
-      const mat = new THREE.MeshStandardMaterial({
-        color: lk.kind === 'protein-link' ? 0x64748b : 0x94a3b8,
-        roughness: 0.45,
-        metalness: 0.05,
-      })
-      const cyl = new THREE.Mesh(geo, mat)
-      cyl.position.addVectors(v0, v1).multiplyScalar(0.5)
-      cyl.quaternion.setFromUnitVectors(upVec, diff.normalize())
-      this.glycanGroup.add(cyl)
-    }
+    if (overlay && overlay.nodes.length > 0) populateGlycanOverlay(this.glycanGroup, overlay)
     this.renderOnce()
   }
 
   /** 渲染 Cryo-EM 逐残基 Q-score 悬空侧链/低拟合异常球与未建模正残差密度峰提示球 */
-  setQScoreOverlay(overlay: {
-    outliers: Array<{ x: number; y: number; z: number; q: number; dangling?: boolean }>
-    peaks: Array<{ x: number; y: number; z: number; sigma: number }>
-  } | null): void {
+  setQScoreOverlay(overlay: QScoreOverlayData | null): void {
     this.clearGroupChildren(this.qscoreGroup)
-    if (!overlay || (overlay.outliers.length === 0 && overlay.peaks.length === 0)) {
-      this.renderOnce()
-      return
-    }
-    for (const o of overlay.outliers) {
-      const geo = new THREE.SphereGeometry(o.dangling ? 1.15 : 0.9, 16, 12)
-      const mat = new THREE.MeshStandardMaterial({
-        color: o.dangling ? 0xe11d48 : 0xf59e0b,
-        roughness: 0.35,
-        transparent: true,
-        opacity: 0.52,
-      })
-      const mesh = new THREE.Mesh(geo, mat)
-      mesh.position.set(o.x, o.y, o.z)
-      this.qscoreGroup.add(mesh)
-    }
-    for (const p of overlay.peaks) {
-      const geo = new THREE.OctahedronGeometry(0.95)
-      const mat = new THREE.MeshStandardMaterial({
-        color: 0x10b981,
-        roughness: 0.25,
-        transparent: true,
-        opacity: 0.78,
-      })
-      const mesh = new THREE.Mesh(geo, mat)
-      mesh.position.set(p.x, p.y, p.z)
-      this.qscoreGroup.add(mesh)
+    if (overlay && (overlay.outliers.length > 0 || overlay.peaks.length > 0)) {
+      populateQScoreOverlay(this.qscoreGroup, overlay)
     }
     this.renderOnce()
   }

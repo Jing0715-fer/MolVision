@@ -245,6 +245,180 @@ function handleDetectDomains(payload) {
   return { data: domains, transfer: [] };
 }
 
+function handleQScorePearson(payload) {
+  var sampled = payload.sampled;
+  var pts = payload.ptsPerAtom || 25;
+  var refG = payload.refG;
+  var refMean = payload.refMean;
+  var refNorm = payload.refNorm;
+  var atomResSlot = payload.atomResSlot;
+  var atomIsBackbone = payload.atomIsBackbone;
+  var resCount = payload.resCount;
+
+  var resSumAll = new Float64Array(resCount);
+  var resCntAll = new Int32Array(resCount);
+  var resSumBb = new Float64Array(resCount);
+  var resCntBb = new Int32Array(resCount);
+  var resSumSc = new Float64Array(resCount);
+  var resCntSc = new Int32Array(resCount);
+
+  var atomCount = atomResSlot.length;
+  for (var i = 0; i < atomCount; i++) {
+    var off = i * pts;
+    var sum = 0;
+    var ok = true;
+    for (var k = 0; k < pts; k++) {
+      var v = sampled[off + k];
+      if (!isFinite(v)) { ok = false; break; }
+      sum += v;
+    }
+    if (!ok) continue;
+    var mean = sum / pts;
+    var cov = 0;
+    var varV = 0;
+    for (var k2 = 0; k2 < pts; k2++) {
+      var dv = sampled[off + k2] - mean;
+      var dg = refG[k2] - refMean;
+      cov += dv * dg;
+      varV += dv * dv;
+    }
+    var denom = Math.sqrt(varV) * refNorm;
+    var q = denom < 1e-6 ? 0 : Math.max(-1, Math.min(1, cov / denom));
+    var slot = atomResSlot[i];
+    resSumAll[slot] += q;
+    resCntAll[slot]++;
+    if (atomIsBackbone[i]) {
+      resSumBb[slot] += q;
+      resCntBb[slot]++;
+    } else {
+      resSumSc[slot] += q;
+      resCntSc[slot]++;
+    }
+  }
+  return {
+    data: {
+      resSumAll: resSumAll,
+      resCntAll: resCntAll,
+      resSumBb: resSumBb,
+      resCntBb: resCntBb,
+      resSumSc: resSumSc,
+      resCntSc: resCntSc
+    },
+    transfer: [
+      resSumAll.buffer,
+      resCntAll.buffer,
+      resSumBb.buffer,
+      resCntBb.buffer,
+      resSumSc.buffer,
+      resCntSc.buffer
+    ]
+  };
+}
+
+function hornKabschRmsd(a, b) {
+  var len = Math.min(Math.floor(a.length / 3), Math.floor(b.length / 3));
+  if (len < 3) return NaN;
+  var cax = 0, cay = 0, caz = 0;
+  var cbx = 0, cby = 0, cbz = 0;
+  for (var i = 0; i < len; i++) {
+    var o = i * 3;
+    cax += a[o]; cay += a[o + 1]; caz += a[o + 2];
+    cbx += b[o]; cby += b[o + 1]; cbz += b[o + 2];
+  }
+  cax /= len; cay /= len; caz /= len;
+  cbx /= len; cby /= len; cbz /= len;
+
+  var sxx = 0, sxy = 0, sxz = 0;
+  var syx = 0, syy = 0, syz = 0;
+  var szx = 0, szy = 0, szz = 0;
+  var gp = 0, gq = 0;
+  for (var k = 0; k < len; k++) {
+    var ok = k * 3;
+    var px = a[ok] - cax, py = a[ok + 1] - cay, pz = a[ok + 2] - caz;
+    var qx = b[ok] - cbx, qy = b[ok + 1] - cby, qz = b[ok + 2] - cbz;
+    gp += px * px + py * py + pz * pz;
+    gq += qx * qx + qy * qy + qz * qz;
+    sxx += px * qx; sxy += px * qy; sxz += px * qz;
+    syx += py * qx; syy += py * qy; syz += py * qz;
+    szx += pz * qx; szy += pz * qy; szz += pz * qz;
+  }
+
+  // Horn 4x4 symmetric matrix
+  var m = [
+    sxx + syy + szz, syz - szy,       szx - sxz,       sxy - syx,
+    syz - szy,       sxx - syy - szz, sxy + syx,       szx + sxz,
+    szx - sxz,       sxy + syx,      -sxx + syy - szz, syz + szy,
+    sxy - syx,       szx + sxz,       syz + szy,      -sxx - syy + szz
+  ];
+
+  // Cyclic Jacobi eigenvalues for 4x4 symmetric matrix
+  for (var sweep = 0; sweep < 25; sweep++) {
+    var maxOff = 0;
+    for (var p = 0; p < 3; p++) {
+      for (var q = p + 1; q < 4; q++) {
+        var mpq = m[p * 4 + q];
+        var am = Math.abs(mpq);
+        if (am > maxOff) maxOff = am;
+        if (am < 1e-12) continue;
+        var mpp = m[p * 4 + p];
+        var mqq = m[q * 4 + q];
+        var tau = (mqq - mpp) / (2 * mpq);
+        var t = tau >= 0 ? 1 / (tau + Math.sqrt(1 + tau * tau)) : -1 / (-tau + Math.sqrt(1 + tau * tau));
+        var c = 1 / Math.sqrt(1 + t * t);
+        var s = t * c;
+        m[p * 4 + p] = mpp - t * mpq;
+        m[q * 4 + q] = mqq + t * mpq;
+        m[p * 4 + q] = 0;
+        m[q * 4 + p] = 0;
+        for (var r = 0; r < 4; r++) {
+          if (r === p || r === q) continue;
+          var mrp = m[r * 4 + p];
+          var mrq = m[r * 4 + q];
+          var nrp = c * mrp - s * mrq;
+          var nrq = s * mrp + c * mrq;
+          m[r * 4 + p] = nrp; m[p * 4 + r] = nrp;
+          m[r * 4 + q] = nrq; m[q * 4 + r] = nrq;
+        }
+      }
+    }
+    if (maxOff < 1e-12) break;
+  }
+
+  var lamMax = Math.max(m[0], m[5], m[10], m[15]);
+  var msd = (gp + gq - 2 * lamMax) / len;
+  return Math.sqrt(msd > 0 ? msd : 0);
+}
+
+function handleRmsdPairwise(payload) {
+  if (Array.isArray(payload.pairs)) {
+    var pairs = payload.pairs;
+    var rmsds = new Float32Array(pairs.length);
+    for (var pi = 0; pi < pairs.length; pi++) {
+      var pr = pairs[pi];
+      rmsds[pi] = (pr && pr.a && pr.b) ? hornKabschRmsd(pr.a, pr.b) : NaN;
+    }
+    return {
+      data: { rmsds: rmsds },
+      transfer: [rmsds.buffer]
+    };
+  }
+  var sets = payload.sets || [];
+  var sz = sets.length;
+  var matrix = new Float32Array(sz * sz);
+  for (var a = 0; a < sz; a++) {
+    matrix[a * sz + a] = 0;
+    for (var b = a + 1; b < sz; b++) {
+      var r = hornKabschRmsd(sets[a], sets[b]);
+      matrix[a * sz + b] = r;
+      matrix[b * sz + a] = r;
+    }
+  }
+  return {
+    data: { size: sz, matrix: matrix },
+    transfer: [matrix.buffer]
+  };
+}
+
 self.onmessage = function(ev) {
   var msg = ev.data;
   var id = msg.id;
@@ -255,6 +429,10 @@ self.onmessage = function(ev) {
       res = handleParsePae(msg.payload);
     } else if (msg.kernel === 'pae-domains') {
       res = handleDetectDomains(msg.payload);
+    } else if (msg.kernel === 'qscore-pearson') {
+      res = handleQScorePearson(msg.payload);
+    } else if (msg.kernel === 'rmsd-pairwise') {
+      res = handleRmsdPairwise(msg.payload);
     } else {
       throw new Error('Unknown worker kernel: ' + msg.kernel);
     }
@@ -375,7 +553,7 @@ function pumpQueue(): void {
   }
 }
 
-export type WorkerKernelName = 'pae-parse' | 'pae-domains'
+export type WorkerKernelName = 'pae-parse' | 'pae-domains' | 'qscore-pearson' | 'rmsd-pairwise'
 
 /**
  * 在 WebWorker 池中执行重计算核；若 Worker 不可用则自动降级到主线程 runHeavyTask 兜底函数。

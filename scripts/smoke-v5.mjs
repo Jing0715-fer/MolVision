@@ -43,8 +43,16 @@ const requiredFiles = [
   'src/lib/molecular/glycans.ts',
   'src/lib/molecular/heavy-scheduler.ts',
   'src/lib/molecular/worker-pool.ts',
+  'src/lib/molecular/workspace-preset.ts',
+  'src/lib/molecular/overlays.ts',
+  'src/lib/molecular/map-filter.ts',
+  'src/lib/molecular/bridge.ts',
+  'public/bridge-demo.html',
+  'src/lib/molecular/commands/types.ts',
+  'src/lib/molecular/commands/v5-analysis.ts',
   'src/lib/molecular/annotations.ts',
   'src/lib/molecular/qscore.ts',
+  'scripts/validate-science.mjs',
   'src/components/studio/panels/QScoreSection.tsx',
   'src/components/studio/AnnotationOverlay.tsx',
   'src/components/studio/panels/ReviewSection.tsx',
@@ -93,12 +101,21 @@ const paePanel = read('src/components/studio/panels/PaeMatrixSection.tsx') || ''
 assert(paePanel.includes('parsePaeTextAsync') && paePanel.includes('detectPaeDomainsAsync'), 'PaeMatrixSection uses WebWorker async kernels')
 assert(paePanel.includes('pinBoxToReview') && paePanel.includes('pinInterfaceToReview'), 'PaeMatrixSection closes loop to 3D Review pins')
 
-// 3. CLI 命令与 Agent 白名单一致性校验
-const commandsTs = read('src/lib/molecular/commands.ts') || ''
+const workerPoolTs = read('src/lib/molecular/worker-pool.ts') || ''
+const qscoreTs = read('src/lib/molecular/qscore.ts') || ''
+const multiCompareTs = read('src/lib/molecular/multi-compare.ts') || ''
+const leftPanelTs = read('src/components/studio/LeftPanel.tsx') || ''
+assert(workerPoolTs.includes("'qscore-pearson'") && workerPoolTs.includes("'rmsd-pairwise'"), 'worker-pool.ts registers qscore-pearson & rmsd-pairwise kernels')
+assert(qscoreTs.includes("runWorkerKernel") && qscoreTs.includes("'qscore-pearson'"), 'qscore.ts offloads shell correlation to WebWorker pool')
+assert(multiCompareTs.includes("runWorkerKernel") && multiCompareTs.includes("'rmsd-pairwise'"), 'multi-compare.ts offloads pairwise Kabsch RMSD to WebWorker pool')
+assert(leftPanelTs.includes('WORKSPACE_PRESETS') && analysisPanel.includes('isAnalysisSectionVisible'), 'v5.9 workspace presets wired in LeftPanel & AnalysisPanel')
+
+// 3. CLI 命令与 Agent 白名单一致性校验（含拆分后的 commands/ 子模块）
+const commandsTs = (read('src/lib/molecular/commands.ts') || '') + '\n' + (read('src/lib/molecular/commands/v5-analysis.ts') || '')
 const routeTs = read('src/app/api/agent/route.ts') || ''
-const expectedHeads = ['locres', 'conservation', 'cxc', 'pml', 'report', 'clip', 'antibody', 'cdr', 'matrix', 'water', 'metal', 'docking', 'glycans', 'pin', 'review', 'qscore']
+const expectedHeads = ['locres', 'conservation', 'cxc', 'pml', 'report', 'clip', 'antibody', 'cdr', 'matrix', 'water', 'metal', 'docking', 'glycans', 'pin', 'review', 'qscore', 'workspace', 'mapfilter']
 for (const h of expectedHeads) {
-  assert(commandsTs.includes(`'${h}'`), `commands.ts handles '${h}'`)
+  assert(commandsTs.includes(`'${h}'`), `commands modules handle '${h}'`)
   assert(routeTs.includes(`'${h}'`), `route.ts KNOWN_CMD_HEADS includes '${h}'`)
 }
 

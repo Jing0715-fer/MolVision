@@ -11,6 +11,7 @@ import { runFitInMap, useFitInMapStore, runLocalRealSpaceFit, revertLocalRealSpa
 import { MapOrthoSliceSection } from './MapOrthoSliceSection'
 import { QScoreSection } from './QScoreSection'
 import { useMapDiffStore } from '@/lib/molecular/map-diff'
+import { useMapFilterStore, type MapFilterMode } from '@/lib/molecular/map-filter'
 import { useLocResStore, locResCssGradient, type LocResPalette } from '@/lib/molecular/locres'
 import { fetchAndComputeMap, fetchAndLoadEmdbMap, removeMap, setMapLook, loadMapBuffer, loadAndComputeMapDiff, restoreBaseMapFromDiff, loadLocalResolutionMap, updateLocalResolutionStyle, clearLocalResolutionMap, getActiveLocResMapData, setMapZoneFromIndices, clearMapZone, setMapColorZoneFromStructure, clearMapColorZone, evaluateMapModelFit, applyMapFitColoring, setMapFitColorMetric, clearMapFit, exportMapFitCsv } from '@/lib/molecular/map-load'
 import { buildCompositeFigureSvg } from '@/lib/molecular/figure-composer'
@@ -1272,6 +1273,36 @@ export function MapsPanel() {
                 </div>
               </div>
             )}
+
+            {/* v5.9 Cryo-EM 密度图锐化 / 模糊快速切换（近似 B-factor Sharpen / Blur） */}
+            <div className="space-y-1.5 rounded-md border border-border/80 bg-muted/25 p-2">
+              <div className="flex items-center justify-between text-[10.5px]">
+                <span className="font-semibold text-foreground/90">
+                  {t({ zh: '密度滤波 (B-factor)', en: 'Map filter (B-factor)' })}
+                </span>
+                <span className="font-mono text-[9.5px] text-muted-foreground">
+                  {useMapFilterStore.getState().lastMs > 0 ? `${useMapFilterStore.getState().lastMs}ms` : ''}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {(['raw', 'sharpen', 'blur'] as MapFilterMode[]).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => {
+                      const res = useMapFilterStore.getState().apply(m)
+                      if (!res.ok) toast.error(res.error || t({ zh: '滤波失败', en: 'Filter failed' }))
+                    }}
+                    className={cn(
+                      'cursor-pointer rounded border px-1.5 py-1 text-[10px] font-medium transition',
+                      'border-border/70 bg-background/60 text-foreground/85 hover:border-primary/50 hover:text-primary',
+                    )}
+                  >
+                    {m === 'raw' ? t({ zh: '原图', en: 'Raw' }) : m === 'sharpen' ? t({ zh: '锐化', en: 'Sharpen' }) : t({ zh: '模糊', en: 'Blur' })}
+                  </button>
+                ))}
+              </div>
+            </div>
 
             {/* 2D 正交密度切片器（XY / XZ / YZ Ortho-Slice） */}
             <MapOrthoSliceSection />

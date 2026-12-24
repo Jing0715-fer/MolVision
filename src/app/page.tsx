@@ -21,6 +21,7 @@ import { ViewportHUD } from '@/components/studio/ViewportHUD'
 import { AnnotationOverlay } from '@/components/studio/AnnotationOverlay'
 import { useMolStore } from '@/lib/molecular/store'
 import { consumeShareLinkOnBoot } from '@/lib/molecular/share-link'
+import { initMolVisionBridge } from '@/lib/molecular/bridge'
 import { useI18n } from '@/i18n'
 
 const MolViewer = dynamic(() => import('@/components/molecular/MolViewer'), {
@@ -47,7 +48,10 @@ export default function Home() {
   const empty = useMolStore(s => s.structures.length === 0)
   // r85 分享链接：启动时消费 URL 片段（#s=…）——立即清 hash 后异步重拉结构恢复会话；
   // 幂等（StrictMode 双效应下第二次 hash 已清）且无片段时零开销
-  useEffect(() => { void consumeShareLinkOnBoot() }, [])
+  useEffect(() => {
+    void consumeShareLinkOnBoot()
+    return initMolVisionBridge()
+  }, [])
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
       {empty ? (

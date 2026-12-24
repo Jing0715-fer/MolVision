@@ -1,9 +1,10 @@
 // Cryo-EM 逐残基 Q-score（Pintilie et al. Nature Methods 2020 球壳高斯相关）与未建模正残差密度峰检测引擎
-// 复用 engineRef.current.sampleMapSigmaAtPoints 与 heavy-scheduler 异步帧让渡，零额外依赖
+// 复用 engineRef.current.sampleMapSigmaAtPoints、WebWorker 计算池与 heavy-scheduler 异步帧让渡，零额外依赖
 import { create } from 'zustand'
 import { dataRegistry, engineRef, useMolStore } from './store'
 import { useMapStore } from './map-store'
 import { runHeavyTask } from './heavy-scheduler'
+import { runWorkerKernel } from './worker-pool'
 import type { StructureData } from './parser'
 
 export interface ResidueQScore {
@@ -47,6 +48,7 @@ export interface QScoreReport {
   worstResidues: ResidueQScore[]
   peaks: UnmodeledDensityPeak[]
   ms: number
+  inWorker?: boolean
 }
 
 // Pintilie Q-score 球壳采样方向（6 轴正负方向，共 25 点 = 原点 + 4 壳层 × 6 方向）
@@ -209,6 +211,15 @@ function detectUnmodeledPeaks(data: StructureData, minSigma: number): UnmodeledD
   return accepted
 }
 
+interface QScoreBatchAccum {
+  resSumAll: Float64Array
+  resCntAll: Int32Array
+  resSumBb: Float64Array
+  resCntBb: Int32Array
+  resSumSc: Float64Array
+  resCntSc: Int32Array
+}
+
 /** 计算当前激活结构与当前密度图的逐残基 Q-score 与未建模差异密度峰 */
 export async function computeQScoreReport(structureId: string): Promise<QScoreReport | null> {
   const data = dataRegistry.get(structureId)
@@ -216,76 +227,122 @@ export async function computeQScoreReport(structureId: string): Promise<QScoreRe
   const mapInfo = useMapStore.getState().info
   if (!data || !engine || !mapInfo) return null
 
+  const t0 = performance.now()
+  const pos = data.atoms.positions
+  const els = data.atoms.elements
+  const names = data.atoms.names
+
+  // 收集全部非水残基的重原子索引
+  const heavyAtoms: number[] = []
+  const atomResSlot: number[] = []
+  const atomIsBackbone: number[] = []
+  const targetResidues: number[] = []
+
+  for (let ri = 0; ri < data.residues.length; ri++) {
+    const r = data.residues[ri]
+    if (r.water) continue
+    const slot = targetResidues.length
+    let added = 0
+    for (let ai = r.start; ai < r.end; ai++) {
+      if (els[ai] === 'H' || els[ai] === 'D') continue
+      heavyAtoms.push(ai)
+      atomResSlot.push(slot)
+      atomIsBackbone.push(BACKBONE_NAMES.has(names[ai].trim().toUpperCase()) ? 1 : 0)
+      added++
+    }
+    if (added > 0) targetResidues.push(ri)
+  }
+  if (!heavyAtoms.length) return null
+
+  // 分批调用 sampleMapSigmaAtPoints 防止单次大数组内存峰值过高，并将球壳高斯相关卸载至 WebWorker 池
+  const BATCH_ATOMS = 2000
+  const resCount = targetResidues.length
+  const resSumAll = new Float64Array(resCount)
+  const resCntAll = new Int32Array(resCount)
+  const resSumBb = new Float64Array(resCount)
+  const resCntBb = new Int32Array(resCount)
+  const resSumSc = new Float64Array(resCount)
+  const resCntSc = new Int32Array(resCount)
+  let usedWorker = false
+
+  for (let start = 0; start < heavyAtoms.length; start += BATCH_ATOMS) {
+    const end = Math.min(heavyAtoms.length, start + BATCH_ATOMS)
+    const count = end - start
+    const coords = new Float32Array(count * PTS_PER_ATOM * 3)
+    const batchResSlot = new Int32Array(count)
+    const batchIsBb = new Uint8Array(count)
+    for (let i = 0; i < count; i++) {
+      const ai = heavyAtoms[start + i]
+      batchResSlot[i] = atomResSlot[start + i]
+      batchIsBb[i] = atomIsBackbone[start + i]
+      const ax = pos[ai * 3], ay = pos[ai * 3 + 1], az = pos[ai * 3 + 2]
+      const base = i * PTS_PER_ATOM * 3
+      for (let k = 0; k < PTS_PER_ATOM; k++) {
+        const [ox, oy, oz] = OFFSETS[k]
+        coords[base + k * 3] = ax + ox
+        coords[base + k * 3 + 1] = ay + oy
+        coords[base + k * 3 + 2] = az + oz
+      }
+    }
+    const sampled = engine.sampleMapSigmaAtPoints(coords)
+    if (!sampled) return null
+
+    const batchRes = await runWorkerKernel<QScoreBatchAccum>(
+      'qscore-pearson',
+      {
+        sampled,
+        ptsPerAtom: PTS_PER_ATOM,
+        refG: REF_G,
+        refMean: REF_MEAN,
+        refNorm: REF_NORM,
+        atomResSlot: batchResSlot,
+        atomIsBackbone: batchIsBb,
+        resCount,
+      },
+      () => {
+        const bSumAll = new Float64Array(resCount)
+        const bCntAll = new Int32Array(resCount)
+        const bSumBb = new Float64Array(resCount)
+        const bCntBb = new Int32Array(resCount)
+        const bSumSc = new Float64Array(resCount)
+        const bCntSc = new Int32Array(resCount)
+        for (let i = 0; i < count; i++) {
+          const q = pearsonWithRef(sampled, i * PTS_PER_ATOM)
+          if (!Number.isFinite(q)) continue
+          const slot = batchResSlot[i]
+          bSumAll[slot] += q
+          bCntAll[slot]++
+          if (batchIsBb[i]) {
+            bSumBb[slot] += q
+            bCntBb[slot]++
+          } else {
+            bSumSc[slot] += q
+            bCntSc[slot]++
+          }
+        }
+        return {
+          resSumAll: bSumAll,
+          resCntAll: bCntAll,
+          resSumBb: bSumBb,
+          resCntBb: bCntBb,
+          resSumSc: bSumSc,
+          resCntSc: bCntSc,
+        }
+      },
+    )
+    if (batchRes.inWorker) usedWorker = true
+    const acc = batchRes.data
+    for (let s = 0; s < resCount; s++) {
+      resSumAll[s] += acc.resSumAll[s]
+      resCntAll[s] += acc.resCntAll[s]
+      resSumBb[s] += acc.resSumBb[s]
+      resCntBb[s] += acc.resCntBb[s]
+      resSumSc[s] += acc.resSumSc[s]
+      resCntSc[s] += acc.resCntSc[s]
+    }
+  }
+
   return runHeavyTask(() => {
-    const t0 = performance.now()
-    const pos = data.atoms.positions
-    const els = data.atoms.elements
-    const names = data.atoms.names
-
-    // 收集全部非水残基的重原子索引
-    const heavyAtoms: number[] = []
-    const atomResSlot: number[] = []
-    const atomIsBackbone: boolean[] = []
-    const targetResidues: number[] = []
-
-    for (let ri = 0; ri < data.residues.length; ri++) {
-      const r = data.residues[ri]
-      if (r.water) continue
-      const slot = targetResidues.length
-      let added = 0
-      for (let ai = r.start; ai < r.end; ai++) {
-        if (els[ai] === 'H' || els[ai] === 'D') continue
-        heavyAtoms.push(ai)
-        atomResSlot.push(slot)
-        atomIsBackbone.push(BACKBONE_NAMES.has(names[ai].trim().toUpperCase()))
-        added++
-      }
-      if (added > 0) targetResidues.push(ri)
-    }
-    if (!heavyAtoms.length) return null
-
-    // 分批调用 sampleMapSigmaAtPoints 防止单次大数组内存峰值过高
-    const BATCH_ATOMS = 2000
-    const resSumAll = new Float64Array(targetResidues.length)
-    const resCntAll = new Int32Array(targetResidues.length)
-    const resSumBb = new Float64Array(targetResidues.length)
-    const resCntBb = new Int32Array(targetResidues.length)
-    const resSumSc = new Float64Array(targetResidues.length)
-    const resCntSc = new Int32Array(targetResidues.length)
-
-    for (let start = 0; start < heavyAtoms.length; start += BATCH_ATOMS) {
-      const end = Math.min(heavyAtoms.length, start + BATCH_ATOMS)
-      const count = end - start
-      const coords = new Float32Array(count * PTS_PER_ATOM * 3)
-      for (let i = 0; i < count; i++) {
-        const ai = heavyAtoms[start + i]
-        const ax = pos[ai * 3], ay = pos[ai * 3 + 1], az = pos[ai * 3 + 2]
-        const base = i * PTS_PER_ATOM * 3
-        for (let k = 0; k < PTS_PER_ATOM; k++) {
-          const [ox, oy, oz] = OFFSETS[k]
-          coords[base + k * 3] = ax + ox
-          coords[base + k * 3 + 1] = ay + oy
-          coords[base + k * 3 + 2] = az + oz
-        }
-      }
-      const sampled = engine.sampleMapSigmaAtPoints(coords)
-      if (!sampled) return null
-      for (let i = 0; i < count; i++) {
-        const q = pearsonWithRef(sampled, i * PTS_PER_ATOM)
-        if (!Number.isFinite(q)) continue
-        const slot = atomResSlot[start + i]
-        resSumAll[slot] += q
-        resCntAll[slot]++
-        if (atomIsBackbone[start + i]) {
-          resSumBb[slot] += q
-          resCntBb[slot]++
-        } else {
-          resSumSc[slot] += q
-          resCntSc[slot]++
-        }
-      }
-    }
-
     const residues: ResidueQScore[] = []
     let sumQ = 0, sumBb = 0, cntBb = 0, sumSc = 0, cntSc = 0
     let danglingCount = 0, lowQCount = 0
@@ -350,6 +407,7 @@ export async function computeQScoreReport(structureId: string): Promise<QScoreRe
       worstResidues,
       peaks,
       ms: Math.round(performance.now() - t0),
+      inWorker: usedWorker,
     }
   })
 }
