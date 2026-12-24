@@ -4,6 +4,8 @@ import { create } from 'zustand'
 import { SpatialGrid, type Chain, type Residue, type StructureData } from './parser'
 import { dataRegistry, engineRef, useMolStore } from './store'
 import type { GpuPressureLevel, GpuTelemetry } from './perf-lod'
+import { estimateImpostorTriangleSavings, type ImpostorSavingsEstimate } from './impostor-shader'
+import { benchmarkSyntheticMarchingCubes, type IsosurfaceBenchResult } from './mc-worker'
 
 export type BenchmarkTier = '10k' | '50k' | '100k'
 
@@ -51,6 +53,10 @@ export interface PerfBenchmarkReport {
   lodOn: BenchmarkSampleStats
   lodOff?: BenchmarkSampleStats
   gate: BenchmarkGateResult
+  /** v7.0-C：Instanced Sphere Impostor 三角形与显存降幅评估 */
+  impostorEstimate?: ImpostorSavingsEstimate
+  /** v7.0-C：渐进式 Marching Cubes（Coarse stride=2 vs Fine stride=1）耗时基准 */
+  isosurfaceBench?: IsosurfaceBenchResult
   timestamp: string
 }
 
@@ -399,6 +405,8 @@ export async function runLiveWebglBenchmark(
   }
 
   const gate = evaluateBenchmarkGate(tier, lodOn, lodOff)
+  const impostorEstimate = estimateImpostorTriangleSavings(synth.atoms.count)
+  const isosurfaceBench = benchmarkSyntheticMarchingCubes(48, 0.45)
   const report: PerfBenchmarkReport = {
     tier,
     targetAtoms,
@@ -409,6 +417,8 @@ export async function runLiveWebglBenchmark(
     lodOn,
     lodOff,
     gate,
+    impostorEstimate,
+    isosurfaceBench,
     timestamp: new Date().toISOString(),
   }
 
@@ -426,10 +436,24 @@ export function buildBenchmarkMarkdown(report: PerfBenchmarkReport): string {
       `| LOD OFF | ${report.lodOff.meanFps.toFixed(1)} | ${report.lodOff.minFps.toFixed(1)} | ${report.lodOff.p95FrameMs.toFixed(1)} ms | ${report.lodOff.drawCalls} | ${report.lodOff.triangles.toLocaleString()} | ${report.lodOff.geometries} | ${report.lodOff.pressure} |`,
     )
   }
+  const extra: string[] = []
+  if (report.impostorEstimate) {
+    const imp = report.impostorEstimate
+    extra.push(
+      `- **WebGL2 Sphere Impostor**: ${imp.meshTriangles.toLocaleString()} → ${imp.impostorTriangles.toLocaleString()} tris (−${imp.reductionPct}%, ~${imp.estimatedVramSavedMB} MB VRAM saved)`,
+    )
+  }
+  if (report.isosurfaceBench) {
+    const iso = report.isosurfaceBench
+    extra.push(
+      `- **Progressive Marching Cubes (${iso.gridDim}³)**: Coarse ${iso.coarseMs} ms (${iso.coarseTriangles.toLocaleString()} tris) vs Fine ${iso.fineMs} ms (${iso.fineTriangles.toLocaleString()} tris) · ${iso.speedup}× faster preview`,
+    )
+  }
   return [
     `### MolVision WebGL2 Benchmark (${report.tier.toUpperCase()} · ${report.actualAtoms.toLocaleString()} atoms, ${report.chainCount} chains)`,
     `- **Verdict**: ${report.gate.verdict}`,
     `- **Synthesis / Mount**: ${report.generateMs} ms / ${report.mountMs} ms`,
+    ...extra,
     `- **Timestamp**: ${report.timestamp}`,
     '',
     '| Mode | Mean FPS | Min FPS | P95 Frame | Draw Calls | Triangles | Geometries | Pressure |',

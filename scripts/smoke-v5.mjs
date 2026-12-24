@@ -58,6 +58,8 @@ const requiredFiles = [
   'src/lib/molecular/figure-grid.ts',
   'src/lib/molecular/perf-benchmark.ts',
   'src/lib/molecular/qc-calibration.ts',
+  'src/lib/molecular/impostor-shader.ts',
+  'src/lib/molecular/mc-worker.ts',
   'public/bridge-demo.html',
   'public/embed-card-demo.html',
   'public/perf-bench.html',
@@ -142,6 +144,8 @@ assert(bridgeTs.includes('isBridgeOriginAllowed') && bridgeTs.includes('BRIDGE_C
 assert(leftPanelTs.includes('WORKSPACE_PRESETS') && analysisPanel.includes('isAnalysisSectionVisible'), 'v5.9 workspace presets wired in LeftPanel & AnalysisPanel')
 const autoQcTs = read('src/lib/molecular/auto-qc.ts') || ''
 assert(autoQcTs.includes('computeAdaptiveThresholds') && autoQcTs.includes('attenuateMembraneBeltIssue'), 'v7.0-A auto-qc.ts wires adaptive resolution thresholds & membrane belt OOD guard')
+const perfBenchTs = read('src/lib/molecular/perf-benchmark.ts') || ''
+assert(perfBenchTs.includes('estimateImpostorTriangleSavings') && perfBenchTs.includes('benchmarkSyntheticMarchingCubes'), 'v7.0-C perf-benchmark.ts wires Sphere Impostor & Progressive Marching Cubes metrics')
 
 // 3. CLI 命令与 Agent 白名单一致性校验（含拆分后的 commands/ 子模块）
 const commandsTs = (read('src/lib/molecular/commands.ts') || '') + '\n' + (read('src/lib/molecular/commands/v5-analysis.ts') || '')

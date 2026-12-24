@@ -1,6 +1,8 @@
 // PyMOL 风格命令行：select / show / hide / color / bg / zoom / spin / slab / label / create / map / symmetry / stereo ...
 import { PRESETS, useMolStore, engineRef, dataRegistry, buildNamedMasks } from './store'
 import { buildBenchmarkMarkdown, runLiveWebglBenchmark, useBenchmarkStore, type BenchmarkTier } from './perf-benchmark'
+import { estimateImpostorTriangleSavings, useImpostorStore, type ImpostorMode } from './impostor-shader'
+import { benchmarkSyntheticMarchingCubes } from './mc-worker'
 import { FIGURE_TEMPLATES, runTemplateCommands, adaptTemplateCommands, logAdaptNotes } from './figure-templates'
 import { saveSession, clearSession, sessionInfo, exportSessionFile, newSession } from './session'
 import { buildShareLink } from './share-link'
@@ -1158,6 +1160,26 @@ export function runCommand(raw: string): void {
         en: enable
           ? 'Interactive LOD enabled: bypasses post-processing and caps pixel ratio while dragging ≥30k-atom complexes or Swipe compare (restores after 150ms)'
           : 'Interactive LOD disabled: full post-processing and native pixel ratio kept during camera drag',
+      }))
+    }
+    if (arg === 'impostor') {
+      const rawMode = (parts[2] ?? 'auto').toLowerCase()
+      const mode: ImpostorMode = rawMode === 'on' || rawMode === 'off' ? rawMode : 'auto'
+      useImpostorStore.getState().setMode(mode)
+      const activeData = s.activeId ? dataRegistry.get(s.activeId) : null
+      const atomCount = activeData?.atoms.count ?? 50_000
+      const est = estimateImpostorTriangleSavings(atomCount)
+      return ok(tt({
+        zh: `WebGL2 Sphere Impostor 模式已设为 ${mode.toUpperCase()}（${atomCount.toLocaleString()} 原子预计三角形 ${est.meshTriangles.toLocaleString()} → ${est.impostorTriangles.toLocaleString()}，降幅 ${est.reductionPct}%，约省 ${est.estimatedVramSavedMB} MB 显存）`,
+        en: `WebGL2 Sphere Impostor mode set to ${mode.toUpperCase()} (${atomCount.toLocaleString()} atoms: ${est.meshTriangles.toLocaleString()} → ${est.impostorTriangles.toLocaleString()} tris, −${est.reductionPct}%, ~${est.estimatedVramSavedMB} MB VRAM saved)`,
+      }))
+    }
+    if (arg === 'iso') {
+      const dim = clampNum(Number(parts[2] ?? 48), 16, 96)
+      const isoBench = benchmarkSyntheticMarchingCubes(dim, 0.45)
+      return ok(tt({
+        zh: `渐进式 Marching Cubes 基准（${isoBench.gridDim}³ 体素）：Coarse ${isoBench.coarseMs} ms（${isoBench.coarseTriangles.toLocaleString()} 三角形）vs Fine ${isoBench.fineMs} ms（${isoBench.fineTriangles.toLocaleString()} 三角形）· 预览提速 ${isoBench.speedup}×`,
+        en: `Progressive Marching Cubes bench (${isoBench.gridDim}³ voxels): Coarse ${isoBench.coarseMs} ms (${isoBench.coarseTriangles.toLocaleString()} tris) vs Fine ${isoBench.fineMs} ms (${isoBench.fineTriangles.toLocaleString()} tris) · ${isoBench.speedup}× preview speedup`,
       }))
     }
     if (arg === 'bench') {

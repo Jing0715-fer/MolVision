@@ -2,6 +2,20 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [7.0.0] — 2026-12-25
+
+Hardens MolVision into a **scientifically calibrated, cross-platform 3D visualization & sign-off backbone** with zero new npm dependencies and zero UI panel bloat (holding the 20-module ceiling): adds **Pintilie resolution-adaptive Auto-QC calibration & membrane/LocRes OOD guards**, upgrades **`molvision-bridge/v1` with cross-port loopback allowlist & `READY` capabilities handshake**, and introduces **WebGL2 GLSL3 Instanced Sphere Impostors** plus **Progressive Async Marching Cubes** for 100k-atom & large-volume responsiveness.
+
+### Resolution-Adaptive Scientific Calibration & OOD Guards (v7.0-A)
+- **Pintilie Q-score Calibration & OOD Guard Engine (`qc-calibration.ts`, `auto-qc.ts`, `qc-calibration.test.ts`, `ReviewSection.tsx`, `commands/v5-analysis.ts`, `smoke-v5.mjs`)**: replaces fixed Cryo-EM Q-score cutoffs with a strictly monotonic Pintilie (2020) resolution-adaptive curve (`expectedQScoreForResolution`, 1.2–8.0 Å) and `computeAdaptiveThresholds` (exact v6.1 legacy fallback when resolution is unavailable); adds membrane micelle/headgroup belt attenuation (`attenuateMembraneBeltIssue`) and local-resolution loop guards (`adjustIssueForLocalResolution`) with structured `OodWarningCode` badges; surfaces compact resolution/regime controls and calibration pills inside the existing Auto-QC preflight bar and extends `autoqc cryoem [res=3.8] [membrane|soluble]` CLI.
+
+### Cross-Port Loopback Bridge, Calibration Forwarding & Capabilities Handshake (v7.0-B)
+- **Bridge v1 & Host SDK Hardening (`bridge.ts`, `bridge-client.ts`, `public/molvision-embed-sdk.js`, `bridge.test.ts`, `embed-sdk.test.ts`, `smoke-v5.mjs`)**: adds `isBridgeOriginAllowed` with default cross-port loopback support (`localhost` / `127.0.0.1` / `[::1]`) plus `NEXT_PUBLIC_BRIDGE_ALLOWED_ORIGINS` production allowlist; emits `BRIDGE_CAPABILITIES` in `READY` handshakes and exposes `getCapabilities()` / `onReady(caps)` in both TS and UMD host SDKs; forwards `resolutionA` and `regime` across URL `?res=&regime=`, `MolVisionBundleV1`, and `RUN_AUTO_QC`; aligns `public/molvision-embed-sdk.js` inbound commands to flat protocol fields while retaining legacy `payload` unwrap fallback.
+
+### WebGL2 Instanced Sphere Impostor & Progressive Async Marching Cubes (v7.0-C)
+- **GLSL3 Billboard Sphere Impostor (`impostor-shader.ts`, `v7-perf.test.ts`)**: implements `InstancedBufferGeometry` + GLSL ES 3.00 analytical ray-sphere intersection with exact `gl_FragDepth` depth-writing, Blinn-Phong/hemisphere shading, and view-space clip-plane support, reducing 100k-atom sphere geometry from >35M triangles to 200k (>98.5% reduction) with auto-threshold (`25,000` atoms) and VRAM savings estimation.
+- **Progressive Async Isosurface Scheduler & Benchmark Integration (`mc-worker.ts`, `perf-benchmark.ts`, `commands.ts`, `v7-perf.test.ts`, `smoke-v5.mjs`)**: introduces two-pass Coarse (`stride=2`) → Fine (`stride=1`) progressive Marching Cubes (`runProgressiveMarchingCubes`) with monotonic `jobId` cancellation (`cancelPendingMcJobs`) for stale slider drags; wires `impostorEstimate` and `isosurfaceBench` into `PerfBenchmarkReport` / `buildBenchmarkMarkdown` and adds `perf impostor [auto|on|off]` & `perf iso [dim]` CLI commands.
+
 ## [6.7.0] — 2026-12-24
 
 Adds an **offline deterministic 50k–100k atom WebGL2 performance benchmark harness (`perf bench`)** with automated LOD ON vs. LOD OFF telemetry and pass/fail gates, plus a **zero-dependency drop-in host SDK (`public/molvision-embed-sdk.js`)** and **upstream platform integration guide** for Target-Eval-Web, VS-Platform, and SMART-L4.

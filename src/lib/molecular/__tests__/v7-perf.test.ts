@@ -1,0 +1,130 @@
+// MolVision v7.0-C WebGL2 Instanced Sphere Impostor 与渐进式异步 Marching Cubes 单元测试
+import { describe, expect, test } from 'bun:test'
+import {
+  createSphereImpostorMesh,
+  estimateImpostorTriangleSavings,
+  IMPOSTOR_AUTO_ATOM_THRESHOLD,
+  IMPOSTOR_FRAGMENT_SHADER,
+  shouldUseSphereImpostor,
+} from '../impostor-shader'
+import {
+  benchmarkSyntheticMarchingCubes,
+  cancelPendingMcJobs,
+  runProgressiveMarchingCubes,
+  type AsyncMcResult,
+} from '../mc-worker'
+import { buildBenchmarkMarkdown, evaluateBenchmarkGate, summarizeFrameSamples, type PerfBenchmarkReport } from '../perf-benchmark'
+
+describe('v7.0-C WebGL2 Instanced Sphere Impostor', () => {
+  test('shouldUseSphereImpostor respects auto threshold (25k) and explicit on/off modes', () => {
+    expect(shouldUseSphereImpostor(10_000, 'auto')).toBe(false)
+    expect(shouldUseSphereImpostor(IMPOSTOR_AUTO_ATOM_THRESHOLD, 'auto')).toBe(true)
+    expect(shouldUseSphereImpostor(100, 'on')).toBe(true)
+    expect(shouldUseSphereImpostor(100_000, 'off')).toBe(false)
+  })
+
+  test('estimateImpostorTriangleSavings demonstrates >98% triangle reduction on 100k-atom complex', () => {
+    const est = estimateImpostorTriangleSavings(100_000)
+    expect(est.impostorTriangles).toBe(200_000)
+    expect(est.meshTriangles).toBeGreaterThan(35_000_000)
+    expect(est.reductionPct).toBeGreaterThan(98.5)
+    expect(est.estimatedVramSavedMB).toBeGreaterThan(500)
+  })
+
+  test('createSphereImpostorMesh builds valid GLSL3 InstancedBufferGeometry with gl_FragDepth & clip uniforms', () => {
+    const centers = new Float32Array([0, 0, 0, 2, 0, 0, 0, 2, 0])
+    const radii = new Float32Array([1.7, 1.5, 1.4])
+    const colors = new Float32Array([0.5, 0.5, 0.5, 0.2, 0.4, 0.9, 0.9, 0.2, 0.2])
+    const mesh = createSphereImpostorMesh(centers, radii, colors)
+
+    expect(mesh.name).toBe('MolVisionSphereImpostor')
+    expect((mesh.geometry as { instanceCount?: number }).instanceCount).toBe(3)
+    expect(mesh.geometry.getAttribute('aCenter')).toBeTruthy()
+    expect(mesh.geometry.getAttribute('aRadius')).toBeTruthy()
+    expect(mesh.geometry.getAttribute('aColor')).toBeTruthy()
+    expect(IMPOSTOR_FRAGMENT_SHADER).toContain('gl_FragDepth')
+    expect(IMPOSTOR_FRAGMENT_SHADER).toContain('uClipPlaneView')
+
+    mesh.geometry.dispose()
+    ;(mesh.material as { dispose: () => void }).dispose()
+  })
+})
+
+describe('v7.0-C Progressive Async Marching Cubes', () => {
+  function makeGaussianVolume(n: number): Float32Array {
+    const data = new Float32Array(n * n * n)
+    const half = (n - 1) / 2
+    const invR2 = 1 / ((n * 0.25) ** 2)
+    let idx = 0
+    for (let k = 0; k < n; k++) {
+      for (let j = 0; j < n; j++) {
+        for (let i = 0; i < n; i++) {
+          const dx = i - half
+          const dy = j - half
+          const dz = k - half
+          data[idx++] = Math.exp(-(dx * dx + dy * dy + dz * dz) * invR2)
+        }
+      }
+    }
+    return data
+  }
+
+  test('runs two-pass progressive extraction (onCoarse -> fine) and supports stale job cancellation', async () => {
+    const n = 20
+    const vol = makeGaussianVolume(n)
+    const coarseSeen: AsyncMcResult[] = []
+
+    const fine = await runProgressiveMarchingCubes(
+      { data: vol, nx: n, ny: n, nz: n, iso: 0.5, forceProgressive: true, yieldDelayMs: 5 },
+      { onCoarse: (c) => coarseSeen.push(c) },
+    )
+    expect(coarseSeen.length).toBe(1)
+    expect(coarseSeen[0].pass).toBe('coarse')
+    expect(fine.pass).toBe('fine')
+    expect(fine.superseded).toBe(false)
+    expect(fine.count).toBeGreaterThan(0)
+
+    const pending = runProgressiveMarchingCubes({
+      data: vol,
+      nx: n,
+      ny: n,
+      nz: n,
+      iso: 0.5,
+      forceProgressive: true,
+      yieldDelayMs: 25,
+    })
+    cancelPendingMcJobs()
+    const cancelled = await pending
+    expect(cancelled.superseded).toBe(true)
+  })
+
+  test('benchmarkSyntheticMarchingCubes & buildBenchmarkMarkdown report v7.0-C acceleration metrics', () => {
+    const isoBench = benchmarkSyntheticMarchingCubes(32, 0.45)
+    expect(isoBench.gridDim).toBe(32)
+    expect(isoBench.fineTriangles).toBeGreaterThan(isoBench.coarseTriangles)
+    expect(isoBench.coarseTriangles).toBeGreaterThan(0)
+
+    const lodOn = summarizeFrameSamples(
+      [18, 18, 20, 20],
+      { drawCalls: 8, triangles: 200_000, geometries: 12, textures: 2, pressure: 'ok' },
+      true,
+      1000,
+    )
+    const report: PerfBenchmarkReport = {
+      tier: '100k',
+      targetAtoms: 100_000,
+      actualAtoms: 100_000,
+      chainCount: 100,
+      generateMs: 42,
+      mountMs: 110,
+      lodOn,
+      gate: evaluateBenchmarkGate('100k', lodOn),
+      impostorEstimate: estimateImpostorTriangleSavings(100_000),
+      isosurfaceBench: isoBench,
+      timestamp: '2026-12-24T14:35:00.000Z',
+    }
+    const md = buildBenchmarkMarkdown(report)
+    expect(md).toContain('WebGL2 Sphere Impostor')
+    expect(md).toContain('Progressive Marching Cubes')
+  })
+})
