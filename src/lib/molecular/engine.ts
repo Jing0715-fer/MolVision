@@ -683,8 +683,8 @@ export class MolEngine {
   /** 统计当前可见结构总原子数（用于动态 LOD 与 GPU 压力评估） */
   private getTotalAtomCount(): number {
     let total = 0
-    for (const v of this.views.values()) {
-      if (v.group.visible) total += v.data.atoms.count
+    for (const [id, v] of this.views.entries()) {
+      if (v.group.visible) total += dataRegistry.get(id)?.atoms.count ?? 0
     }
     return total
   }

@@ -386,10 +386,11 @@ describe('local-catalog: store directory scan, selection & downstream load', () 
       return tryRunV5AnalysisCommand({
         cmd: parts[0],
         parts,
-        raw: line,
+        input: line,
+        lower: line.toLowerCase(),
         ok: (m) => logs.push(`OK:${m}`),
         err: (m) => logs.push(`ERR:${m}`),
-        getActive: () => null,
+        store: {} as never,
       })
     }
 

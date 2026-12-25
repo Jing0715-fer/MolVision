@@ -295,7 +295,7 @@ describe('v7.0-C Progressive Async Marching Cubes', () => {
       onmessage: null,
       onerror: null,
       terminate: () => {},
-      postMessage(msg, transfer) {
+      postMessage(msg, transfer?: Transferable[]) {
         received.push({ msg, transfer })
         if (msg.type === 'set-volume') {
           residentLen = msg.data.length

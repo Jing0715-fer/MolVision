@@ -754,7 +754,7 @@ export const useFigureGridStore = create<FigureGridStoreState>((set, get) => ({
               kind: 'chart',
               sourceKind: 'pae',
               title: `AF3 / AlphaFold PAE`,
-              subtitle: `${pae.size}×${pae.size} (${pae.source})`,
+              subtitle: `${pae.length}×${pae.length} (${pae.source})`,
               dataUrl,
             }
           : sl,

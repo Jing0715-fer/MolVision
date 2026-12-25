@@ -60,15 +60,17 @@ function makeMiniHelixStructure(): StructureData {
     elements.push('O')
 
     residues.push({
-      name: 'ALA',
-      seq: r + 1,
-      chain: 'A',
-      chainIdx: 0,
+      chainId: 'A',
+      resSeq: r + 1,
+      iCode: '',
+      resName: 'ALA',
       start,
       end: start + atomsPerRes,
       ss: 'H',
-      isHet: false,
-    } as StructureData['residues'][number])
+      polymer: true,
+      water: false,
+      hetero: false,
+    })
   }
 
   return {
@@ -131,7 +133,7 @@ describe('MolVision v7.3-Phase1 rep-worker (surface & cartoon background geometr
       onmessage: null,
       onerror: null,
       terminate: () => {},
-      postMessage(msg, transfer) {
+      postMessage(msg, transfer?: Transferable[]) {
         received.push({ msg, transfer })
         const emit = (payload: RepWorkerResponse) => {
           mockWorker.onmessage?.({ data: payload } as MessageEvent<RepWorkerResponse>)

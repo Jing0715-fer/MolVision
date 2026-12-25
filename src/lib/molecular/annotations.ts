@@ -234,7 +234,7 @@ interface AnnotationState {
   stepPin: (delta: 1 | -1) => void
   remapPinsToActiveStructure: () => { matched: number; total: number; targetName: string } | null
   exportReviewPackage: () => string
-  importReviewPackage: (jsonText: string) => { ok: true; count: number } | { ok: false; error: string }
+  importReviewPackage: (jsonText: string, mode?: 'merge' | 'replace') => { ok: true; count: number } | { ok: false; error: string }
 }
 
 export const useAnnotationStore = create<AnnotationState>((set, get) => ({
@@ -498,19 +498,24 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
     return JSON.stringify(pkg, null, 2)
   },
 
-  importReviewPackage: (jsonText) => {
+  importReviewPackage: (jsonText, mode = 'merge') => {
     try {
       const parsed = JSON.parse(jsonText) as Partial<ReviewPackageFile>
       const list = Array.isArray(parsed.annotations) ? parsed.annotations : Array.isArray(parsed) ? (parsed as ReviewAnnotation[]) : null
       if (!list) return { ok: false, error: 'Invalid review package JSON' }
-      const existingIds = new Set(get().annotations.map((a) => a.id))
-      const merged = [
-        ...get().annotations,
-        ...list.filter((a) => a && typeof a.id === 'string' && Array.isArray(a.anchorPos) && !existingIds.has(a.id)),
-      ]
+      const validIncoming = list.filter((a) => a && typeof a.id === 'string' && Array.isArray(a.anchorPos))
+      const merged = mode === 'replace'
+        ? validIncoming
+        : (() => {
+            const existingIds = new Set(get().annotations.map((a) => a.id))
+            return [
+              ...get().annotations,
+              ...validIncoming.filter((a) => !existingIds.has(a.id)),
+            ]
+          })()
       persist(merged)
       set({ annotations: merged, showPins: true })
-      return { ok: true, count: list.length }
+      return { ok: true, count: validIncoming.length }
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) }
     }

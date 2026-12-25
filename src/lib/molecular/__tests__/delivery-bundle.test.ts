@@ -287,6 +287,7 @@ describe('v7.4 MolVisionDeliveryV2 <=15 MB offline 3D review bundle (ROI Uint8 +
       cmd: 'delivery',
       parts: ['delivery', 'status'],
       input: 'delivery status',
+      lower: 'delivery status',
       ok: (msg) => logs.push(msg),
       err: (msg) => logs.push(`ERR:${msg}`),
       store: {} as never,

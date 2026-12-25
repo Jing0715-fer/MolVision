@@ -79,7 +79,7 @@ export async function consumeEmbedCardOnBoot(): Promise<boolean> {
   })
 
   if (cfg.bg) {
-    useMolStore.getState().updateSettings({ bg: cfg.bg === 'light' ? '#f8fafc' : '#0b1120' })
+    useMolStore.getState().updateSettings({ background: cfg.bg === 'light' ? '#f8fafc' : '#0b1120' })
   }
   if (cfg.spin) {
     useMolStore.getState().updateSettings({ spin: true })

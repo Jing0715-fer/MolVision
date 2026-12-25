@@ -1177,7 +1177,7 @@ export function runCommand(raw: string): void {
       }))
     }
     if (arg === 'iso') {
-      const dim = clampNum(Number(parts[2] ?? 48), 16, 96)
+      const dim = clampNum(Number(parts[2] ?? 48), 16, 96, 48)
       const isoBench = benchmarkSyntheticMarchingCubes(dim, 0.45)
       return ok(tt({
         zh: `渐进式 Marching Cubes 基准（${isoBench.gridDim}³ 体素）：Coarse ${isoBench.coarseMs} ms（${isoBench.coarseTriangles.toLocaleString()} 三角形）vs Fine ${isoBench.fineMs} ms（${isoBench.fineTriangles.toLocaleString()} 三角形）· 预览提速 ${isoBench.speedup}×`,

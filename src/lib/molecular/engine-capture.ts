@@ -514,9 +514,10 @@ export class EngineCaptureController {
     u.uEdgeColor.value.copy(srgbComponents(this.host.isLightBackground(s.background) ? '#1f2933' : '#dfe7ee'))
     const cam = this.host.getActiveCamera()
     if (cam === this.host.getOrthoCamera()) {
+      const ocam = cam as THREE.OrthographicCamera
       u.uIsOrtho.value = 1
-      u.uNear.value = cam.near
-      u.uFar.value = cam.far
+      u.uNear.value = ocam.near
+      u.uFar.value = ocam.far
     } else {
       u.uIsOrtho.value = 0
       u.uNear.value = (cam as THREE.PerspectiveCamera).near

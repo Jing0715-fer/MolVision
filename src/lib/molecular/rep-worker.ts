@@ -31,9 +31,10 @@ export const SURFACE_WORKER_ATOM_THRESHOLD = 400
 export const CARTOON_WORKER_ATOM_THRESHOLD = 6000
 
 export interface RepWorkerLike {
-  postMessage: (message: RepWorkerRequest, transfer?: Transferable[]) => void
+  postMessage(message: RepWorkerRequest, transfer: Transferable[]): void
+  postMessage(message: RepWorkerRequest): void
   onmessage: ((event: MessageEvent<RepWorkerResponse>) => void) | null
-  onerror: ((event: Event) => void) | null
+  onerror: ((event: ErrorEvent) => void) | null
   terminate: () => void
 }
 

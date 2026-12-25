@@ -64,7 +64,8 @@ describe('v6.3-C MolVision Bridge v1 contract & host SDK', () => {
     expect((sent[1].msg as { type: string; split?: number }).split).toBe(0.4)
 
     // Untrusted origin is ignored
-    listener?.({
+    const dispatch = (ev: MessageEvent) => (listener as ((e: MessageEvent) => void) | null)?.(ev)
+    dispatch({
       origin: 'https://evil.example',
       data: { protocol: BRIDGE_PROTOCOL, type: 'READY', version: 1 },
     } as MessageEvent)
@@ -72,7 +73,7 @@ describe('v6.3-C MolVision Bridge v1 contract & host SDK', () => {
 
     // Trusted origin resolves waitForReady
     const readyPromise = client.waitForReady(2000)
-    listener?.({
+    dispatch({
       origin: 'https://molvision.local',
       data: { protocol: BRIDGE_PROTOCOL, type: 'READY', version: 1 },
     } as MessageEvent)
@@ -119,7 +120,7 @@ describe('v7.0-B cross-port loopback allowlist, calibration forwarding & capabil
     let readyCaps: readonly string[] = []
     client.onReady((c) => { readyCaps = c })
     const p = client.waitForReady(1000)
-    listener?.({
+    ;(listener as ((e: MessageEvent) => void) | null)?.({
       origin: 'http://localhost:3014',
       data: { protocol: BRIDGE_PROTOCOL, type: 'READY', version: 1, capabilities: BRIDGE_CAPABILITIES },
     } as MessageEvent)

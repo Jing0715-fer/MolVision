@@ -220,12 +220,12 @@ function residueAtomPosMap(data: StructureData, resIdx: number): Map<string, [nu
   return map
 }
 
-function transformPt(pt: [number, number, number], rot: number[] | null, tr: [number, number, number] | null): [number, number, number] {
+function transformPt(pt: [number, number, number], rot: number[][] | null, tr: [number, number, number] | null): [number, number, number] {
   if (!rot || !tr) return pt
   return [
-    rot[0] * pt[0] + rot[1] * pt[1] + rot[2] * pt[2] + tr[0],
-    rot[3] * pt[0] + rot[4] * pt[1] + rot[5] * pt[2] + tr[1],
-    rot[6] * pt[0] + rot[7] * pt[1] + rot[8] * pt[2] + tr[2],
+    rot[0][0] * pt[0] + rot[0][1] * pt[1] + rot[0][2] * pt[2] + tr[0],
+    rot[1][0] * pt[0] + rot[1][1] * pt[1] + rot[1][2] * pt[2] + tr[1],
+    rot[2][0] * pt[0] + rot[2][1] * pt[1] + rot[2][2] * pt[2] + tr[2],
   ]
 }
 

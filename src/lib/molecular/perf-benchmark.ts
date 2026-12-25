@@ -381,7 +381,7 @@ async function sampleOrbitPass(lodEnabled: boolean, durationMs: number): Promise
       const dt = now - lastT
       if (dt > 0 && dt < 2000) frameTimes.push(dt)
       lastT = now
-      eng.turn('y', 1.4)
+      eng.turnCamera('y', 1.4)
       if (now - tStart >= durationMs) {
         resolve()
         return

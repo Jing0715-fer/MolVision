@@ -281,6 +281,7 @@ describe('MolVision v7.5 Phase 1 useRefinementWatchStore end-to-end watch & VRAM
       cmd: 'watch',
       parts,
       input: parts.join(' '),
+      lower: parts.join(' ').toLowerCase(),
       ok: (m: string) => logs.push(m),
       err: (m: string) => logs.push(`ERR:${m}`),
       store: {} as never,

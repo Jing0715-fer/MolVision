@@ -47,9 +47,10 @@ export interface IsosurfaceBenchResult {
 }
 
 export interface McWorkerLike {
-  postMessage: (message: McWorkerRequest, transfer?: Transferable[]) => void
+  postMessage(message: McWorkerRequest, transfer: Transferable[]): void
+  postMessage(message: McWorkerRequest): void
   onmessage: ((event: MessageEvent<McWorkerResponse>) => void) | null
-  onerror: ((event: Event) => void) | null
+  onerror: ((event: ErrorEvent) => void) | null
   terminate: () => void
 }
 

@@ -262,7 +262,7 @@ export function buildStructuralAssessmentHtml(opts?: { title?: string }): {
       <section class="card">
         <h2>10. Deterministic Auto-QC Gate Receipt</h2>
         <p class="meta">Profile: <strong>${esc(autoQcRep.profile.toUpperCase())}</strong> · Verdict: <span class="badge ${vCls}">${esc(autoQcRep.verdict.toUpperCase())}</span> · Detected ${autoQcRep.totalDetected} issue(s), Top-${autoQcRep.topIssues.length} pinned as Draft (${autoQcRep.ms} ms)</p>
-        ${autoQcRep.topIssues.length > 0 ? `<table><thead><tr><th>Severity</th><th>Anchor</th><th>Finding</th><th>Detail</th></tr></thead><tbody>${autoQcRep.topIssues.map((it) => `<tr><td><span class="badge ${it.severity === 'P0' ? 'badge-bad' : it.severity === 'P1' ? 'badge-warn' : 'badge-ok'}">${esc(it.severity)}</span></td><td class="mono">${esc(it.anchorLabel)}</td><td><strong>${esc(it.title)}</strong></td><td>${esc(it.body)}</td></tr>`).join('')}</tbody></table>` : '<p class="meta">No high-confidence Auto-QC issues flagged.</p>'}
+        ${autoQcRep.topIssues.length > 0 ? `<table><thead><tr><th>Severity</th><th>Anchor</th><th>Finding</th><th>Detail</th></tr></thead><tbody>${autoQcRep.topIssues.map((it) => `<tr><td><span class="badge ${it.severity === 'P0' ? 'badge-bad' : it.severity === 'P1' ? 'badge-warn' : 'badge-ok'}">${esc(it.severity)}</span></td><td class="mono">${esc(it.anchorLabel)}</td><td><strong>${esc(it.title)}</strong></td><td>${esc(it.detail)}</td></tr>`).join('')}</tbody></table>` : '<p class="meta">No high-confidence Auto-QC issues flagged.</p>'}
       </section>
     `)
   }

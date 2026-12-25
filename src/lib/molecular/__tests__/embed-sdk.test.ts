@@ -64,7 +64,9 @@ describe('public/molvision-embed-sdk.js (v6.7-B)', () => {
     const readyPromise = bridge.waitForReady(500)
     let onReadyCaps: string[] = []
     bridge.onReady((caps: string[]) => { onReadyCaps = caps })
-    registeredListener?.({
+    const dispatch = (ev: { origin: string; data: unknown }) =>
+      (registeredListener as ((e: { origin: string; data: unknown }) => void) | null)?.(ev)
+    dispatch({
       origin: 'http://localhost:3014',
       data: { protocol: sdk.BRIDGE_PROTOCOL, type: 'READY', version: 1, capabilities: ['autoqc-v2', 'adaptive-calibration'] },
     })
@@ -89,7 +91,7 @@ describe('public/molvision-embed-sdk.js (v6.7-B)', () => {
     expect((sent[2].msg as { type: string; split?: number }).split).toBe(0.5)
 
     // 校验非目标 origin 的消息被隔离
-    registeredListener?.({
+    dispatch({
       origin: 'http://evil.local:9999',
       data: { protocol: sdk.BRIDGE_PROTOCOL, type: 'REVIEW_SIGNED_OFF' },
     })

@@ -230,7 +230,7 @@ function collectBackboneAtoms(data: StructureData): {
   const indices: number[] = []
   const chainIds: string[] = []
   const resSeqs: number[] = []
-  const resNames: number[] = []
+  const resNames: string[] = []
 
   for (let ri = 0; ri < data.residues.length; ri++) {
     const r = data.residues[ri]
