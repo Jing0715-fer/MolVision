@@ -28,6 +28,8 @@ import {
 import { useAutoQcStore, type AutoQcProfile } from '@/lib/molecular/auto-qc'
 import type { OodWarningCode, QcRegimeInput } from '@/lib/molecular/qc-calibration'
 import { buildDeliveryBundle, isEncryptedDeliveryV2, isGzipBytes, packOfflineDeliveryV2, useDeliveryStore } from '@/lib/molecular/delivery-bundle'
+import { useRevisionDiffStore } from '@/lib/molecular/revision-diff'
+import { useRefinementWatchStore } from '@/lib/molecular/refinement-watch'
 import { copyReviewShareLinkToClipboard } from '@/lib/molecular/share-link'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
@@ -85,6 +87,13 @@ export function ReviewSection() {
   const [pendingEncryptedBuf, setPendingEncryptedBuf] = useState<Uint8Array | null>(null)
   const [unlockPassphrase, setUnlockPassphrase] = useState('')
   const importRef = useRef<HTMLInputElement>(null)
+  const manualCycleRef = useRef<HTMLInputElement>(null)
+
+  const watchStatus = useRefinementWatchStore((s) => s.status)
+  const watchSupported = useRefinementWatchStore((s) => s.supported)
+  const watchDirName = useRefinementWatchStore((s) => s.dirName)
+  const watchHistory = useRefinementWatchStore((s) => s.history)
+  const watchLastError = useRefinementWatchStore((s) => s.lastError)
 
   useEffect(() => {
     hydrate()
@@ -510,6 +519,136 @@ export function ReviewSection() {
               </div>
             </div>
           )}
+
+          {/* v7.5 本地精修目录实时热监听栏（File System Access API + 非 Chromium 手动追加降级） */}
+          <div className="space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-2">
+            <input
+              ref={manualCycleRef}
+              type="file"
+              accept=".pdb,.ent,.cif,.mmcif"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0]
+                if (f) {
+                  void f.text().then(async (txt) => {
+                    const rec = await useRefinementWatchStore.getState().ingestManualCycle(f.name, txt)
+                    setStatusMsg(
+                      t({
+                        zh: `已载入第 #${rec.cycle} 轮精修（${rec.fileName}${rec.delta.globalCaRmsd !== null ? ` · RMSD ${rec.delta.globalCaRmsd.toFixed(2)}Å` : ''}）`,
+                        en: `Ingested cycle #${rec.cycle} (${rec.fileName}${rec.delta.globalCaRmsd !== null ? ` · RMSD ${rec.delta.globalCaRmsd.toFixed(2)}Å` : ''})`,
+                      }),
+                    )
+                  })
+                }
+                e.target.value = ''
+              }}
+            />
+            <div className="flex items-center justify-between gap-1">
+              <span className="flex items-center gap-1.5 text-[9.5px] font-medium text-muted-foreground">
+                <span
+                  className={cn(
+                    'h-1.5 w-1.5 rounded-full',
+                    watchStatus === 'watching'
+                      ? 'animate-pulse bg-emerald-500'
+                      : watchStatus === 'paused'
+                        ? 'bg-amber-500'
+                        : watchStatus === 'error'
+                          ? 'bg-rose-500'
+                          : 'bg-slate-400/50',
+                  )}
+                />
+                {t({ zh: '精修目录热监听', en: 'Refinement Live Watch' })}
+                {watchDirName && <span className="max-w-[90px] truncate font-mono text-[8.5px] text-foreground/80">{watchDirName}</span>}
+              </span>
+              <div className="flex items-center gap-1">
+                {watchStatus === 'idle' || watchStatus === 'error' ? (
+                  <>
+                    {watchSupported && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const r = await useRefinementWatchStore.getState().startWatch({ loadLatestBaseline: true })
+                          if (!r.ok && r.error !== 'Cancelled') setStatusMsg(r.error ?? 'Watch failed')
+                          else if (r.ok) setStatusMsg(t({ zh: `已开始监听精修目录：${r.dirName}`, en: `Watching refinement folder: ${r.dirName}` }))
+                        }}
+                        className="rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[9px] font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                      >
+                        {t({ zh: '选择目录', en: 'Watch Folder' })}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => manualCycleRef.current?.click()}
+                      title={t({ zh: '手动追加下一轮精修 .pdb/.cif 并自动计算 Diff + Auto-QC Delta', en: 'Manually ingest next refinement cycle (.pdb/.cif) for Diff + Auto-QC Delta' })}
+                      className="rounded border border-border/60 px-1.5 py-0.5 text-[9px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                    >
+                      {t({ zh: '+ 轮次', en: '+ Cycle' })}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const st = useRefinementWatchStore.getState()
+                        if (st.status === 'watching') st.pauseWatch()
+                        else st.resumeWatch()
+                      }}
+                      className="rounded border border-border/60 px-1.5 py-0.5 text-[9px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                    >
+                      {watchStatus === 'watching' ? t({ zh: '暂停', en: 'Pause' }) : t({ zh: '继续', en: 'Resume' })}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => useRefinementWatchStore.getState().stopWatch()}
+                      className="rounded border border-rose-500/35 px-1.5 py-0.5 text-[9px] text-rose-600 hover:bg-rose-500/10 dark:text-rose-400"
+                    >
+                      {t({ zh: '停止', en: 'Stop' })}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+            {watchLastError && (
+              <div className="text-[9px] text-rose-600 dark:text-rose-400">{watchLastError}</div>
+            )}
+            {watchHistory.length > 0 && (
+              <div className="space-y-1">
+                {watchHistory.slice(0, 4).map((c) => (
+                  <button
+                    key={`${c.cycle}-${c.structureId}`}
+                    type="button"
+                    onClick={() => {
+                      if (c.baseStructureId) {
+                        useRevisionDiffStore.getState().run(c.baseStructureId, c.structureId)
+                      }
+                    }}
+                    className="flex w-full items-center justify-between gap-1 rounded border border-border/40 bg-background/60 px-1.5 py-0.5 text-left text-[9px] hover:border-emerald-500/40"
+                  >
+                    <span className="max-w-[115px] truncate font-mono text-foreground">
+                      #{c.cycle} {c.fileName}
+                    </span>
+                    <span className="flex items-center gap-1 font-mono text-[8.5px]">
+                      {c.delta.globalCaRmsd !== null && (
+                        <span className="text-muted-foreground">{c.delta.globalCaRmsd.toFixed(2)}Å</span>
+                      )}
+                      {c.delta.clashscoreDelta !== null && (
+                        <span className={c.delta.clashscoreDelta <= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
+                          ΔC {c.delta.clashscoreDelta > 0 ? '+' : ''}{c.delta.clashscoreDelta.toFixed(1)}
+                        </span>
+                      )}
+                      {c.delta.fixedHunks > 0 && (
+                        <span className="text-emerald-600 dark:text-emerald-400">-{c.delta.fixedHunks}</span>
+                      )}
+                      {c.delta.regressedHunks > 0 && (
+                        <span className="text-rose-600 dark:text-rose-400">+{c.delta.regressedHunks}</span>
+                      )}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
           {/* v6.1 确定性 Auto-QC 预检栏（Top-5 Draft 证据钉，不自动签核） */}
           <div className="space-y-1 rounded-md border border-border/60 bg-muted/20 p-2">

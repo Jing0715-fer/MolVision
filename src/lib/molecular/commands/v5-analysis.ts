@@ -19,6 +19,7 @@ import { generateDemoDockingPoses, useDockingStore } from '../docking'
 import { analyzeGlycans, useGlycanStore } from '../glycans'
 import { useAnnotationStore } from '../annotations'
 import { buildDeliveryBundle, DELIVERY_V2_MAX_BYTES, packOfflineDeliveryV2, useDeliveryStore } from '../delivery-bundle'
+import { useRefinementWatchStore } from '../refinement-watch'
 import { useQScoreStore } from '../qscore'
 import { buildSarCsv, useSarWorkbenchStore } from '../sar-workbench'
 import { useAutoQcStore, type AutoQcProfile } from '../auto-qc'
@@ -524,6 +525,59 @@ export function tryRunV5AnalysisCommand(ctx: CommandContext): boolean {
       return true
     }
     ok(formatDeliveryStatusText())
+    return true
+  }
+
+  if (cmd === 'watch') {
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    const w = useRefinementWatchStore.getState()
+    if (arg1 === 'pause') {
+      w.pauseWatch()
+      ok(tt({ zh: '已暂停本地精修目录热监听', en: 'Paused local refinement folder watch' }))
+      return true
+    }
+    if (arg1 === 'resume') {
+      w.resumeWatch()
+      ok(tt({ zh: '已恢复本地精修目录热监听', en: 'Resumed local refinement folder watch' }))
+      return true
+    }
+    if (arg1 === 'stop' || arg1 === 'off') {
+      w.stopWatch()
+      ok(tt({ zh: '已停止本地精修目录热监听', en: 'Stopped local refinement folder watch' }))
+      return true
+    }
+    if (arg1 === 'clear') {
+      w.clearHistory()
+      ok(tt({ zh: '已清空精修轮次热监听历史', en: 'Cleared refinement watch history' }))
+      return true
+    }
+    if (arg1 === 'interval') {
+      const sec = Number(parts[2])
+      if (!Number.isFinite(sec) || sec <= 0) {
+        err(tt({ zh: '用法：watch interval <秒数 1–10>', en: 'Usage: watch interval <seconds 1–10>' }))
+        return true
+      }
+      w.setIntervalMs(sec * 1000)
+      const applied = (useRefinementWatchStore.getState().intervalMs / 1000).toFixed(1)
+      ok(tt({ zh: `精修目录轮询间隔已设为 ${applied}s`, en: `Refinement watch interval set to ${applied}s` }))
+      return true
+    }
+    if (arg1 === 'retain') {
+      const n = Number(parts[2])
+      if (!Number.isFinite(n) || n < 2) {
+        err(tt({ zh: '用法：watch retain <保留轮数 2–10>', en: 'Usage: watch retain <cycles 2–10>' }))
+        return true
+      }
+      w.setMaxRetained(n)
+      const applied = useRefinementWatchStore.getState().maxRetained
+      ok(tt({ zh: `精修显存窗口保留轮数已设为 ${applied}`, en: `Refinement watch VRAM retention set to ${applied} cycles` }))
+      return true
+    }
+    const latest = w.history[0] ?? null
+    ok(tt({
+      zh: `精修热监听：状态=${w.status} · 目录=${w.dirName ?? '未绑定'} · 间隔=${(w.intervalMs / 1000).toFixed(1)}s · 保留=${w.maxRetained}轮 · 历史=${w.history.length}轮${latest ? ` · 最新=${latest.fileName}` : ''}（可用 watch status|pause|resume|stop|interval <s|retain <n>|clear）`,
+      en: `Refinement watch: status=${w.status} · dir=${w.dirName ?? 'none'} · interval=${(w.intervalMs / 1000).toFixed(1)}s · retain=${w.maxRetained} · cycles=${w.history.length}${latest ? ` · latest=${latest.fileName}` : ''} (use watch status|pause|resume|stop|interval <s>|retain <n>|clear)`,
+    }))
     return true
   }
 

@@ -198,6 +198,10 @@ const deliveryTs = read('src/lib/molecular/delivery-bundle.ts') || ''
 assert(deliveryTs.includes('cropAndQuantizeDensityMap') && deliveryTs.includes('packOfflineDeliveryV2') && deliveryTs.includes('unpackOfflineDeliveryV2') && deliveryTs.includes('encryptDeliveryPayload') && deliveryTs.includes('decryptDeliveryPayload'), 'delivery-bundle.ts supports V2 <=15MB ROI Uint8 quantized, Gzip & AES-GCM encrypted offline review bundles')
 const annotOverlayTsx = read('src/components/studio/AnnotationOverlay.tsx') || ''
 assert(annotOverlayTsx.includes('offlineWatermark') && annotOverlayTsx.includes('AES-GCM'), 'AnnotationOverlay.tsx renders offline read-only watermark badge with AES-GCM indicator')
+const refWatchTs = read('src/lib/molecular/refinement-watch.ts') || ''
+assert(refWatchTs.includes('advanceStabilityState') && refWatchTs.includes('computeRefinementDelta') && refWatchTs.includes('useRefinementWatchStore'), 'refinement-watch.ts provides live refinement folder watch, two-sample debounce & Auto-QC delta')
+const statusBarTsx = read('src/components/studio/StatusBar.tsx') || ''
+assert(statusBarTsx.includes('RefinementWatchBadge'), 'StatusBar.tsx renders narrow-subscribed RefinementWatchBadge')
 const captureTs = read('src/lib/molecular/engine-capture.ts') || ''
 assert(captureTs.includes('rayRender(') && captureTs.includes('renderMainFrame('), 'engine-capture.ts owns GTAO/Edge composer & rayRender pipeline')
 const overlaysCtrlTs = read('src/lib/molecular/engine-overlays.ts') || ''

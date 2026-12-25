@@ -2,6 +2,14 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [7.5.0] — 2026-12-25
+
+Delivers **Local Refinement Folder Live Watch** powered by the native **File System Access API** — zero extra npm dependencies, holding the 20-module analysis ceiling: monitors local Phenix / Coot / CryoSPARC refinement output folders in read-only mode, guards against partial writes with a two-sample stability state machine, automatically triggers `Base → Head` **3D Revision Diff + Auto-QC Delta**, enforces sliding-window VRAM eviction, and exposes a narrow-subscribed `StatusBar` pulse badge, Review panel controls, and `watch` CLI commands.
+
+### Local Refinement Folder Live Watch (v7.5 Phase 1 & Phase 2)
+- **Live Watch Engine & Stability Debounce (`refinement-watch.ts`, `refinement-watch.test.ts`)**: adds read-only `showDirectoryPicker` polling with two-sample `(size, lastModified)` stability debounce (`advanceStabilityState`), natural filename ordering (`refine_2.pdb < refine_10.pdb`), automatic `Base → Head` 3D Revision Diff + Auto-QC Delta (`computeRefinementDelta`), sliding-window VRAM eviction protecting active Base/Head (`computeEvictableStructureIds`), and `ingestManualCycle` fallback for non-Chromium browsers.
+- **StatusBar Pulse Badge, Review Panel & CLI (`StatusBar.tsx`, `ReviewSection.tsx`, `commands/v5-analysis.ts`, `smoke-v5.mjs`)**: adds narrow-subscribed `<RefinementWatchBadge />` (zero re-renders when idle; click to pause/resume), compact Watch Folder + `+ Cycle` controls and clickable 4-cycle Delta mini-timeline in `ReviewSection`, `watch [status|pause|resume|stop|interval <1-10s>|retain <2-10>|clear]` CLI commands, and full unit test + smoke-guard coverage.
+
 ## [7.4.0] — 2026-12-25
 
 Delivers **Zero-Dependency Triangle BVH Picking Acceleration** for high-poly surfaces/cartoons and the **≤15 MB Encrypted Offline 3D Review Bundle (`MolVisionDeliveryV2`)** — zero extra npm dependencies, holding the 20-module analysis ceiling: adds flat-`TypedArray` BVH raycasting (>90% triangle pruning) with `WeakMap` auto-GC caching, ROI sub-volume Uint8 density quantization ($\le 0.06\sigma$ step) + native Web Streams Gzip compression + optional Web Crypto `PBKDF2-SHA256`/`AES-GCM-256` encryption, an unobtrusive offline read-only viewport watermark badge, and full CLI support (`delivery export` / `review deliver-v2` / `delivery status`).

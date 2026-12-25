@@ -17,6 +17,7 @@ import { useMapStore } from '@/lib/molecular/map-store'
 import { usePerfStore } from '@/lib/molecular/perf-store'
 import { estimateCylinderImpostorTriangleSavings, estimateImpostorTriangleSavings, useImpostorStore } from '@/lib/molecular/impostor-shader'
 import { useRepWorkerStore } from '@/lib/molecular/rep-worker'
+import { useRefinementWatchStore } from '@/lib/molecular/refinement-watch'
 import { useI18n } from '@/i18n'
 import { LanguageToggle } from './LanguageToggle'
 import { cn } from '@/lib/utils'
@@ -158,6 +159,47 @@ function RepWorkerBadge() {
   )
 }
 
+/** v7.5-Phase2：本地精修目录热监听脉冲徽章（窄订阅：空闲时零重渲，监听/暂停时显示目录与最新轮次 Delta） */
+function RefinementWatchBadge() {
+  const { t } = useI18n()
+  const status = useRefinementWatchStore(s => s.status)
+  const dirName = useRefinementWatchStore(s => s.dirName)
+  const latest = useRefinementWatchStore(s => s.history[0] ?? null)
+  if (status === 'idle') return null
+  const isWatching = status === 'watching'
+  const isError = status === 'error'
+  const deltaTag = latest
+    ? latest.delta.clashscoreDelta !== null
+      ? ` · ΔClash ${latest.delta.clashscoreDelta > 0 ? '+' : ''}${latest.delta.clashscoreDelta.toFixed(1)}`
+      : latest.delta.globalCaRmsd !== null
+        ? ` · RMSD ${latest.delta.globalCaRmsd.toFixed(2)}Å`
+        : ''
+    : ''
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        const st = useRefinementWatchStore.getState()
+        if (st.status === 'watching') st.pauseWatch()
+        else if (st.status === 'paused') st.resumeWatch()
+      }}
+      title={t({
+        zh: isWatching ? '本地精修目录实时监听中（点击暂停）' : isError ? '精修目录监听出错（可在评审面板重启）' : '精修目录监听已暂停（点击恢复）',
+        en: isWatching ? 'Live refinement folder watch active (click to pause)' : isError ? 'Refinement folder watch error (restart in Review panel)' : 'Refinement folder watch paused (click to resume)',
+      })}
+      className={cn(
+        'status-val hidden shrink-0 cursor-pointer items-center gap-1.5 font-medium transition-opacity hover:opacity-80 md:flex',
+        isWatching ? 'text-emerald-400' : isError ? 'text-rose-400' : 'text-amber-400',
+      )}
+    >
+      <Dot tone={isWatching ? 'bg-emerald-400' : isError ? 'bg-rose-400' : 'bg-amber-400'} pulse={isWatching} />
+      <span className="max-w-[200px] truncate">
+        {t({ zh: '监听', en: 'Watch' })}: {latest ? latest.fileName : (dirName ?? 'folder')}{deltaTag}
+      </span>
+    </button>
+  )
+}
+
 function PerfBadges() {
   const { t } = useI18n()
   const showFps = useMolStore(s => s.settings.showFps)
@@ -181,6 +223,7 @@ function PerfBadges() {
   return (
     <>
       <RepWorkerBadge />
+      <RefinementWatchBadge />
       {/* 自动性能模式降级徽章（琥珀警示：后处理已临时关闭、像素比 ×0.6） */}
       {perf.degraded && (
         <span
