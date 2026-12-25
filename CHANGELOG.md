@@ -2,6 +2,19 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [7.3.0] — 2026-12-25
+
+Delivers the **Zero-Wait First Frame & Background Geometry Pipeline** — zero extra npm dependencies, holding the 20-module analysis ceiling: offloads heavy **Gaussian Molecular Surface & large-complex Cartoon/Putty** mesh construction to a dedicated **Web Worker with `Transferable ArrayBuffer` zero-copy return**, mounts **instant `<2ms` Cα/P backbone-trace & strided Sphere-Impostor envelope first-frame previews** with a narrow-subscribed `StatusBar` pulse badge, and locks in **behavioral unit tests across core `engine-*.ts` submodules plus a 20× load/dispose VRAM leak guard**.
+
+### Background Representation Geometry Web Worker (v7.3 Phase 1)
+- **Zero-Copy Surface & Cartoon/Putty Worker (`rep-geometry.worker.ts`, `rep-worker.ts`, `representations.ts`, `engine.ts`, `rep-worker.test.ts`, `smoke-v5.mjs`)**: extracts pure-CPU `computeSurfaceBuffers` with exact vertex-count buffer slicing (cutting VRAM overhead vs. fixed 400k-triangle pre-allocation); runs `surface` (≥ 400 atoms) and `cartoon`/`putty` (≥ 6,000 atoms) geometry builds in a Next.js Module Worker with `Transferable ArrayBuffer` zero-copy return (`positions`, `normals`, `colors`, `aResIndex`, `indices`), per-`repKey` monotonic `jobId` cancellation, non-detaching `.slice()` inputs, `cancelRepWorkerKey`/`cancelRepWorkerStructure`/`terminateRepWorker` lifecycle wiring, and seamless main-thread fallback in SSR/Node/restricted environments.
+
+### Progressive Zero-Wait First-Frame Previews (v7.3 Phase 2)
+- **Instant Backbone Trace & Volumetric Envelope Previews (`rep-worker.ts`, `engine.ts`, `StatusBar.tsx`, `rep-worker.test.ts`, `smoke-v5.mjs`)**: adds `buildBackboneTracePreview` (single-draw-call `Cα`/`P` trace for large `cartoon`/`putty`) and `buildSurfacePointPreview` (strided single-draw-call WebGL2 Sphere Impostor / Points envelope for `surface`), mounting immediately with clipping-plane sync and hot-swapping cleanly upon Worker completion (`preview.dispose()`); adds narrow-subscribed `useRepWorkerStore` and `<RepWorkerBadge />` in `StatusBar` (zero re-renders when idle, dual-theme & `zh`/`en` i18n).
+
+### Submodule Behavioral Unit Tests & 20× Memory Leak Guard (v7.3 Phase 3)
+- **Core Controller Behavioral Tests & Memory Churn Benchmark (`engine-submodules.test.ts`, `perf-benchmark.ts`, `smoke-v5.mjs`)**: adds behavioral unit tests covering `EngineCameraController` (state round-trip, bookmark flights, Catmull-Rom paths & cancel counter), `engine-picking.ts` (hidden-rep filtering, Sphere + Cylinder Impostor analytical ray picking & rect box selection), `engine-structure-ops.ts` (`cloneGroupShallowUserData` circular `enginePick` safety), and `EngineAnnotationController` (selection overlay & preview dim/restore); adds `benchmarkMemoryChurn(20)` (`Δgeo=0, Δtex=0`) wired into `runLiveWebglBenchmark` and `buildBenchmarkMarkdown`.
+
 ## [7.2.0] — 2026-12-25
 
 Completes **Figure Composer 2.0 Live Recipes**, extends **WebGL2 GLSL3 Instanced Impostors** from spacefill spheres to **`sticks` & `ballstick` covalent-bond cylinders**, and finishes a **9-cut architectural modularization of `engine.ts`** (7,700+ → 2,776 lines across 12 focused controller modules) — zero extra npm dependencies, holding the 20-module analysis ceiling.

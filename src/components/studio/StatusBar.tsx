@@ -16,6 +16,7 @@ import { useSasaStore } from '@/lib/molecular/sasa-store'
 import { useMapStore } from '@/lib/molecular/map-store'
 import { usePerfStore } from '@/lib/molecular/perf-store'
 import { estimateCylinderImpostorTriangleSavings, estimateImpostorTriangleSavings, useImpostorStore } from '@/lib/molecular/impostor-shader'
+import { useRepWorkerStore } from '@/lib/molecular/rep-worker'
 import { useI18n } from '@/i18n'
 import { LanguageToggle } from './LanguageToggle'
 import { cn } from '@/lib/utils'
@@ -134,6 +135,29 @@ function EnsembleBadge() {
 
 /** 性能读数（降级徽章 + FPS 仪表）。r99-f4：整订保留（引擎仅在 fps 开启时 500ms 一拍
  *  受控上报）——重渲收敛在本小组件内，页脚其余部分不受影响 */
+/** v7.3-Phase2：后台表示法构网徽章（窄订阅：空闲时零重渲，仅在大结构首帧预览期间脉冲提示） */
+function RepWorkerBadge() {
+  const { t } = useI18n()
+  const pendingCount = useRepWorkerStore(s => s.pendingCount)
+  const surfacePending = useRepWorkerStore(s => s.surfacePending)
+  const cartoonPending = useRepWorkerStore(s => s.cartoonPending)
+  if (pendingCount <= 0) return null
+  const detail = surfacePending > 0 && cartoonPending > 0
+    ? t({ zh: '首帧预览 · 表面/飘带精修中', en: 'Preview · Refining surface/ribbon' })
+    : surfacePending > 0
+      ? t({ zh: '首帧预览 · 表面构网中', en: 'Preview · Building surface' })
+      : t({ zh: '首帧预览 · 飘带构网中', en: 'Preview · Building ribbon' })
+  return (
+    <span
+      className="status-val hidden shrink-0 items-center gap-1.5 font-medium text-teal-400 md:flex"
+      title={t({ zh: '大结构已启用零等待首帧预览，后台 Web Worker 正在生成高精度网格并将在就绪后无缝替换', en: 'Zero-wait first-frame preview active while background Web Worker builds high-precision geometry' })}
+    >
+      <Dot tone="bg-teal-400" pulse />
+      {detail}
+    </span>
+  )
+}
+
 function PerfBadges() {
   const { t } = useI18n()
   const showFps = useMolStore(s => s.settings.showFps)
@@ -156,6 +180,7 @@ function PerfBadges() {
     : ' ON'
   return (
     <>
+      <RepWorkerBadge />
       {/* 自动性能模式降级徽章（琥珀警示：后处理已临时关闭、像素比 ×0.6） */}
       {perf.degraded && (
         <span

@@ -39,6 +39,20 @@ import { EngineEnsembleController } from './engine-ensemble'
 import { EngineStructureOpsController } from './engine-structure-ops'
 import { EngineAnnotationController, disposeSelectionOverlay } from './engine-annotations'
 import {
+  assembleCartoonRepBuild,
+  assembleSurfaceRepBuild,
+  buildBackboneTracePreview,
+  buildSurfacePointPreview,
+  cancelRepWorkerKey,
+  cancelRepWorkerStructure,
+  canUseRepWorker,
+  requestCartoonGeometryAsync,
+  requestSurfaceGeometryAsync,
+  shouldUseCartoonWorker,
+  shouldUseSurfaceWorker,
+  terminateRepWorker,
+} from './rep-worker'
+import {
   clearGroupChildren, EngineOverlayController,
   type ClashOverlayItem, type InteractionNetOverlayItem,
 } from './engine-overlays'
@@ -1260,6 +1274,7 @@ export class MolEngine {
       const repIds = new Set(entry.reps.map(r => r.id))
       for (const [repId, rv] of view.reps) {
         if (!repIds.has(repId)) {
+          cancelRepWorkerKey(`${entry.id}:${repId}`)
           view.repContainer.remove(rv.build.group)
           rv.build.dispose()
           view.reps.delete(repId)
@@ -1309,6 +1324,7 @@ export class MolEngine {
     // 移除消失的结构
     for (const [id, view] of this.views) {
       if (!seen.has(id)) {
+        cancelRepWorkerStructure(id)
         this.ensembleController.onStructureRemoved(id)
         this.scene.remove(view.group)
         for (const rv of view.reps.values()) rv.build.dispose()
@@ -2238,26 +2254,93 @@ export class MolEngine {
         build = buildLines(data, mask, colors)
         break
       case 'cartoon':
-        build = buildCartoon(data, mask, colors, rep.cartoonWidth, opts)
+      case 'putty': {
+        const isPutty = rep.type === 'putty'
+        if (canUseRepWorker() && shouldUseCartoonWorker(atomIdx.length)) {
+          const hash = JSON.stringify([rep, entry.rev, entry.colorRev, filtersKey, this.repDynSelKey(entry, rep)])
+          const preview = buildBackboneTracePreview(data, mask, colors)
+          preview.group.visible = rep.visible
+          preview.group.traverse(o => {
+            const m = (o as THREE.LineSegments).material
+            if (m && !Array.isArray(m)) m.clippingPlanes = this.clippingPlanes
+          })
+          view.repContainer.add(preview.group)
+          view.reps.set(rep.id, { hash, build: preview })
+          const repKey = `${entry.id}:${rep.id}`
+          void requestCartoonGeometryAsync(repKey, data, mask, colors, rep.cartoonWidth, opts.quality, {
+            putty: isPutty,
+            puttyRange: rep.puttyRange,
+          }).then((outcome) => {
+            if (this.disposed || outcome.superseded) return
+            const curView = this.views.get(entry.id)
+            const curRv = curView?.reps.get(rep.id)
+            if (!curView || !curRv || curRv.build !== preview) return
+            const asyncBuild = assembleCartoonRepBuild(outcome.meshes)
+            const visible = preview.group.visible
+            curView.repContainer.remove(preview.group)
+            preview.dispose()
+            this.finalizeRepBuild(entry.id, rep.id, curView, curRv.hash, asyncBuild, visible)
+          })
+          return
+        }
+        build = buildCartoon(data, mask, colors, rep.cartoonWidth, opts, isPutty ? { putty: true, puttyRange: rep.puttyRange } : {})
         break
-      case 'putty':
-        build = buildCartoon(data, mask, colors, rep.cartoonWidth, opts, { putty: true, puttyRange: rep.puttyRange })
-        break
-      case 'surface':
+      }
+      case 'surface': {
+        if (canUseRepWorker() && shouldUseSurfaceWorker(atomIdx.length)) {
+          const hash = JSON.stringify([rep, entry.rev, entry.colorRev, filtersKey, this.repDynSelKey(entry, rep)])
+          const isWebGL2 = this.renderer.capabilities.isWebGL2
+          const preview = buildSurfacePointPreview(data, atomIdx, colors, rep.opacity, isWebGL2)
+          preview.group.visible = rep.visible
+          preview.group.traverse(o => {
+            const m = (o as THREE.Mesh).material
+            if (m && !Array.isArray(m)) m.clippingPlanes = this.clippingPlanes
+          })
+          view.repContainer.add(preview.group)
+          view.reps.set(rep.id, { hash, build: preview })
+          const repKey = `${entry.id}:${rep.id}`
+          const opacity = rep.opacity
+          void requestSurfaceGeometryAsync(repKey, data, atomIdx, colors, rep.probe).then((outcome) => {
+            if (this.disposed || outcome.superseded) return
+            const curView = this.views.get(entry.id)
+            const curRv = curView?.reps.get(rep.id)
+            if (!curView || !curRv || curRv.build !== preview) return
+            const asyncBuild = assembleSurfaceRepBuild(outcome.payload, opacity)
+            const visible = preview.group.visible
+            curView.repContainer.remove(preview.group)
+            preview.dispose()
+            this.finalizeRepBuild(entry.id, rep.id, curView, curRv.hash, asyncBuild, visible)
+          })
+          return
+        }
         build = buildSurface(data, atomIdx, colors, rep)
         break
+      }
       default:
         build = { group: new THREE.Group(), pickables: [], dispose: () => {} }
     }
-    build.group.visible = rep.visible
+    const hash = JSON.stringify([rep, entry.rev, entry.colorRev, filtersKey, this.repDynSelKey(entry, rep)])
+    this.finalizeRepBuild(entry.id, rep.id, view, hash, build, rep.visible)
+  }
+
+  /** 挂载已完成构建的 RepBuild（同步与 Worker 异步回传共用）：拾取标签、buildSeq、裁剪平面与封盖材质 */
+  private finalizeRepBuild(
+    structureId: string,
+    repId: string,
+    view: StructureView,
+    hash: string,
+    build: RepBuild,
+    visible: boolean,
+  ) {
+    build.group.visible = visible
     for (const p of build.pickables) {
-      p.mesh.userData.enginePick = { pick: p, structureId: entry.id }
+      p.mesh.userData.enginePick = { pick: p, structureId }
     }
     view.repContainer.add(build.group)
     // 存储哈希与 sync() 侧计算保持一致（否则 rep 永不命中缓存逐帧重建）；
     // r99-f1：哈希并入 colorRev + 自增 buildSeq（对称克隆失效链权威源）+ r99-main dynSelKey
     view.buildSeq++
-    view.reps.set(rep.id, { hash: JSON.stringify([rep, entry.rev, entry.colorRev, filtersKey, this.repDynSelKey(entry, rep)]), build })
+    view.reps.set(repId, { hash, build })
     this.pickablesCache = null
     // 材质统一挂裁剪平面；同时应用当前高光设置（新建材质也遵循 specular 开关）
     build.group.traverse(o => {
@@ -2758,6 +2841,7 @@ export class MolEngine {
     this.annotationController.dispose()
     this.clearGroupChildren(this.hbondGroup)
     this.clearGroupChildren(this.contactGroup)
+    terminateRepWorker()
     this.mapController.dispose()
     this.stereoEffect?.dispose()
     this.stereoEffect = null

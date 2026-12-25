@@ -1,11 +1,14 @@
 // MolVision v6.7-A 大体系 50k–100k 原子 WebGL2 性能压测基准舱（零外部依赖、离线确定性）
 // 内置 10k / 50k / 100k 原子多亚基 α-螺旋复合物合成器、LOD 开/关双轮 FPS/P95/GPU 显存采样运行器、分级门禁与 Markdown/JSON 报告导出。
+import * as THREE from 'three'
 import { create } from 'zustand'
 import { SpatialGrid, type Chain, type Residue, type StructureData } from './parser'
 import { dataRegistry, engineRef, useMolStore } from './store'
 import type { GpuPressureLevel, GpuTelemetry } from './perf-lod'
 import { estimateImpostorTriangleSavings, type ImpostorSavingsEstimate } from './impostor-shader'
 import { benchmarkSyntheticMarchingCubes, type IsosurfaceBenchResult } from './mc-worker'
+import { buildCartoon, buildSpheres } from './representations'
+import { buildBackboneTracePreview, buildSurfacePointPreview } from './rep-worker'
 
 export type BenchmarkTier = '10k' | '50k' | '100k'
 
@@ -43,6 +46,21 @@ export interface BenchmarkGateResult {
   verdict: string
 }
 
+/** v7.3-Phase3：连续 20× 加载/卸载显存泄漏防线基准结果 */
+export interface MemoryChurnBenchResult {
+  cycles: number
+  atomsPerCycle: number
+  baselineGeometries: number
+  finalGeometries: number
+  geometryDelta: number
+  baselineTextures: number
+  finalTextures: number
+  textureDelta: number
+  durationMs: number
+  pass: boolean
+  verdict: string
+}
+
 export interface PerfBenchmarkReport {
   tier: BenchmarkTier
   targetAtoms: number
@@ -57,6 +75,8 @@ export interface PerfBenchmarkReport {
   impostorEstimate?: ImpostorSavingsEstimate
   /** v7.0-C：渐进式 Marching Cubes（Coarse stride=2 vs Fine stride=1）耗时基准 */
   isosurfaceBench?: IsosurfaceBenchResult
+  /** v7.3-Phase3：连续 20× 加载/释放显存泄漏检测 */
+  memoryChurn?: MemoryChurnBenchResult
   timestamp: string
 }
 
@@ -407,6 +427,7 @@ export async function runLiveWebglBenchmark(
   const gate = evaluateBenchmarkGate(tier, lodOn, lodOff)
   const impostorEstimate = estimateImpostorTriangleSavings(synth.atoms.count)
   const isosurfaceBench = benchmarkSyntheticMarchingCubes(48, 0.45)
+  const memoryChurn = benchmarkMemoryChurn(20, 150)
   const report: PerfBenchmarkReport = {
     tier,
     targetAtoms,
@@ -419,11 +440,97 @@ export async function runLiveWebglBenchmark(
     gate,
     impostorEstimate,
     isosurfaceBench,
+    memoryChurn,
     timestamp: new Date().toISOString(),
   }
 
   useBenchmarkStore.getState().record(report)
   return report
+}
+
+/**
+ * v7.3-Phase3：连续 N×（默认 20×）结构构建/挂载/释放显存泄漏检测。
+ * 浏览器环境下读取 WebGLRenderer 真实 geometries/textures 计数；离线/单测环境统计未释放的 Geometry 句柄数。
+ */
+export function benchmarkMemoryChurn(
+  cycles = 20,
+  atomsPerCycle = 200,
+  hooks?: { getMemorySnapshot?: () => { geometries: number; textures: number } },
+): MemoryChurnBenchResult {
+  const nCycles = Math.max(1, Math.min(cycles, 100))
+  const t0 = performance.now()
+  const readSnap = hooks?.getMemorySnapshot ?? (engineRef.current
+    ? () => {
+        const t = engineRef.current!.getGpuTelemetry()
+        return { geometries: t.geometries, textures: t.textures }
+      }
+    : null)
+
+  const baseline = readSnap ? readSnap() : { geometries: 0, textures: 0 }
+  let activeGeometries = 0
+  const stage = new THREE.Group()
+
+  for (let c = 0; c < nCycles; c++) {
+    const synth = generateSyntheticComplex(atomsPerCycle, `churn_${c}`)
+    const n = synth.atoms.count
+    const atomIdx = Array.from({ length: n }, (_, i) => i)
+    const mask = new Uint8Array(n).fill(1)
+    const colors = new Float32Array(n * 3).fill(0.55)
+
+    const builds = [
+      buildSpheres(synth, atomIdx, colors, 'fixed', 0.25, { quality: 'low' }),
+      buildCartoon(synth, mask, colors, 1.0, { quality: 'low' }),
+      buildBackboneTracePreview(synth, mask, colors),
+      buildSurfacePointPreview(synth, atomIdx, colors, 0.8, false, 64),
+    ]
+    const trackedGeos = new Set<THREE.BufferGeometry>()
+    for (const b of builds) {
+      stage.add(b.group)
+      b.group.traverse((o) => {
+        const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined
+        if (g && !trackedGeos.has(g)) {
+          trackedGeos.add(g)
+          activeGeometries++
+          const origDispose = g.dispose.bind(g)
+          let disposed = false
+          g.dispose = () => {
+            if (!disposed) {
+              disposed = true
+              activeGeometries--
+            }
+            origDispose()
+          }
+        }
+      })
+    }
+    for (const b of builds) {
+      stage.remove(b.group)
+      b.dispose()
+    }
+  }
+
+  const finalSnap = readSnap ? readSnap() : { geometries: activeGeometries, textures: 0 }
+  const geometryDelta = finalSnap.geometries - baseline.geometries
+  const textureDelta = finalSnap.textures - baseline.textures
+  const durationMs = Math.max(0.1, Math.round((performance.now() - t0) * 10) / 10)
+  const pass = geometryDelta <= 0 && textureDelta <= 0 && activeGeometries === 0
+  const verdict = pass
+    ? `PASS (${nCycles}× churn · Δgeo=${geometryDelta}, Δtex=${textureDelta} in ${durationMs} ms)`
+    : `LEAK (Δgeo=${geometryDelta}, Δtex=${textureDelta}, activeGeo=${activeGeometries})`
+
+  return {
+    cycles: nCycles,
+    atomsPerCycle,
+    baselineGeometries: baseline.geometries,
+    finalGeometries: finalSnap.geometries,
+    geometryDelta,
+    baselineTextures: baseline.textures,
+    finalTextures: finalSnap.textures,
+    textureDelta,
+    durationMs,
+    pass,
+    verdict,
+  }
 }
 
 /** 输出 Markdown 格式压测成绩单 */
@@ -447,6 +554,12 @@ export function buildBenchmarkMarkdown(report: PerfBenchmarkReport): string {
     const iso = report.isosurfaceBench
     extra.push(
       `- **Progressive Marching Cubes (${iso.gridDim}³)**: Coarse ${iso.coarseMs} ms (${iso.coarseTriangles.toLocaleString()} tris) vs Fine ${iso.fineMs} ms (${iso.fineTriangles.toLocaleString()} tris) · ${iso.speedup}× faster preview`,
+    )
+  }
+  if (report.memoryChurn) {
+    const mc = report.memoryChurn
+    extra.push(
+      `- **${mc.cycles}× Load/Dispose Memory Guard**: ${mc.verdict}`,
     )
   }
   return [

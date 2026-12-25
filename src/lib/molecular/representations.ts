@@ -715,6 +715,92 @@ function buildNucleicPuttySegment(
 
 // ---------- 分子表面（metaball 高斯面） ----------
 
+export interface SurfaceMeshPayload {
+  positions: Float32Array
+  normals: Float32Array
+  colors: Float32Array
+  vertexCount: number
+  scale: [number, number, number]
+  offset: [number, number, number]
+  resolution: number
+}
+
+/**
+ * 纯 CPU 计算高斯分子表面网格缓冲（主线程同步回退与后台 Web Worker 共用）。
+ * 输出按真实顶点数紧凑切片，显存占用远低于 Three.js MarchingCubes 默认 40 万三角预分配缓冲。
+ */
+export function computeSurfaceBuffers(
+  atomPositions: Float32Array,
+  atomRadii: Float32Array,
+  atomColors: Float32Array,
+  resolutionOverride?: number,
+): SurfaceMeshPayload {
+  const n = atomRadii.length
+  if (n === 0) {
+    return {
+      positions: new Float32Array(0),
+      normals: new Float32Array(0),
+      colors: new Float32Array(0),
+      vertexCount: 0,
+      scale: [1, 1, 1],
+      offset: [0, 0, 0],
+      resolution: 0,
+    }
+  }
+  const min: [number, number, number] = [Infinity, Infinity, Infinity]
+  const max: [number, number, number] = [-Infinity, -Infinity, -Infinity]
+  let maxR = 0
+  for (let k = 0; k < n; k++) {
+    const r = atomRadii[k]
+    if (r > maxR) maxR = r
+    const k3 = k * 3
+    for (let d = 0; d < 3; d++) {
+      const v = atomPositions[k3 + d]
+      if (v - r < min[d]) min[d] = v - r
+      if (v + r > max[d]) max[d] = v + r
+    }
+  }
+  const margin = maxR + 2
+  for (let d = 0; d < 3; d++) { min[d] -= margin; max[d] += margin }
+  const L = Math.max(max[0] - min[0], max[1] - min[1], max[2] - min[2]) || 1
+  const resolution = resolutionOverride ?? (n <= 2000 ? 120 : n <= 6000 ? 100 : n <= 15000 ? 84 : 64)
+  const isolation = 80
+  const subtract = 12
+  const dummyMat = new THREE.MeshBasicMaterial()
+  const mc = new MarchingCubes(resolution, dummyMat, false, true, 400000)
+  mc.isolation = isolation
+  const col = new THREE.Color()
+  for (let k = 0; k < n; k++) {
+    const k3 = k * 3
+    const nx = (atomPositions[k3] - min[0]) / L
+    const ny = (atomPositions[k3 + 1] - min[1]) / L
+    const nz = (atomPositions[k3 + 2] - min[2]) / L
+    const strength = (atomRadii[k] / L) ** 2 * (isolation + subtract)
+    col.setRGB(atomColors[k3], atomColors[k3 + 1], atomColors[k3 + 2])
+    mc.addBall(nx, ny, nz, strength, subtract, col)
+  }
+  mc.update()
+  const vCount = mc.count
+  const posAttr = mc.geometry.getAttribute('position') as THREE.BufferAttribute
+  const normAttr = mc.geometry.getAttribute('normal') as THREE.BufferAttribute
+  const colAttr = mc.geometry.getAttribute('color') as THREE.BufferAttribute
+  const positions = (posAttr.array as Float32Array).slice(0, vCount * 3)
+  const normals = (normAttr.array as Float32Array).slice(0, vCount * 3)
+  const colors = (colAttr.array as Float32Array).slice(0, vCount * 3)
+  mc.geometry.dispose()
+  dummyMat.dispose()
+  // r92 根因修复（表面 2× 镜像偏移）：MarchingCubes 几何顶点域 [-1,1] → 世界坐标需 scale=L/2, offset=min+L/2
+  return {
+    positions,
+    normals,
+    colors,
+    vertexCount: vCount,
+    scale: [L / 2, L / 2, L / 2],
+    offset: [min[0] + L / 2, min[1] + L / 2, min[2] + L / 2],
+    resolution,
+  }
+}
+
 export function buildSurface(
   structure: StructureData,
   atomIdx: number[],
@@ -725,28 +811,25 @@ export function buildSurface(
   const n = atomIdx.length
   if (n === 0) return { group, pickables: [], dispose: () => {} }
   const pos = structure.atoms.positions
-  // 包围盒（含边缘）
-  const min: [number, number, number] = [Infinity, Infinity, Infinity]
-  const max: [number, number, number] = [-Infinity, -Infinity, -Infinity]
-  let maxR = 0
-  const radii = new Float32Array(n)
+  const atomPositions = new Float32Array(n * 3)
+  const atomRadii = new Float32Array(n)
+  const atomColors = new Float32Array(n * 3)
   for (let k = 0; k < n; k++) {
     const i = atomIdx[k]
-    const r = elementInfo(structure.atoms.elements[i]).vdw + rep.probe
-    radii[k] = r
-    if (r > maxR) maxR = r
-    for (let d = 0; d < 3; d++) {
-      const v = pos[i * 3 + d]
-      if (v - r < min[d]) min[d] = v - r
-      if (v + r > max[d]) max[d] = v + r
-    }
+    const i3 = i * 3, k3 = k * 3
+    atomPositions[k3] = pos[i3]
+    atomPositions[k3 + 1] = pos[i3 + 1]
+    atomPositions[k3 + 2] = pos[i3 + 2]
+    atomRadii[k] = elementInfo(structure.atoms.elements[i]).vdw + rep.probe
+    atomColors[k3] = colors[i3]
+    atomColors[k3 + 1] = colors[i3 + 1]
+    atomColors[k3 + 2] = colors[i3 + 2]
   }
-  const margin = maxR + 2
-  for (let d = 0; d < 3; d++) { min[d] -= margin; max[d] += margin }
-  const L = Math.max(max[0] - min[0], max[1] - min[1], max[2] - min[2])
-  const resolution = n <= 2000 ? 120 : n <= 6000 ? 100 : n <= 15000 ? 84 : 64
-  const isolation = 80
-  const subtract = 12
+  const payload = computeSurfaceBuffers(atomPositions, atomRadii, atomColors)
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.BufferAttribute(payload.positions, 3))
+  geo.setAttribute('normal', new THREE.BufferAttribute(payload.normals, 3))
+  geo.setAttribute('color', new THREE.BufferAttribute(payload.colors, 3))
   const material = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.55,
@@ -757,35 +840,16 @@ export function buildSurface(
     depthWrite: rep.opacity >= 0.999,
     side: THREE.DoubleSide,
   })
-  const mc = new MarchingCubes(resolution, material, false, true, 400000)
-  // r92 根因修复（表面 2× 镜像偏移）：three 的 MarchingCubes 有两个坐标域——
-  // addBall 的球心域是 [0,1]（grid/size），而发射的几何顶点域是 [-1,1]
-  // （(z-halfsize)/halfsize = 2n-1）。原 scale=L/position=min 把 [-1,1] 映到
-  // [min-L, min+L]——原子 p 的表面落点成了 2p-min-L（2 倍放大+镜像+平移），
-  // 表面从未与原子对齐（膜板等锚定真实原子坐标的元素立刻暴露「没包住蛋白」；
-  // 表面拾取 hover 同病）。正确映射：scale=L/2 + position=min+L/2，
-  // 球 n=(p-min)/L → 几何 l=2n-1 → 世界 (2n-1)L/2+min+L/2 = p ✓ 逐原子对位
-  mc.scale.set(L / 2, L / 2, L / 2)
-  mc.position.set(min[0] + L / 2, min[1] + L / 2, min[2] + L / 2)
-  mc.isolation = isolation
-  const col = new THREE.Color()
-  for (let k = 0; k < n; k++) {
-    const i = atomIdx[k]
-    const nx = (pos[i * 3] - min[0]) / L
-    const ny = (pos[i * 3 + 1] - min[1]) / L
-    const nz = (pos[i * 3 + 2] - min[2]) / L
-    const strength = (radii[k] / L) ** 2 * (isolation + subtract)
-    col.setRGB(colors[i * 3], colors[i * 3 + 1], colors[i * 3 + 2])
-    mc.addBall(nx, ny, nz, strength, subtract, col)
-  }
-  mc.update()
-  group.add(mc)
+  const mesh = new THREE.Mesh(geo, material)
+  mesh.scale.set(payload.scale[0], payload.scale[1], payload.scale[2])
+  mesh.position.set(payload.offset[0], payload.offset[1], payload.offset[2])
+  group.add(mesh)
   return {
     group,
-    pickables: [{ mesh: mc, kind: 'surface' }],
+    pickables: [{ mesh, kind: 'surface' }],
     dispose: () => {
       material.dispose()
-      mc.geometry?.dispose()
+      geo.dispose()
     },
   }
 }

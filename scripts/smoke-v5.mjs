@@ -61,6 +61,10 @@ const requiredFiles = [
   'src/lib/molecular/impostor-shader.ts',
   'src/lib/molecular/mc-worker.ts',
   'src/lib/molecular/mc-isosurface.worker.ts',
+  'src/lib/molecular/rep-worker.ts',
+  'src/lib/molecular/rep-geometry.worker.ts',
+  'src/lib/molecular/__tests__/rep-worker.test.ts',
+  'src/lib/molecular/__tests__/engine-submodules.test.ts',
   'src/lib/molecular/engine-map-layer.ts',
   'src/lib/molecular/engine-picking.ts',
   'src/lib/molecular/engine-capture.ts',
@@ -158,7 +162,7 @@ assert(leftPanelTs.includes('WORKSPACE_PRESETS') && analysisPanel.includes('isAn
 const autoQcTs = read('src/lib/molecular/auto-qc.ts') || ''
 assert(autoQcTs.includes('computeAdaptiveThresholds') && autoQcTs.includes('attenuateMembraneBeltIssue'), 'v7.0-A auto-qc.ts wires adaptive resolution thresholds & membrane belt OOD guard')
 const perfBenchTs = read('src/lib/molecular/perf-benchmark.ts') || ''
-assert(perfBenchTs.includes('estimateImpostorTriangleSavings') && perfBenchTs.includes('benchmarkSyntheticMarchingCubes'), 'v7.0-C perf-benchmark.ts wires Sphere Impostor & Progressive Marching Cubes metrics')
+assert(perfBenchTs.includes('estimateImpostorTriangleSavings') && perfBenchTs.includes('benchmarkSyntheticMarchingCubes') && perfBenchTs.includes('benchmarkMemoryChurn'), 'perf-benchmark.ts wires Sphere Impostor, Progressive MC & 20x Memory Churn guard')
 const impostorTs = read('src/lib/molecular/impostor-shader.ts') || ''
 const engineTs = read('src/lib/molecular/engine.ts') || ''
 assert(impostorTs.includes('createCylinderImpostorMesh') && impostorTs.includes('pickCylinderImpostorRay') && engineTs.includes('shouldUseCylinderImpostor'), 'v7.2 Cylinder Impostor wired in impostor-shader.ts & engine.ts')
@@ -216,10 +220,15 @@ assert(mapLayerTs.includes('cancelPendingMcJobs('), 'engine-map-layer.ts cancels
 assert(mapLayerTs.includes('terminateMcWorker('), 'engine-map-layer.ts terminates Marching Cubes Worker on dispose')
 const mcWorkerEntry = read('src/lib/molecular/mc-isosurface.worker.ts') || ''
 assert(mcWorkerEntry.includes('set-volume') && mcWorkerEntry.includes('collectTransfers'), 'mc-isosurface.worker.ts implements resident volume & Transferable ArrayBuffer return')
+const repWorkerTs = read('src/lib/molecular/rep-worker.ts') || ''
+const repWorkerEntry = read('src/lib/molecular/rep-geometry.worker.ts') || ''
+assert(repWorkerTs.includes('requestSurfaceGeometryAsync') && repWorkerTs.includes('requestCartoonGeometryAsync') && repWorkerTs.includes('buildBackboneTracePreview') && repWorkerTs.includes('buildSurfacePointPreview'), 'rep-worker.ts exports async surface/cartoon builders & first-frame previews')
+assert(repWorkerEntry.includes('build-surface') && repWorkerEntry.includes('build-cartoon') && repWorkerEntry.includes('collectSurfaceTransfers'), 'rep-geometry.worker.ts builds surface & cartoon with Transferable ArrayBuffer return')
+assert(engineTs.includes('requestSurfaceGeometryAsync(') && engineTs.includes('requestCartoonGeometryAsync(') && engineTs.includes('buildBackboneTracePreview(') && engineTs.includes('terminateRepWorker()'), 'engine.ts wires rep-worker, first-frame previews & dispose')
 const figureGridTs = read('src/lib/molecular/figure-grid.ts') || ''
 assert(figureGridTs.includes('serializeFigureRecipe') && figureGridTs.includes('rerenderAllSlots') && figureGridTs.includes('restoreSlotView'), 'figure-grid.ts supports live camera recipes and batch re-rendering')
 const statusBarTs = read('src/components/studio/StatusBar.tsx') || ''
-assert(statusBarTs.includes('useImpostorStore'), 'StatusBar.tsx displays WebGL2 Sphere Impostor status badge')
+assert(statusBarTs.includes('useImpostorStore') && statusBarTs.includes('useRepWorkerStore'), 'StatusBar.tsx displays WebGL2 Impostor & first-frame rep-worker badges')
 const molViewerTs = read('src/components/molecular/MolViewer.tsx') || ''
 assert(molViewerTs.includes('useImpostorStore.subscribe'), 'MolViewer.tsx syncs engine on Impostor mode change')
 
