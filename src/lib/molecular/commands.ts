@@ -1,7 +1,7 @@
 // PyMOL 风格命令行：select / show / hide / color / bg / zoom / spin / slab / label / create / map / symmetry / stereo ...
 import { PRESETS, useMolStore, engineRef, dataRegistry, buildNamedMasks } from './store'
 import { buildBenchmarkMarkdown, runLiveWebglBenchmark, useBenchmarkStore, type BenchmarkTier } from './perf-benchmark'
-import { estimateImpostorTriangleSavings, useImpostorStore, type ImpostorMode } from './impostor-shader'
+import { estimateCylinderImpostorTriangleSavings, estimateImpostorTriangleSavings, useImpostorStore, type ImpostorMode } from './impostor-shader'
 import { benchmarkSyntheticMarchingCubes } from './mc-worker'
 import { FIGURE_TEMPLATES, runTemplateCommands, adaptTemplateCommands, logAdaptNotes } from './figure-templates'
 import { saveSession, clearSession, sessionInfo, exportSessionFile, newSession } from './session'
@@ -1168,10 +1168,12 @@ export function runCommand(raw: string): void {
       useImpostorStore.getState().setMode(mode)
       const activeData = s.activeId ? dataRegistry.get(s.activeId) : null
       const atomCount = activeData?.atoms.count ?? 50_000
+      const bondCount = activeData?.bonds.count ?? Math.round(atomCount * 1.05)
       const est = estimateImpostorTriangleSavings(atomCount)
+      const cylEst = estimateCylinderImpostorTriangleSavings(bondCount)
       return ok(tt({
-        zh: `WebGL2 Sphere Impostor 模式已设为 ${mode.toUpperCase()}（${atomCount.toLocaleString()} 原子预计三角形 ${est.meshTriangles.toLocaleString()} → ${est.impostorTriangles.toLocaleString()}，降幅 ${est.reductionPct}%，约省 ${est.estimatedVramSavedMB} MB 显存）`,
-        en: `WebGL2 Sphere Impostor mode set to ${mode.toUpperCase()} (${atomCount.toLocaleString()} atoms: ${est.meshTriangles.toLocaleString()} → ${est.impostorTriangles.toLocaleString()} tris, −${est.reductionPct}%, ~${est.estimatedVramSavedMB} MB VRAM saved)`,
+        zh: `WebGL2 Sphere/Cylinder Impostor 模式已设为 ${mode.toUpperCase()}（球体 ${atomCount.toLocaleString()} 原子 −${est.reductionPct}%；键柱 ${bondCount.toLocaleString()} 键 ${cylEst.meshTriangles.toLocaleString()} → ${cylEst.impostorTriangles.toLocaleString()} 三角形，−${cylEst.reductionPct}%）`,
+        en: `WebGL2 Sphere/Cylinder Impostor mode set to ${mode.toUpperCase()} (spheres ${atomCount.toLocaleString()} atoms −${est.reductionPct}%; sticks ${bondCount.toLocaleString()} bonds ${cylEst.meshTriangles.toLocaleString()} → ${cylEst.impostorTriangles.toLocaleString()} tris, −${cylEst.reductionPct}%)`,
       }))
     }
     if (arg === 'iso') {

@@ -2,22 +2,28 @@
 
 // MolVision v6.6-A 轻量多面板科研组图器面板（Figure Composer 2.0）
 // 支持 4 套期刊预设网格（2×2 / 1+2 / 1×3 / 2×1）、多 3D 视口快照入槽、复用 3DVA/LigPlot/PAE 图谱与 300 DPI PNG / SVG 导出
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   ArrowLeftRight,
   Camera,
   ChevronDown,
   ChevronRight,
+  Crosshair,
   Download,
+  FileJson,
   LayoutGrid,
   LineChart,
+  RefreshCw,
   Sparkles,
   Trash2,
+  Upload,
 } from 'lucide-react'
 import {
   buildFigureGridSvg,
   exportFigureGridPng,
   FIGURE_GRID_LAYOUTS,
+  parseFigureRecipe,
+  serializeFigureRecipe,
   useFigureGridStore,
   type FigureGridLayoutId,
 } from '@/lib/molecular/figure-grid'
@@ -44,6 +50,9 @@ export function FigureGridSection() {
   const setLabelStyle = useFigureGridStore((s) => s.setLabelStyle)
   const updateSlotMeta = useFigureGridStore((s) => s.updateSlotMeta)
   const captureViewportToSlot = useFigureGridStore((s) => s.captureViewportToSlot)
+  const restoreSlotView = useFigureGridStore((s) => s.restoreSlotView)
+  const rerenderAllSlots = useFigureGridStore((s) => s.rerenderAllSlots)
+  const applyRecipeBundle = useFigureGridStore((s) => s.applyRecipeBundle)
   const attachChartToSlot = useFigureGridStore((s) => s.attachChartToSlot)
   const swapSlots = useFigureGridStore((s) => s.swapSlots)
   const clearSlot = useFigureGridStore((s) => s.clearSlot)
@@ -51,6 +60,7 @@ export function FigureGridSection() {
   const autoFillTrajectoryKeyframes = useFigureGridStore((s) => s.autoFillTrajectoryKeyframes)
 
   const trajReport = useTrajectoryStore((s) => s.report)
+  const recipeInputRef = useRef<HTMLInputElement | null>(null)
 
   const [open, setOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
@@ -59,6 +69,7 @@ export function FigureGridSection() {
   const spec = FIGURE_GRID_LAYOUTS[layout]
   const visibleSlots = slots.slice(0, spec.slotCount)
   const filledCount = visibleSlots.filter((s) => s.kind !== 'empty').length
+  const rerenderableCount = visibleSlots.filter((s) => (s.kind === 'viewport' && Boolean(s.recipe)) || (s.kind === 'chart' && Boolean(s.sourceKind))).length
 
   const handleExportSvg = () => {
     const svg = buildFigureGridSvg(
@@ -86,6 +97,37 @@ export function FigureGridSection() {
         en: `Exported 300 DPI PNG (${res.widthPx}×${res.heightPx} px)`,
       }),
     )
+  }
+
+  const handleExportRecipe = () => {
+    const bundle = serializeFigureRecipe({ layout, title, footnote, theme, labelStyle, slots })
+    downloadTextFile(
+      `molvision-figure-${layout}.molvision-fig-recipe.json`,
+      JSON.stringify(bundle, null, 2),
+      'application/json;charset=utf-8',
+    )
+    setMsg(t({ zh: '已导出组图活体配方 JSON（不含大图，可跨版本重拍）', en: 'Exported live figure recipe JSON (re-renderable on new PDBs)' }))
+  }
+
+  const handleImportRecipe = async (file: File | null) => {
+    if (!file) return
+    try {
+      const text = await file.text()
+      const parsed = parseFigureRecipe(text)
+      if (!parsed.ok) {
+        setMsg(parsed.error)
+        return
+      }
+      const res = applyRecipeBundle(parsed.bundle, { autoRerender: true })
+      setMsg(
+        t({
+          zh: `已导入配方并按当前结构重拍 ${res.updated} 格`,
+          en: `Imported recipe and re-rendered ${res.updated} panel(s)`,
+        }),
+      )
+    } catch {
+      setMsg(t({ zh: '读取配方文件失败', en: 'Failed to read recipe file' }))
+    }
   }
 
   return (
@@ -169,7 +211,32 @@ export function FigureGridSection() {
                   : t({ zh: '徽章 [A]', en: 'Badge [A]' })}
               </button>
             </div>
-            {trajReport && (
+            <div className="flex items-center gap-1">
+              {rerenderableCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = rerenderAllSlots()
+                    setMsg(
+                      res.ok
+                        ? t({
+                            zh: `已按配方一键重拍 ${res.updated} 格（保留原视角）`,
+                            en: `Re-rendered ${res.updated} panel(s) from live recipes`,
+                          })
+                        : (res.error ?? t({ zh: '没有可重拍的活体配方槽位', en: 'No re-renderable recipe slots' })),
+                    )
+                  }}
+                  title={t({
+                    zh: '替换新版结构或调整 σ 后，按各槽位保存的相机位姿一键批量重拍',
+                    en: 'Batch re-render all panels using saved camera recipes on the active structure',
+                  })}
+                  className="flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                >
+                  <RefreshCw className="h-2.5 w-2.5" />
+                  <span>{t({ zh: '一键重拍', en: 'Re-render All' })}</span>
+                </button>
+              )}
+              {trajReport && (
               <button
                 type="button"
                 onClick={() => {
@@ -189,6 +256,7 @@ export function FigureGridSection() {
                 <span>{t({ zh: '3DVA 一键填格', en: '3DVA Auto-Fill' })}</span>
               </button>
             )}
+            </div>
           </div>
 
           {/* 主标题与图注 */}
@@ -227,6 +295,23 @@ export function FigureGridSection() {
                     placeholder={t({ zh: `面板 ${slot.id} 标题`, en: `Panel ${slot.id} caption` })}
                     className="min-w-0 flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 text-[10px] font-medium outline-none hover:border-border/60 focus:border-violet-500"
                   />
+                  {slot.recipe && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = restoreSlotView(idx)
+                        setMsg(
+                          res.ok
+                            ? t({ zh: `已还原面板 ${slot.id} 的拍摄视角`, en: `Restored Panel ${slot.id} camera view` })
+                            : (res.error ?? 'Restore failed'),
+                        )
+                      }}
+                      title={t({ zh: `还原面板 ${slot.id} 的相机视角`, en: `Jump to Panel ${slot.id} camera view` })}
+                      className="text-sky-600 hover:text-sky-500 dark:text-sky-400"
+                    >
+                      <Crosshair className="h-3 w-3" />
+                    </button>
+                  )}
                   {idx < spec.slotCount - 1 && (
                     <button
                       type="button"
@@ -331,6 +416,37 @@ export function FigureGridSection() {
               <Download className="h-3 w-3" />
               <span>{t({ zh: '矢量 SVG', en: 'Vector SVG' })}</span>
             </button>
+          </div>
+
+          {/* 活体配方 JSON 导出 / 导入 */}
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              disabled={filledCount === 0}
+              onClick={handleExportRecipe}
+              className="flex items-center justify-center gap-1 rounded border border-border/60 bg-background/60 px-2 py-1 text-[9.5px] text-muted-foreground hover:border-sky-500/40 hover:text-foreground disabled:opacity-45"
+            >
+              <FileJson className="h-2.5 w-2.5" />
+              <span>{t({ zh: '导出配方', en: 'Save Recipe' })}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => recipeInputRef.current?.click()}
+              className="flex items-center justify-center gap-1 rounded border border-border/60 bg-background/60 px-2 py-1 text-[9.5px] text-muted-foreground hover:border-sky-500/40 hover:text-foreground"
+            >
+              <Upload className="h-2.5 w-2.5" />
+              <span>{t({ zh: '导入并重拍', en: 'Load Recipe' })}</span>
+            </button>
+            <input
+              ref={recipeInputRef}
+              type="file"
+              accept=".json,.molvision-fig-recipe.json"
+              className="hidden"
+              onChange={(e) => {
+                void handleImportRecipe(e.target.files?.[0] ?? null)
+                e.target.value = ''
+              }}
+            />
           </div>
 
           {msg && <div className="text-[10px] text-violet-600 dark:text-violet-400">{msg}</div>}

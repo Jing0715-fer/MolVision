@@ -2,11 +2,17 @@
 import { describe, expect, test } from 'bun:test'
 import * as THREE from 'three'
 import {
+  createCylinderImpostorMesh,
   createSphereImpostorMesh,
+  CYLINDER_IMPOSTOR_FRAGMENT_SHADER,
+  estimateCylinderImpostorTriangleSavings,
   estimateImpostorTriangleSavings,
   IMPOSTOR_AUTO_ATOM_THRESHOLD,
+  IMPOSTOR_AUTO_BOND_THRESHOLD,
   IMPOSTOR_FRAGMENT_SHADER,
+  pickCylinderImpostorRay,
   pickSphereImpostorRay,
+  shouldUseCylinderImpostor,
   shouldUseSphereImpostor,
   useImpostorStore,
 } from '../impostor-shader'
@@ -22,6 +28,7 @@ import {
   type McWorkerLike,
 } from '../mc-worker'
 import type { McWorkerRequest, McWorkerResponse } from '../mc-isosurface.worker'
+import { collectVisiblePickables, pickAtomAtNdc } from '../engine-picking'
 import { buildBenchmarkMarkdown, evaluateBenchmarkGate, summarizeFrameSamples, type PerfBenchmarkReport } from '../perf-benchmark'
 
 describe('v7.0-C WebGL2 Instanced Sphere Impostor', () => {
@@ -80,6 +87,127 @@ describe('v7.0-C WebGL2 Instanced Sphere Impostor', () => {
     expect(useImpostorStore.getState().activeAtoms).toBe(42_000)
     st.setRuntime(false, 0)
     st.setMode('auto')
+  })
+
+  test('engine-picking pickAtomAtNdc resolves nearer Sphere Impostor hit and filters hidden reps', () => {
+    const cam = new THREE.PerspectiveCamera(45, 1, 0.1, 100)
+    cam.position.set(0, 0, 10)
+    cam.lookAt(0, 0, 0)
+    cam.updateMatrixWorld()
+
+    const impObj = new THREE.Object3D()
+    impObj.updateMatrixWorld()
+    impObj.userData.impostorPick = {
+      centers: new Float32Array([0, 0, 2]),
+      radii: new Float32Array([1.5]),
+      atomMap: new Int32Array([4]),
+    }
+    const hiddenObj = new THREE.Object3D()
+    const views = new Map([
+      [
+        's1',
+        {
+          group: { visible: true },
+          reps: new Map([
+            ['r1', { build: { group: { visible: true }, pickables: [{ kind: 'spheres' as const, mesh: impObj }] } }],
+            ['r2', { build: { group: { visible: false }, pickables: [{ kind: 'spheres' as const, mesh: hiddenObj }] } }],
+          ]),
+        },
+      ],
+    ])
+    const pickables = collectVisiblePickables(views as unknown as Parameters<typeof collectVisiblePickables>[0])
+    expect(pickables.length).toBe(1)
+
+    const fakeStruct = { atomResidue: new Int32Array([0, 0, 1, 1, 2]) }
+    const hit = pickAtomAtNdc(
+      pickables,
+      new THREE.Raycaster(),
+      cam,
+      new THREE.Vector2(0, 0),
+      () => fakeStruct as unknown as ReturnType<Parameters<typeof pickAtomAtNdc>[4]>,
+    )
+    expect(hit).toEqual({ structureId: 's1', atomIdx: 4, residueIdx: 2 })
+  })
+
+  test('shouldUseCylinderImpostor & estimateCylinderImpostorTriangleSavings achieve 95%+ reduction on 100k bonds', () => {
+    expect(shouldUseCylinderImpostor(5_000, 'auto')).toBe(false)
+    expect(shouldUseCylinderImpostor(IMPOSTOR_AUTO_BOND_THRESHOLD, 'auto')).toBe(true)
+    expect(shouldUseCylinderImpostor(50, 'on')).toBe(true)
+    expect(shouldUseCylinderImpostor(100_000, 'off')).toBe(false)
+
+    const est = estimateCylinderImpostorTriangleSavings(100_000, 10)
+    expect(est.meshTriangles).toBe(4_000_000)
+    expect(est.impostorTriangles).toBe(200_000)
+    expect(est.reductionPct).toBe(95)
+    expect(est.estimatedVramSavedMB).toBeGreaterThan(9)
+  })
+
+  test('createCylinderImpostorMesh builds GLSL3 InstancedBufferGeometry with half-bond colors & gl_FragDepth', () => {
+    const posA = new Float32Array([0, 0, 0, 2, 0, 0])
+    const posB = new Float32Array([0, 2, 0, 2, 2, 0])
+    const radii = new Float32Array([0.16, 0.16])
+    const colorA = new Float32Array([0.5, 0.5, 0.5, 0.1, 0.2, 0.9])
+    const colorB = new Float32Array([0.9, 0.1, 0.1, 0.1, 0.8, 0.2])
+    const mesh = createCylinderImpostorMesh(posA, posB, radii, colorA, colorB)
+
+    expect(mesh.name).toBe('MolVisionCylinderImpostor')
+    expect((mesh.geometry as { instanceCount?: number }).instanceCount).toBe(2)
+    expect(mesh.geometry.getAttribute('aPosA')).toBeTruthy()
+    expect(mesh.geometry.getAttribute('aPosB')).toBeTruthy()
+    expect(mesh.geometry.getAttribute('aColorA')).toBeTruthy()
+    expect(mesh.geometry.getAttribute('aColorB')).toBeTruthy()
+    expect(CYLINDER_IMPOSTOR_FRAGMENT_SHADER).toContain('gl_FragDepth')
+    expect(CYLINDER_IMPOSTOR_FRAGMENT_SHADER).toContain('uClipPlaneView')
+
+    mesh.geometry.dispose()
+    ;(mesh.material as { dispose: () => void }).dispose()
+  })
+
+  test('pickCylinderImpostorRay splits half-bond picking between atomA and atomB and integrates with engine-picking', () => {
+    const posA = new Float32Array([0, -2, 0])
+    const posB = new Float32Array([0, 2, 0])
+    const radii = new Float32Array([0.25])
+    const atomMapA = new Int32Array([10])
+    const atomMapB = new Int32Array([20])
+
+    // 命中下半段（y = -1）应返回 atomMapA[0] = 10
+    const hitA = pickCylinderImpostorRay(new THREE.Vector3(0, -1, 5), new THREE.Vector3(0, 0, -1), posA, posB, radii, atomMapA, atomMapB)
+    expect(hitA).not.toBeNull()
+    expect(hitA!.atomIdx).toBe(10)
+    expect(hitA!.distance).toBeCloseTo(4.75, 4)
+
+    // 命中上半段（y = +1）应返回 atomMapB[0] = 20
+    const hitB = pickCylinderImpostorRay(new THREE.Vector3(0, 1, 5), new THREE.Vector3(0, 0, -1), posA, posB, radii, atomMapA, atomMapB)
+    expect(hitB).not.toBeNull()
+    expect(hitB!.atomIdx).toBe(20)
+
+    // 射线偏离圆柱应返回 null
+    const miss = pickCylinderImpostorRay(new THREE.Vector3(2, 0, 5), new THREE.Vector3(0, 0, -1), posA, posB, radii, atomMapA, atomMapB)
+    expect(miss).toBeNull()
+
+    // 通过 engine-picking pickAtomAtNdc 端到端拾取
+    const cam = new THREE.PerspectiveCamera(45, 1, 0.1, 100)
+    cam.position.set(0, 1, 10)
+    cam.lookAt(0, 1, 0)
+    cam.updateMatrixWorld()
+
+    const cylObj = new THREE.Object3D()
+    cylObj.updateMatrixWorld()
+    cylObj.userData.cylinderImpostorPick = { posA, posB, radii, atomMapA, atomMapB }
+    const views = new Map([
+      ['s1', { group: { visible: true }, reps: new Map([['r1', { build: { group: { visible: true }, pickables: [{ kind: 'cylinders' as const, mesh: cylObj }] } }]]) }],
+    ])
+    const pickables = collectVisiblePickables(views as unknown as Parameters<typeof collectVisiblePickables>[0])
+    const atomResidue = new Int32Array(25)
+    atomResidue[20] = 7
+    const ndcHit = pickAtomAtNdc(
+      pickables,
+      new THREE.Raycaster(),
+      cam,
+      new THREE.Vector2(0, 0),
+      () => ({ atomResidue } as unknown as ReturnType<Parameters<typeof pickAtomAtNdc>[4]>),
+    )
+    expect(ndcHit).toEqual({ structureId: 's1', atomIdx: 20, residueIdx: 7 })
   })
 })
 

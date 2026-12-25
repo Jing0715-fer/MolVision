@@ -60,6 +60,19 @@ const requiredFiles = [
   'src/lib/molecular/qc-calibration.ts',
   'src/lib/molecular/impostor-shader.ts',
   'src/lib/molecular/mc-worker.ts',
+  'src/lib/molecular/mc-isosurface.worker.ts',
+  'src/lib/molecular/engine-map-layer.ts',
+  'src/lib/molecular/engine-picking.ts',
+  'src/lib/molecular/engine-capture.ts',
+  'src/lib/molecular/engine-overlays.ts',
+  'src/lib/molecular/engine-compute.ts',
+  'src/lib/molecular/engine-recorder.ts',
+  'src/lib/molecular/engine-gizmo.ts',
+  'src/lib/molecular/engine-perf.ts',
+  'src/lib/molecular/engine-camera.ts',
+  'src/lib/molecular/engine-ensemble.ts',
+  'src/lib/molecular/engine-structure-ops.ts',
+  'src/lib/molecular/engine-annotations.ts',
   'public/bridge-demo.html',
   'public/embed-card-demo.html',
   'public/perf-bench.html',
@@ -146,6 +159,9 @@ const autoQcTs = read('src/lib/molecular/auto-qc.ts') || ''
 assert(autoQcTs.includes('computeAdaptiveThresholds') && autoQcTs.includes('attenuateMembraneBeltIssue'), 'v7.0-A auto-qc.ts wires adaptive resolution thresholds & membrane belt OOD guard')
 const perfBenchTs = read('src/lib/molecular/perf-benchmark.ts') || ''
 assert(perfBenchTs.includes('estimateImpostorTriangleSavings') && perfBenchTs.includes('benchmarkSyntheticMarchingCubes'), 'v7.0-C perf-benchmark.ts wires Sphere Impostor & Progressive Marching Cubes metrics')
+const impostorTs = read('src/lib/molecular/impostor-shader.ts') || ''
+const engineTs = read('src/lib/molecular/engine.ts') || ''
+assert(impostorTs.includes('createCylinderImpostorMesh') && impostorTs.includes('pickCylinderImpostorRay') && engineTs.includes('shouldUseCylinderImpostor'), 'v7.2 Cylinder Impostor wired in impostor-shader.ts & engine.ts')
 
 // 3. CLI 命令与 Agent 白名单一致性校验（含拆分后的 commands/ 子模块）
 const commandsTs = (read('src/lib/molecular/commands.ts') || '') + '\n' + (read('src/lib/molecular/commands/v5-analysis.ts') || '')
@@ -157,20 +173,51 @@ for (const h of expectedHeads) {
 }
 
 // 4. Engine 3D 叠加层方法与 dispose 清理校验
-const engineTs = read('src/lib/molecular/engine.ts') || ''
 for (const fn of ['setMutantOverlay', 'setWaterMetalOverlay', 'setDockingPoseOverlay', 'setGlycanOverlay', 'setQScoreOverlay', 'setSwipeCompare', 'setInteractiveLodEnabled', 'getGpuTelemetry', 'refreshMembrane', 'refreshStructureGeometry']) {
   assert(engineTs.includes(`${fn}(`), `engine.ts exposes ${fn}()`)
 }
-for (const grp of ['this.mutantGroup', 'this.waterMetalGroup', 'this.dockingGroup', 'this.glycanGroup', 'this.qscoreGroup']) {
-  assert(engineTs.includes(`this.clearGroupChildren(${grp})`), `engine.ts disposes ${grp}`)
-}
+assert(engineTs.includes('this.overlayController.dispose()'), 'engine.ts disposes overlayController')
 assert(engineTs.includes('createSphereImpostorMesh('), 'engine.ts wires WebGL2 createSphereImpostorMesh in spacefill path')
 assert(engineTs.includes('syncImpostorRuntime('), 'engine.ts reports Sphere Impostor runtime state')
-assert(engineTs.includes('runProgressiveMarchingCubes('), 'engine.ts wires progressive Marching Cubes in density map path')
-assert(engineTs.includes('cancelPendingMcJobs('), 'engine.ts cancels stale Marching Cubes jobs on rebuild/remove/dispose')
-assert(engineTs.includes('terminateMcWorker('), 'engine.ts terminates Marching Cubes Worker on dispose')
+assert(engineTs.includes('new EngineMapLayerController('), 'engine.ts delegates density-map pipeline to EngineMapLayerController')
+assert(engineTs.includes('pickAtomAtNdc('), 'engine.ts delegates ray picking to engine-picking.ts')
+assert(engineTs.includes('new EngineCaptureController('), 'engine.ts delegates post-fx & capture/rayRender to EngineCaptureController')
+assert(engineTs.includes('new EngineGizmoController('), 'engine.ts delegates 3D axis gizmo to EngineGizmoController')
+assert(engineTs.includes('new EnginePerfController('), 'engine.ts delegates perf watchdog & dynamic LOD to EnginePerfController')
+assert(engineTs.includes('new EngineCameraController('), 'engine.ts delegates camera presets, animations & rock to EngineCameraController')
+assert(engineTs.includes('new EngineEnsembleController('), 'engine.ts delegates NMR ensemble animation to EngineEnsembleController')
+assert(engineTs.includes('new EngineStructureOpsController('), 'engine.ts delegates symmetry, unit cell & superposition to EngineStructureOpsController')
+assert(engineTs.includes('new EngineAnnotationController('), 'engine.ts delegates selection highlight, labels & measurements to EngineAnnotationController')
+const pickingTs = read('src/lib/molecular/engine-picking.ts') || ''
+assert(pickingTs.includes('pickSphereImpostorRay('), 'engine-picking.ts resolves WebGL2 Sphere Impostor analytical hits')
+const captureTs = read('src/lib/molecular/engine-capture.ts') || ''
+assert(captureTs.includes('rayRender(') && captureTs.includes('renderMainFrame('), 'engine-capture.ts owns GTAO/Edge composer & rayRender pipeline')
+const overlaysCtrlTs = read('src/lib/molecular/engine-overlays.ts') || ''
+assert(overlaysCtrlTs.includes('EngineOverlayController') && overlaysCtrlTs.includes('updateMembrane('), 'engine-overlays.ts owns 3D analysis overlay layers & membrane slab')
+const computeCtrlTs = read('src/lib/molecular/engine-compute.ts') || ''
+assert(computeCtrlTs.includes('EngineComputeController') && computeCtrlTs.includes('requestCrossBuriedSasa('), 'engine-compute.ts owns HBond & SASA/ΔSASA Web Worker orchestration')
+const recorderCtrlTs = read('src/lib/molecular/engine-recorder.ts') || ''
+assert(recorderCtrlTs.includes('EngineRecorderController') && recorderCtrlTs.includes('stopRecording('), 'engine-recorder.ts owns WebM canvas MediaRecorder lifecycle')
+const gizmoCtrlTs = read('src/lib/molecular/engine-gizmo.ts') || ''
+assert(gizmoCtrlTs.includes('EngineGizmoController') && gizmoCtrlTs.includes('axisFromPoint('), 'engine-gizmo.ts owns top-right 3D axis gizmo')
+const perfCtrlTs = read('src/lib/molecular/engine-perf.ts') || ''
+assert(perfCtrlTs.includes('EnginePerfController') && perfCtrlTs.includes('beginInteractiveLod('), 'engine-perf.ts owns auto-perf watchdog & interactive dynamic LOD')
+const cameraCtrlTs = read('src/lib/molecular/engine-camera.ts') || ''
+assert(cameraCtrlTs.includes('EngineCameraController') && cameraCtrlTs.includes('animateCameraPath(') && cameraCtrlTs.includes('stepAnimations('), 'engine-camera.ts owns camera presets, Catmull-Rom path & rock animation')
+const ensembleCtrlTs = read('src/lib/molecular/engine-ensemble.ts') || ''
+assert(ensembleCtrlTs.includes('EngineEnsembleController') && ensembleCtrlTs.includes('updateEnsemble('), 'engine-ensemble.ts owns NMR ensemble playback & derived cache invalidation')
+const structOpsCtrlTs = read('src/lib/molecular/engine-structure-ops.ts') || ''
+assert(structOpsCtrlTs.includes('EngineStructureOpsController') && structOpsCtrlTs.includes('superpose(') && structOpsCtrlTs.includes('updateSymmetry('), 'engine-structure-ops.ts owns symmetry mates, unit cell & superposition')
+const annotCtrlTs = read('src/lib/molecular/engine-annotations.ts') || ''
+assert(annotCtrlTs.includes('EngineAnnotationController') && annotCtrlTs.includes('updateLabels(') && annotCtrlTs.includes('previewHighlight('), 'engine-annotations.ts owns selection/preview shaders, 3D labels & measurements')
+const mapLayerTs = read('src/lib/molecular/engine-map-layer.ts') || ''
+assert(mapLayerTs.includes('runProgressiveMarchingCubes('), 'engine-map-layer.ts wires progressive Marching Cubes in density map path')
+assert(mapLayerTs.includes('cancelPendingMcJobs('), 'engine-map-layer.ts cancels stale Marching Cubes jobs on rebuild/remove/dispose')
+assert(mapLayerTs.includes('terminateMcWorker('), 'engine-map-layer.ts terminates Marching Cubes Worker on dispose')
 const mcWorkerEntry = read('src/lib/molecular/mc-isosurface.worker.ts') || ''
 assert(mcWorkerEntry.includes('set-volume') && mcWorkerEntry.includes('collectTransfers'), 'mc-isosurface.worker.ts implements resident volume & Transferable ArrayBuffer return')
+const figureGridTs = read('src/lib/molecular/figure-grid.ts') || ''
+assert(figureGridTs.includes('serializeFigureRecipe') && figureGridTs.includes('rerenderAllSlots') && figureGridTs.includes('restoreSlotView'), 'figure-grid.ts supports live camera recipes and batch re-rendering')
 const statusBarTs = read('src/components/studio/StatusBar.tsx') || ''
 assert(statusBarTs.includes('useImpostorStore'), 'StatusBar.tsx displays WebGL2 Sphere Impostor status badge')
 const molViewerTs = read('src/components/molecular/MolViewer.tsx') || ''

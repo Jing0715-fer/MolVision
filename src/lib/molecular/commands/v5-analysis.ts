@@ -31,6 +31,7 @@ import {
   buildFigureGridSvg,
   exportFigureGridPng,
   FIGURE_GRID_LAYOUTS,
+  serializeFigureRecipe,
   useFigureGridStore,
   type FigureChartKind,
   type FigureGridLayoutId,
@@ -877,6 +878,56 @@ export function tryRunV5AnalysisCommand(ctx: CommandContext): boolean {
       return true
     }
 
+    if (sub === 'jump' || sub === 'restore') {
+      const idx = parseSlotIdx(parts[2])
+      if (idx < 0) {
+        err(tt({ zh: '用法：fig jump A|B|C|D', en: 'Usage: fig jump A|B|C|D' }))
+        return true
+      }
+      const res = fg.restoreSlotView(idx)
+      if (!res.ok) {
+        err(res.error ?? tt({ zh: '还原面板视角失败', en: 'Failed to restore panel view' }))
+        return true
+      }
+      ok(tt({ zh: `已还原面板 ${['A', 'B', 'C', 'D'][idx]} 的拍摄相机视角`, en: `Restored Panel ${['A', 'B', 'C', 'D'][idx]} camera view` }))
+      return true
+    }
+
+    if (sub === 'rerender' || sub === 'refresh') {
+      const res = fg.rerenderAllSlots()
+      if (!res.ok) {
+        err(res.error ?? tt({ zh: '没有可重拍的活体配方槽位', en: 'No re-renderable live recipe slots' }))
+        return true
+      }
+      ok(tt({
+        zh: `已按活体配方一键重拍 ${res.updated} 格（跳过 ${res.skipped} 格，原视角已恢复）`,
+        en: `Re-rendered ${res.updated} panel(s) from live recipes (${res.skipped} skipped, view restored)`,
+      }))
+      return true
+    }
+
+    if (sub === 'recipe') {
+      const bundle = serializeFigureRecipe({
+        layout: fg.layout,
+        title: fg.title,
+        footnote: fg.footnote,
+        theme: fg.theme,
+        labelStyle: fg.labelStyle,
+        slots: fg.slots,
+      })
+      if (typeof document !== 'undefined') {
+        const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json;charset=utf-8' })
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = `molvision-figure-${fg.layout}.molvision-fig-recipe.json`
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(url), 4000)
+      }
+      ok(tt({ zh: `已导出组图活体配方（${fg.layout}）`, en: `Exported live figure recipe (${fg.layout})` }))
+      return true
+    }
+
     if (sub === 'clear') {
       fg.clearAll()
       ok(tt({ zh: '已清空多面板组图器全部槽位', en: 'Cleared all Figure Composer panel slots' }))
@@ -916,8 +967,8 @@ export function tryRunV5AnalysisCommand(ctx: CommandContext): boolean {
     const spec = FIGURE_GRID_LAYOUTS[fg.layout]
     const filled = fg.slots.slice(0, spec.slotCount).filter((s) => s.kind !== 'empty').length
     ok(tt({
-      zh: `多面板组图器：${spec.labelZh}（已填 ${filled}/${spec.slotCount} 格）· 可用 fig layout|snap|chart|export|clear`,
-      en: `Figure Composer: ${spec.labelEn} (${filled}/${spec.slotCount} filled) · use fig layout|snap|chart|export|clear`,
+      zh: `多面板组图器：${spec.labelZh}（已填 ${filled}/${spec.slotCount} 格）· 可用 fig layout|snap|jump|rerender|chart|recipe|export|clear`,
+      en: `Figure Composer: ${spec.labelEn} (${filled}/${spec.slotCount} filled) · use fig layout|snap|jump|rerender|chart|recipe|export|clear`,
     }))
     return true
   }

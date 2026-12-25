@@ -31,6 +31,28 @@ export interface FigureGridLayoutSpec {
   boxes: readonly FigureSlotBox[]
 }
 
+export interface FigureCameraRecipe {
+  pos: number[]
+  target: number[]
+  up: number[]
+  fov: number
+  ortho: boolean
+}
+
+export interface FigureMapRecipe {
+  iso: number
+  isoNeg?: number
+  visible?: boolean
+}
+
+export interface FigureViewportRecipe {
+  camera: FigureCameraRecipe
+  structureName?: string
+  ensembleFrame?: number
+  map?: FigureMapRecipe
+  capturedAt: string
+}
+
 export interface FigureGridSlot {
   id: FigureSlotId
   kind: 'empty' | 'viewport' | 'chart'
@@ -39,6 +61,7 @@ export interface FigureGridSlot {
   scaleBarLabel?: string
   dataUrl?: string
   sourceKind?: FigureChartKind | 'viewport'
+  recipe?: FigureViewportRecipe
 }
 
 export interface FigureGridDoc {
@@ -48,6 +71,17 @@ export interface FigureGridDoc {
   theme: 'light' | 'dark'
   labelStyle: FigureLabelStyle
   slots: FigureGridSlot[]
+}
+
+export interface FigureRecipeBundleV1 {
+  schema: 'molvision-figure-recipe/v1'
+  exportedAt: string
+  layout: FigureGridLayoutId
+  title: string
+  footnote: string
+  theme: 'light' | 'dark'
+  labelStyle: FigureLabelStyle
+  slots: Array<Omit<FigureGridSlot, 'dataUrl'>>
 }
 
 const HEADER_H = 56
@@ -323,6 +357,109 @@ function makeInitialSlots(): FigureGridSlot[] {
   }))
 }
 
+/** 序列化轻量化组图配方（剔除 Base64 图像，仅保留布局、图注与各槽位相机/构象/等值面配方） */
+export function serializeFigureRecipe(doc: FigureGridDoc): FigureRecipeBundleV1 {
+  return {
+    schema: 'molvision-figure-recipe/v1',
+    exportedAt: new Date().toISOString(),
+    layout: doc.layout,
+    title: doc.title,
+    footnote: doc.footnote,
+    theme: doc.theme,
+    labelStyle: doc.labelStyle,
+    slots: SLOT_IDS.map((id, idx) => {
+      const sl = doc.slots[idx]
+      if (!sl) return { id, kind: 'empty', title: '' }
+      return {
+        id,
+        kind: sl.kind,
+        title: sl.title,
+        ...(sl.subtitle ? { subtitle: sl.subtitle } : {}),
+        ...(sl.scaleBarLabel ? { scaleBarLabel: sl.scaleBarLabel } : {}),
+        ...(sl.sourceKind ? { sourceKind: sl.sourceKind } : {}),
+        ...(sl.recipe ? { recipe: sl.recipe } : {}),
+      }
+    }),
+  }
+}
+
+/** 解析并校验 .molvision-fig-recipe.json */
+export function parseFigureRecipe(
+  raw: unknown,
+): { ok: true; bundle: FigureRecipeBundleV1 } | { ok: false; error: string } {
+  let obj = raw
+  if (typeof raw === 'string') {
+    try {
+      obj = JSON.parse(raw)
+    } catch {
+      return { ok: false, error: '配方 JSON 格式无效' }
+    }
+  }
+  if (!obj || typeof obj !== 'object') return { ok: false, error: '配方对象无效' }
+  const rec = obj as Partial<FigureRecipeBundleV1>
+  if (rec.schema !== 'molvision-figure-recipe/v1') {
+    return { ok: false, error: '不支持的配方 schema（需要 molvision-figure-recipe/v1）' }
+  }
+  if (!rec.layout || !FIGURE_GRID_LAYOUTS[rec.layout]) {
+    return { ok: false, error: '配方包含无效的网格布局 ID' }
+  }
+  if (!Array.isArray(rec.slots) || rec.slots.length === 0) {
+    return { ok: false, error: '配方缺少槽位列表' }
+  }
+  const normalizedSlots: Array<Omit<FigureGridSlot, 'dataUrl'>> = SLOT_IDS.map((id, idx) => {
+    const src = rec.slots?.[idx]
+    const kind = src?.kind === 'viewport' || src?.kind === 'chart' ? src.kind : 'empty'
+    const validCam =
+      src?.recipe?.camera &&
+      Array.isArray(src.recipe.camera.pos) &&
+      src.recipe.camera.pos.length === 3 &&
+      Array.isArray(src.recipe.camera.target) &&
+      src.recipe.camera.target.length === 3 &&
+      Array.isArray(src.recipe.camera.up) &&
+      src.recipe.camera.up.length === 3
+    return {
+      id,
+      kind,
+      title: typeof src?.title === 'string' ? src.title : '',
+      ...(typeof src?.subtitle === 'string' ? { subtitle: src.subtitle } : {}),
+      ...(typeof src?.scaleBarLabel === 'string' ? { scaleBarLabel: src.scaleBarLabel } : {}),
+      ...(src?.sourceKind ? { sourceKind: src.sourceKind } : {}),
+      ...(validCam && src?.recipe
+        ? {
+            recipe: {
+              camera: {
+                pos: [...src.recipe.camera.pos],
+                target: [...src.recipe.camera.target],
+                up: [...src.recipe.camera.up],
+                fov: typeof src.recipe.camera.fov === 'number' ? src.recipe.camera.fov : 40,
+                ortho: Boolean(src.recipe.camera.ortho),
+              },
+              ...(typeof src.recipe.structureName === 'string' ? { structureName: src.recipe.structureName } : {}),
+              ...(typeof src.recipe.ensembleFrame === 'number' ? { ensembleFrame: src.recipe.ensembleFrame } : {}),
+              ...(src.recipe.map && typeof src.recipe.map.iso === 'number'
+                ? { map: { ...src.recipe.map } }
+                : {}),
+              capturedAt: typeof src.recipe.capturedAt === 'string' ? src.recipe.capturedAt : new Date().toISOString(),
+            },
+          }
+        : {}),
+    }
+  })
+  return {
+    ok: true,
+    bundle: {
+      schema: 'molvision-figure-recipe/v1',
+      exportedAt: typeof rec.exportedAt === 'string' ? rec.exportedAt : new Date().toISOString(),
+      layout: rec.layout,
+      title: typeof rec.title === 'string' ? rec.title : 'Figure 1 · Structural Analysis',
+      footnote: typeof rec.footnote === 'string' ? rec.footnote : '',
+      theme: rec.theme === 'dark' ? 'dark' : 'light',
+      labelStyle: rec.labelStyle === 'badge' ? 'badge' : 'corner',
+      slots: normalizedSlots,
+    },
+  }
+}
+
 interface FigureGridStoreState extends FigureGridDoc {
   setLayout: (layout: FigureGridLayoutId) => void
   setTitle: (title: string) => void
@@ -331,6 +468,12 @@ interface FigureGridStoreState extends FigureGridDoc {
   setLabelStyle: (style: FigureLabelStyle) => void
   updateSlotMeta: (idx: number, patch: Partial<Pick<FigureGridSlot, 'title' | 'subtitle' | 'scaleBarLabel'>>) => void
   captureViewportToSlot: (idx: number, caption?: string) => { ok: boolean; error?: string }
+  restoreSlotView: (idx: number) => { ok: boolean; error?: string }
+  rerenderAllSlots: () => { ok: boolean; updated: number; skipped: number; error?: string }
+  applyRecipeBundle: (
+    bundle: FigureRecipeBundleV1,
+    opts?: { autoRerender?: boolean },
+  ) => { ok: boolean; updated: number; skipped: number }
   attachChartToSlot: (idx: number, kind: FigureChartKind) => { ok: boolean; error?: string }
   pushDataUrlToNextSlot: (payload: {
     kind: 'viewport' | 'chart'
@@ -373,10 +516,31 @@ export const useFigureGridStore = create<FigureGridStoreState>((set, get) => ({
     const st = useMolStore.getState()
     const active = st.structures.find((x) => x.id === st.activeId) ?? st.structures[0]
     const ens = useEnsembleStore.getState()
-    const frameTag =
-      ens.structureId && active && ens.structureId === active.id && ens.total > 1
-        ? `Frame ${ens.frame + 1}/${ens.total}`
-        : undefined
+    const hasEnsemble = Boolean(ens.structureId && active && ens.structureId === active.id && ens.total > 1)
+    const frameTag = hasEnsemble ? `Frame ${ens.frame + 1}/${ens.total}` : undefined
+    const cam = eng.getCameraState()
+    const mapInfo = eng.getMapInfo?.()
+    const recipe: FigureViewportRecipe = {
+      camera: {
+        pos: [...cam.pos],
+        target: [...cam.target],
+        up: [...cam.up],
+        fov: cam.fov,
+        ortho: cam.ortho,
+      },
+      ...(active?.name ? { structureName: active.name } : {}),
+      ...(hasEnsemble ? { ensembleFrame: ens.frame } : {}),
+      ...(mapInfo
+        ? {
+            map: {
+              iso: mapInfo.iso,
+              ...(typeof mapInfo.isoNeg === 'number' ? { isoNeg: mapInfo.isoNeg } : {}),
+              visible: mapInfo.visible,
+            },
+          }
+        : {}),
+      capturedAt: new Date().toISOString(),
+    }
     set((s) => ({
       slots: s.slots.map((sl, i) =>
         i === idx
@@ -387,11 +551,127 @@ export const useFigureGridStore = create<FigureGridStoreState>((set, get) => ({
               title: caption?.trim() || sl.title || active?.name || `3D View ${sl.id}`,
               subtitle: frameTag ?? (active ? `${active.name}` : undefined),
               dataUrl,
+              recipe,
             }
           : sl,
       ),
     }))
     return { ok: true }
+  },
+
+  restoreSlotView: (idx) => {
+    if (idx < 0 || idx >= 4) return { ok: false, error: '无效槽位编号' }
+    const slot = get().slots[idx]
+    if (!slot?.recipe) return { ok: false, error: '该面板未保存相机配方' }
+    const eng = engineRef.current
+    if (!eng) return { ok: false, error: '3D 视口尚未就绪' }
+    eng.setCameraState(slot.recipe.camera)
+    if (typeof slot.recipe.ensembleFrame === 'number') {
+      const st = useMolStore.getState()
+      const active = st.structures.find((x) => x.id === st.activeId) ?? st.structures[0]
+      const ens = useEnsembleStore.getState()
+      if (active && ens.structureId === active.id && ens.total > 1) {
+        const clamped = Math.max(0, Math.min(slot.recipe.ensembleFrame, ens.total - 1))
+        eng.setEnsembleFrame(active.id, clamped)
+      }
+    }
+    return { ok: true }
+  },
+
+  rerenderAllSlots: () => {
+    const eng = engineRef.current
+    if (!eng) return { ok: false, updated: 0, skipped: 0, error: '3D 视口尚未就绪' }
+    const cur = get()
+    const spec = FIGURE_GRID_LAYOUTS[cur.layout]
+    const st = useMolStore.getState()
+    const active = st.structures.find((x) => x.id === st.activeId) ?? st.structures[0]
+    const ens = useEnsembleStore.getState()
+    const prevCam = eng.getCameraState()
+    const prevFrame = ens.frame
+    const prevEnsId = ens.structureId
+
+    let updated = 0
+    let skipped = 0
+    try {
+      for (let i = 0; i < spec.slotCount; i++) {
+        const sl = get().slots[i]
+        if (!sl || sl.kind === 'empty') continue
+        if (sl.kind === 'viewport') {
+          if (!sl.recipe) {
+            skipped++
+            continue
+          }
+          eng.setCameraState(sl.recipe.camera)
+          let frameTag: string | undefined
+          if (typeof sl.recipe.ensembleFrame === 'number' && active && ens.structureId === active.id && ens.total > 1) {
+            const clamped = Math.max(0, Math.min(sl.recipe.ensembleFrame, ens.total - 1))
+            eng.setEnsembleFrame(active.id, clamped)
+            frameTag = `Frame ${clamped + 1}/${ens.total}`
+          }
+          const dataUrl = eng.capture({ scale: 2 })
+          if (!dataUrl) {
+            skipped++
+            continue
+          }
+          const nextRecipe: FigureViewportRecipe = {
+            ...sl.recipe,
+            ...(active?.name ? { structureName: active.name } : {}),
+            capturedAt: new Date().toISOString(),
+          }
+          set((s) => ({
+            slots: s.slots.map((item, idx) =>
+              idx === i
+                ? {
+                    ...item,
+                    subtitle: frameTag ?? (active ? `${active.name}` : item.subtitle),
+                    dataUrl,
+                    recipe: nextRecipe,
+                  }
+                : item,
+            ),
+          }))
+          updated++
+        } else if (sl.kind === 'chart' && sl.sourceKind && sl.sourceKind !== 'viewport') {
+          const prevTitle = sl.title
+          const res = get().attachChartToSlot(i, sl.sourceKind)
+          if (res.ok) {
+            if (prevTitle) {
+              set((s) => ({
+                slots: s.slots.map((item, idx) => (idx === i ? { ...item, title: prevTitle } : item)),
+              }))
+            }
+            updated++
+          } else {
+            skipped++
+          }
+        }
+      }
+    } finally {
+      eng.setCameraState(prevCam)
+      if (prevEnsId && ens.total > 1) {
+        eng.setEnsembleFrame(prevEnsId, prevFrame)
+      }
+    }
+    return { ok: updated > 0, updated, skipped }
+  },
+
+  applyRecipeBundle: (bundle, opts) => {
+    set({
+      layout: bundle.layout,
+      title: bundle.title,
+      footnote: bundle.footnote,
+      theme: bundle.theme,
+      labelStyle: bundle.labelStyle,
+      slots: SLOT_IDS.map((id, idx) => {
+        const src = bundle.slots[idx]
+        return src ? { ...src, id, dataUrl: undefined } : { id, kind: 'empty', title: '' }
+      }),
+    })
+    if (opts?.autoRerender !== false && engineRef.current) {
+      const res = get().rerenderAllSlots()
+      return { ok: true, updated: res.updated, skipped: res.skipped }
+    }
+    return { ok: true, updated: 0, skipped: 0 }
   },
 
   attachChartToSlot: (idx, kind) => {

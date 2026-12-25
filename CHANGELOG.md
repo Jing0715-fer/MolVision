@@ -2,6 +2,19 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [7.2.0] — 2026-12-25
+
+Completes **Figure Composer 2.0 Live Recipes**, extends **WebGL2 GLSL3 Instanced Impostors** from spacefill spheres to **`sticks` & `ballstick` covalent-bond cylinders**, and finishes a **9-cut architectural modularization of `engine.ts`** (7,700+ → 2,776 lines across 12 focused controller modules) — zero extra npm dependencies, holding the 20-module analysis ceiling.
+
+### Figure Composer 2.0 Live Recipes (v7.2-A)
+- **Live Camera Recipes & Batch Re-Render (`figure-grid.ts`, `FigureGridSection.tsx`, `commands/v5-analysis.ts`, `figure-grid.test.ts`, `smoke-v5.mjs`)**: attaches live camera/scene recipes to 3D figure slots (`serializeFigureRecipe`, `restoreSlotView`, `rerenderAllSlots`), supports JSON recipe import/export, 1-click slot view restoration, and batch re-rendering of all 3D slots after style/lighting tweaks (`fig [recipe|restore|rerender]`).
+
+### WebGL2 Instanced Cylinder Impostor for Sticks & Ball-and-Stick (v7.2-B)
+- **GLSL3 Analytical Ray-Cylinder Impostors (`impostor-shader.ts`, `engine-picking.ts`, `engine.ts`, `StatusBar.tsx`, `commands.ts`, `v7-perf.test.ts`, `smoke-v5.mjs`)**: implements `createCylinderImpostorMesh`, `pickCylinderImpostorRay`, and `shouldUseCylinderImpostor` using `InstancedBufferGeometry` + GLSL ES 3.00 analytical ray-cylinder intersection with two-tone half-bond coloring, exact `gl_FragDepth`, view-space clip-plane sync, analytical ray picking, and live `StatusBar` telemetry alongside Sphere Impostors.
+
+### `engine.ts` 12-Submodule Architectural Decomposition (v7.2-C)
+- **9-Cut Progressive Modularization (`engine.ts`, `engine-*.ts`, `smoke-v5.mjs`)**: trims `src/lib/molecular/engine.ts` from 7,700+ lines to **2,776 lines** by extracting 12 cohesive controllers with strict TypeScript host-context interfaces and full `dispose()` lifecycle hygiene: `engine-map-layer.ts` (density maps & progressive MC), `engine-picking.ts` (ray/box/impostor picking), `engine-capture.ts` (GTAO/Outline composer, HD PNG & `rayRender`), `engine-overlays.ts` (3D analysis overlays & membrane slab), `engine-compute.ts` (H-bond & SASA/ΔSASA Web Workers), `engine-recorder.ts` (WebM MediaRecorder), `engine-gizmo.ts` (top-right 3D axis gizmo), `engine-perf.ts` (auto-perf watchdog & dynamic LOD), `engine-camera.ts` (camera presets, Catmull-Rom paths & rock animation), `engine-ensemble.ts` (NMR ensemble playback), `engine-structure-ops.ts` (symmetry mates, unit cell & superposition), and `engine-annotations.ts` (selection/preview highlight shaders, 3D labels, measurements & pick markers).
+
 ## [7.1.0] — 2026-12-25
 
 Upgrades MolVision's large-complex and large-volume rendering pipeline from standalone engines to **live production WebGL2 & background Web Worker execution** — zero extra npm dependencies, zero UI bloat (holding the 20-module ceiling): wires **WebGL2 Instanced Sphere Impostors** into live `spacefill`/`vdw` rendering with analytical ray picking & `StatusBar` telemetry, connects **Progressive Async Marching Cubes** to live density-map contours, and offloads Marching Cubes into a **true background Web Worker with resident volume caching and `Transferable ArrayBuffer` zero-copy return**.
