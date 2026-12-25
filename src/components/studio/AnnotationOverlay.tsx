@@ -3,7 +3,7 @@
 // 3D→2D 空间投影评审便签悬浮徽章层 + 评审导览模式顶部悬浮条
 import { useEffect, useState } from 'react'
 import * as THREE from 'three'
-import { CheckCircle2, ChevronLeft, ChevronRight, Download, Lock, MapPin, X } from 'lucide-react'
+import { CheckCircle2, ChevronLeft, ChevronRight, Download, Lock, MapPin, ShieldCheck, X } from 'lucide-react'
 import { engineRef } from '@/lib/molecular/store'
 import { useAnnotationStore, type AnnotationCategory } from '@/lib/molecular/annotations'
 import { useDeliveryStore, type SignOffDecision } from '@/lib/molecular/delivery-bundle'
@@ -42,6 +42,7 @@ export function AnnotationOverlay() {
   const stepPin = useAnnotationStore((s) => s.stepPin)
   const authorName = useAnnotationStore((s) => s.authorName)
   const readOnlyReview = useDeliveryStore((s) => s.readOnlyReview)
+  const offlineWatermark = useDeliveryStore((s) => s.offlineWatermark)
   const lastSignOff = useDeliveryStore((s) => s.lastSignOff)
   const setReadOnlyReview = useDeliveryStore((s) => s.setReadOnlyReview)
   const submitSignOff = useDeliveryStore((s) => s.submitSignOff)
@@ -252,6 +253,48 @@ export function AnnotationOverlay() {
             </span>
           </button>
         ))}
+
+      {/* v7.4 离线只读审阅水印徽章（仅导入只读 V2 离线包时展示，pointer-events-none 不遮挡 3D 交互） */}
+      {readOnlyReview && offlineWatermark && (
+        <div
+          aria-label="Offline read-only watermark"
+          className="pointer-events-none absolute bottom-3 left-3 z-20 flex select-none items-center gap-2 rounded-lg border border-teal-500/35 bg-white/80 px-2.5 py-1.5 text-[10px] text-slate-800 shadow-sm backdrop-blur-md dark:border-teal-400/30 dark:bg-slate-950/75 dark:text-slate-100"
+        >
+          <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+          <div className="flex flex-col leading-tight">
+            <div className="flex items-center gap-1.5">
+              <span className="font-mono text-[9.5px] font-bold tracking-wide text-teal-700 dark:text-teal-300">
+                {t({ zh: '离线只读审阅', en: 'OFFLINE READ-ONLY' })}
+              </span>
+              {offlineWatermark.encrypted && (
+                <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1 py-0.2 font-mono text-[8.5px] font-semibold text-amber-700 dark:text-amber-300">
+                  <Lock className="h-2.5 w-2.5" />
+                  AES-GCM
+                </span>
+              )}
+              {offlineWatermark.label && (
+                <span className="max-w-[140px] truncate rounded bg-slate-500/15 px-1 py-0.2 font-mono text-[8.5px] font-medium text-slate-700 dark:text-slate-200">
+                  {offlineWatermark.label}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 text-[9px] text-slate-600 dark:text-slate-400">
+              <span className="max-w-[180px] truncate font-medium">{offlineWatermark.title}</span>
+              <span>·</span>
+              <span className="font-mono">{offlineWatermark.createdAt.slice(0, 10)}</span>
+              {offlineWatermark.structureCount > 0 && (
+                <>
+                  <span>·</span>
+                  <span className="font-mono">
+                    {offlineWatermark.structureCount} {t({ zh: '结构', en: 'struct' })}
+                    {offlineWatermark.hasOfflineMap ? (offlineWatermark.roiCropped ? ' + ROI Map' : ' + Map') : ''}
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

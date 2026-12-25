@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import * as THREE from 'three'
 import type { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { EngineCameraController } from '../engine-camera'
-import { collectVisiblePickables, pickAtomAtNdc, pickAtomsInRect, type PickableStructureView } from '../engine-picking'
+import { buildMeshTriangleBvh, BVH_TRIANGLE_THRESHOLD, collectVisiblePickables, getGeometryTriangleCount, getOrBuildMeshBvh, pickAtomAtNdc, pickAtomsInRect, raycastMeshWithBvh, type PickableStructureView } from '../engine-picking'
 import { cloneGroupShallowUserData, EngineStructureOpsController } from '../engine-structure-ops'
 import { disposeSelectionOverlay, EngineAnnotationController, type AnnotationViewRef } from '../engine-annotations'
 import { benchmarkMemoryChurn, buildBenchmarkMarkdown, evaluateBenchmarkGate, generateSyntheticComplex, summarizeFrameSamples } from '../perf-benchmark'
@@ -271,5 +271,84 @@ describe('MolVision v7.3-Phase3 engine submodules behavioral tests', () => {
     })
     expect(md).toContain('20× Load/Dispose Memory Guard')
     expect(md).toContain('PASS')
+  })
+
+  test('MeshTriangleBvh matches Three.js raycast on transformed indexed & non-indexed meshes, prunes >90% triangles, and accelerates pickAtomAtNdc', () => {
+    // 64×48 SphereGeometry = ~6016 triangles (> BVH_TRIANGLE_THRESHOLD=2000)
+    const indexedGeo = new THREE.SphereGeometry(2.5, 64, 48)
+    expect(getGeometryTriangleCount(indexedGeo)).toBeGreaterThanOrEqual(BVH_TRIANGLE_THRESHOLD)
+
+    const mat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })
+    const indexedMesh = new THREE.Mesh(indexedGeo, mat)
+    indexedMesh.position.set(3, -1.5, -2)
+    indexedMesh.rotation.set(0.35, -0.5, 0.2)
+    indexedMesh.scale.set(1.2, 0.85, 1.1)
+    indexedMesh.updateMatrixWorld()
+
+    const bvh1 = getOrBuildMeshBvh(indexedGeo)
+    expect(bvh1).not.toBeNull()
+    // WeakMap 缓存命中应返回同一实例
+    expect(getOrBuildMeshBvh(indexedGeo)).toBe(bvh1)
+
+    const ray = new THREE.Ray(new THREE.Vector3(3, -1.5, 20), new THREE.Vector3(0, 0, -1))
+    const refRaycaster = new THREE.Raycaster(ray.origin.clone(), ray.direction.clone())
+    const refHits = refRaycaster.intersectObject(indexedMesh, false)
+    expect(refHits.length).toBeGreaterThan(0)
+
+    const bvhHit = raycastMeshWithBvh(indexedMesh, ray, bvh1!)
+    expect(bvhHit).not.toBeNull()
+    expect(bvhHit!.distance).toBeCloseTo(refHits[0].distance, 3)
+    expect(bvhHit!.point.distanceTo(refHits[0].point)).toBeLessThan(1e-3)
+    // 空间裁剪效率：命中射线仅需检测 <10% 三角面
+    expect(bvhHit!.trianglesTested).toBeLessThan(bvh1!.triangleCount * 0.1)
+
+    // 偏离包围盒的未命中射线应在根节点直接裁剪
+    const missRay = new THREE.Ray(new THREE.Vector3(50, 50, 20), new THREE.Vector3(0, 0, -1))
+    expect(raycastMeshWithBvh(indexedMesh, missRay, bvh1!)).toBeNull()
+
+    // 非索引几何体（如 Marching Cubes 输出）同样精确命中
+    const nonIndexedGeo = indexedGeo.toNonIndexed()
+    const nonIndexedMesh = new THREE.Mesh(nonIndexedGeo, mat)
+    nonIndexedMesh.position.copy(indexedMesh.position)
+    nonIndexedMesh.rotation.copy(indexedMesh.rotation)
+    nonIndexedMesh.scale.copy(indexedMesh.scale)
+    nonIndexedMesh.updateMatrixWorld()
+    const bvhNonIdx = buildMeshTriangleBvh(nonIndexedGeo)
+    expect(bvhNonIdx).not.toBeNull()
+    const nonIdxHit = raycastMeshWithBvh(nonIndexedMesh, ray, bvhNonIdx!)
+    expect(nonIdxHit).not.toBeNull()
+    expect(nonIdxHit!.distance).toBeCloseTo(refHits[0].distance, 3)
+    expect(nonIdxHit!.trianglesTested).toBeLessThan(bvhNonIdx!.triangleCount * 0.1)
+
+    // 端到端 pickAtomAtNdc：高面数 Cartoon 网格走 BVH 路径并精确映射残基 CA 原子
+    const struct = makeTestStructure()
+    const posCount = indexedGeo.getAttribute('position').count
+    const resAttrArr = new Float32Array(posCount)
+    resAttrArr.fill(2)
+    indexedGeo.setAttribute('aResIdx', new THREE.BufferAttribute(resAttrArr, 1))
+    const cartoonMesh = new THREE.Mesh(indexedGeo, mat)
+    cartoonMesh.position.set(0, 0, 0)
+    cartoonMesh.updateMatrixWorld()
+
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 200)
+    camera.position.set(0, 0, 20)
+    camera.lookAt(0, 0, 0)
+    camera.updateMatrixWorld()
+    camera.updateProjectionMatrix()
+
+    const ndcHit = pickAtomAtNdc(
+      [{ obj: cartoonMesh, pick: { mesh: cartoonMesh, kind: 'cartoon', resAttr: 'aResIdx' }, structureId: 's_bvh' }],
+      new THREE.Raycaster(),
+      camera,
+      new THREE.Vector2(0, 0),
+      () => struct,
+    )
+    expect(ndcHit).not.toBeNull()
+    expect(ndcHit?.structureId).toBe('s_bvh')
+    expect(ndcHit?.residueIdx).toBe(2)
+
+    indexedGeo.dispose()
+    nonIndexedGeo.dispose()
+    mat.dispose()
   })
 })

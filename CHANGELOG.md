@@ -2,6 +2,16 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [7.4.0] — 2026-12-25
+
+Delivers **Zero-Dependency Triangle BVH Picking Acceleration** for high-poly surfaces/cartoons and the **≤15 MB Encrypted Offline 3D Review Bundle (`MolVisionDeliveryV2`)** — zero extra npm dependencies, holding the 20-module analysis ceiling: adds flat-`TypedArray` BVH raycasting (>90% triangle pruning) with `WeakMap` auto-GC caching, ROI sub-volume Uint8 density quantization ($\le 0.06\sigma$ step) + native Web Streams Gzip compression + optional Web Crypto `PBKDF2-SHA256`/`AES-GCM-256` encryption, an unobtrusive offline read-only viewport watermark badge, and full CLI support (`delivery export` / `review deliver-v2` / `delivery status`).
+
+### High-Poly Surface/Cartoon BVH Picking Acceleration (v7.4-A)
+- **Zero-Dependency Flat-TypedArray Triangle BVH (`engine-picking.ts`, `engine-submodules.test.ts`, `smoke-v5.mjs`)**: builds a flat-buffer midpoint BVH (`bounds`, `leftOrStart`, `rightChild`, `leafCount`, `triOrder`; `BVH_TRIANGLE_THRESHOLD = 2000`, `BVH_LEAF_MAX_TRIS = 16`, `BVH_MAX_DEPTH = 28`) lazily cached per `BufferGeometry` via `WeakMap` (auto-GC on `geo.dispose()`). Traverses nearest-child-first with a 64-slot `Int32Array` stack, Kay–Kajiya slab AABB pruning, and double-sided Möller–Trumbore intersection supporting arbitrary translation, rotation, and non-uniform scaling across indexed & non-indexed meshes (>90% triangle pruning in unit tests).
+
+### ≤15 MB Offline 3D Review Bundle V2 & AES-GCM Encryption (v7.4-B)
+- **ROI Sub-Volume Uint8 Quantization + Native Gzip + Web Crypto AES-GCM-256 (`delivery-bundle.ts`, `ReviewSection.tsx`, `AnnotationOverlay.tsx`, `commands/v5-analysis.ts`, `delivery-bundle.test.ts`, `smoke-v5.mjs`)**: embeds PDB/mmCIF coordinates (`textRegistry`), crops active Cryo-EM/X-ray density maps around 3D pin/selection anchors ($12\text{ \AA}$ default padding via `orthoMatrix(cell).oi`), quantizes $[-3\sigma, +12\sigma]$ to `Uint8Array` ($\le 0.06\sigma$ step) with automatic voxel-cap striding, compresses via native `CompressionStream('gzip')` under a hard `15 MB` budget (with 1-pass auto-stride retry), and supports optional `PBKDF2-SHA256` (210k iterations) + `AES-GCM-256` (`MV2E` binary header) encryption with inline password export/unlock UI, dual-theme bottom-left offline read-only watermark badge, and CLI commands (`delivery export [pass=...] [watermark=...] [radius=...] [nomap]`, `review deliver-v2`, `delivery status`).
+
 ## [7.3.0] — 2026-12-25
 
 Delivers the **Zero-Wait First Frame & Background Geometry Pipeline** — zero extra npm dependencies, holding the 20-module analysis ceiling: offloads heavy **Gaussian Molecular Surface & large-complex Cartoon/Putty** mesh construction to a dedicated **Web Worker with `Transferable ArrayBuffer` zero-copy return**, mounts **instant `<2ms` Cα/P backbone-trace & strided Sphere-Impostor envelope first-frame previews** with a narrow-subscribed `StatusBar` pulse badge, and locks in **behavioral unit tests across core `engine-*.ts` submodules plus a 20× load/dispose VRAM leak guard**.

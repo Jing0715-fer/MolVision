@@ -27,7 +27,7 @@ import {
 } from '@/lib/molecular/annotations'
 import { useAutoQcStore, type AutoQcProfile } from '@/lib/molecular/auto-qc'
 import type { OodWarningCode, QcRegimeInput } from '@/lib/molecular/qc-calibration'
-import { buildDeliveryBundle, useDeliveryStore } from '@/lib/molecular/delivery-bundle'
+import { buildDeliveryBundle, isEncryptedDeliveryV2, isGzipBytes, packOfflineDeliveryV2, useDeliveryStore } from '@/lib/molecular/delivery-bundle'
 import { copyReviewShareLinkToClipboard } from '@/lib/molecular/share-link'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
@@ -79,6 +79,11 @@ export function ReviewSection() {
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({})
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
   const [aiPolishing, setAiPolishing] = useState(false)
+  const [offlineExportOpen, setOfflineExportOpen] = useState(false)
+  const [exportPassphrase, setExportPassphrase] = useState('')
+  const [exportWatermark, setExportWatermark] = useState('')
+  const [pendingEncryptedBuf, setPendingEncryptedBuf] = useState<Uint8Array | null>(null)
+  const [unlockPassphrase, setUnlockPassphrase] = useState('')
   const importRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -179,10 +184,100 @@ export function ReviewSection() {
     setStatusMsg(t({ zh: '已导出只读 3D 审阅交付包（含 Auto-QC / Diff / 3D 便签）', en: 'Exported read-only 3D delivery bundle (Auto-QC / Diff / Pins)' }))
   }
 
+  const handleExportOfflineV2 = async () => {
+    const packed = await packOfflineDeliveryV2({
+      readOnly: true,
+      passphrase: exportPassphrase.trim() || undefined,
+      watermarkLabel: exportWatermark.trim() || undefined,
+    })
+    setOpen(true)
+    if (!packed.ok) {
+      setStatusMsg(packed.error)
+      return
+    }
+    const copy = new Uint8Array(packed.bytes.byteLength)
+    copy.set(packed.bytes)
+    const blob = new Blob([copy], { type: packed.stats.encrypted ? 'application/octet-stream' : 'application/gzip' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = packed.stats.encrypted
+      ? `molvision-delivery-${new Date().toISOString().slice(0, 10)}.molvision-delivery.enc.gz`
+      : `molvision-delivery-${new Date().toISOString().slice(0, 10)}.molvision-delivery.gz`
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 5000)
+    const mb = (packed.stats.compressedBytes / (1024 * 1024)).toFixed(2)
+    setOfflineExportOpen(false)
+    setExportPassphrase('')
+    setStatusMsg(
+      t({
+        zh: `已导出离线 3D 审阅包 V2（${mb} MB${packed.stats.encrypted ? ' · AES-GCM 已加密' : ''}，${packed.bundle.embeddedStructures.length} 个结构${packed.bundle.densityMap ? ' + ROI 量化密度图' : ''}）`,
+        en: `Exported offline 3D review bundle V2 (${mb} MB${packed.stats.encrypted ? ' · AES-GCM encrypted' : ''}, ${packed.bundle.embeddedStructures.length} structures${packed.bundle.densityMap ? ' + ROI quantized map' : ''})`,
+      }),
+    )
+  }
+
+  const handleDecryptPendingV2 = async () => {
+    if (!pendingEncryptedBuf || !unlockPassphrase.trim()) return
+    const v2Res = await useDeliveryStore.getState().importDeliveryV2(pendingEncryptedBuf, { passphrase: unlockPassphrase })
+    setOpen(true)
+    if (v2Res.ok) {
+      setPendingEncryptedBuf(null)
+      setUnlockPassphrase('')
+      setStatusMsg(
+        t({
+          zh: `已解密导入离线审阅包 V2（${v2Res.structureCount ?? 0} 个结构，${v2Res.pinCount ?? 0} 条便签${v2Res.mapRestored ? '，已还原 ROI 密度图' : ''}）`,
+          en: `Decrypted & imported offline bundle V2 (${v2Res.structureCount ?? 0} structures, ${v2Res.pinCount ?? 0} pins${v2Res.mapRestored ? ', ROI map restored' : ''})`,
+        }),
+      )
+    } else {
+      setStatusMsg(v2Res.error ?? t({ zh: '口令错误或文件已损坏', en: 'Invalid passphrase or corrupted bundle' }))
+    }
+  }
+
   const handleImport = async (file: File) => {
-    const text = await file.text()
-    // 自动识别 .molvision-delivery.json 与传统 .molvision-review.json
+    const buf = new Uint8Array(await file.arrayBuffer())
+    // 自动识别 V2 加密包（MV2E）或 Gzip 离线审阅包（.molvision-delivery.gz）
+    if (isEncryptedDeliveryV2(buf)) {
+      setPendingEncryptedBuf(buf)
+      setUnlockPassphrase('')
+      setOpen(true)
+      setStatusMsg(t({ zh: '检测到 AES-GCM 加密离线审阅包，请输入口令解密', en: 'Encrypted AES-GCM offline bundle detected — enter passphrase to unlock' }))
+      return
+    }
+    if (isGzipBytes(buf) || file.name.endsWith('.gz')) {
+      const v2Res = await useDeliveryStore.getState().importDeliveryV2(buf)
+      setOpen(true)
+      if (!v2Res.ok && v2Res.needsPassphrase) {
+        setPendingEncryptedBuf(buf)
+        setUnlockPassphrase('')
+      }
+      setStatusMsg(
+        v2Res.ok
+          ? t({
+              zh: `已导入离线审阅包 V2（${v2Res.structureCount ?? 0} 个结构，${v2Res.pinCount ?? 0} 条便签${v2Res.mapRestored ? '，已还原 ROI 密度图' : ''}）`,
+              en: `Imported offline bundle V2 (${v2Res.structureCount ?? 0} structures, ${v2Res.pinCount ?? 0} pins${v2Res.mapRestored ? ', ROI map restored' : ''})`,
+            })
+          : (v2Res.error ?? 'Import V2 failed'),
+      )
+      return
+    }
+    const text = new TextDecoder().decode(buf)
+    // 自动识别 .molvision-delivery.json（V1 / V2）与传统 .molvision-review.json
     if (text.includes('"molvision-delivery"')) {
+      if (/"version"\s*:\s*2\b/.test(text)) {
+        const v2Res = await useDeliveryStore.getState().importDeliveryV2(text)
+        setOpen(true)
+        setStatusMsg(
+          v2Res.ok
+            ? t({
+                zh: `已导入离线审阅包 V2（${v2Res.structureCount ?? 0} 个结构，${v2Res.pinCount ?? 0} 条便签${v2Res.mapRestored ? '，已还原 ROI 密度图' : ''}）`,
+                en: `Imported offline bundle V2 (${v2Res.structureCount ?? 0} structures, ${v2Res.pinCount ?? 0} pins${v2Res.mapRestored ? ', ROI map restored' : ''})`,
+              })
+            : (v2Res.error ?? 'Import V2 failed'),
+        )
+        return
+      }
       const dRes = useDeliveryStore.getState().importDeliveryJson(text)
       setOpen(true)
       setStatusMsg(dRes.ok
@@ -246,7 +341,7 @@ export function ReviewSection() {
           <input
             ref={importRef}
             type="file"
-            accept=".json"
+            accept=".json,.gz"
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0]
@@ -303,15 +398,26 @@ export function ReviewSection() {
           <button
             type="button"
             onClick={handleExportDelivery}
-            title={t({ zh: '一键导出只读 3D 审阅交付包 (.molvision-delivery.json)', en: 'Export read-only 3D delivery bundle (.molvision-delivery.json)' })}
+            title={t({ zh: '导出轻量 V1 交付包 (.molvision-delivery.json)', en: 'Export lightweight V1 delivery bundle (.molvision-delivery.json)' })}
             className="rounded border border-teal-500/40 bg-teal-500/10 px-1.5 py-0.5 text-[9px] font-medium text-teal-700 hover:bg-teal-500/20 dark:text-teal-300"
           >
             {t({ zh: '交付包', en: 'Deliver' })}
           </button>
           <button
             type="button"
+            onClick={() => {
+              setOpen(true)
+              setOfflineExportOpen((v) => !v)
+            }}
+            title={t({ zh: '导出 ≤15 MB 离线 3D 审阅包 V2（支持可选 AES-GCM 口令加密与只读水印）', en: 'Export ≤15 MB offline 3D review bundle V2 (optional AES-GCM encryption & read-only watermark)' })}
+            className="rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[9px] font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+          >
+            {t({ zh: '离线包', en: 'Offline' })}
+          </button>
+          <button
+            type="button"
             onClick={() => importRef.current?.click()}
-            title={t({ zh: '导入评审包或交付包 (.molvision-review.json / .molvision-delivery.json)', en: 'Import review or delivery bundle' })}
+            title={t({ zh: '导入评审包、交付包或 V2 离线包 (.json / .molvision-delivery.gz)', en: 'Import review, delivery, or V2 offline bundle (.json / .gz)' })}
             className="rounded border border-border/60 p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
           >
             <Upload className="h-3 w-3" />
@@ -331,6 +437,80 @@ export function ReviewSection() {
 
       {open && (
         <div className="mt-2.5 space-y-2">
+          {/* v7.4 离线 3D 审阅包 V2 导出选项栏（可选 AES-GCM 口令加密 + 自定义只读水印标签） */}
+          {offlineExportOpen && (
+            <div className="space-y-1.5 rounded-md border border-sky-500/35 bg-sky-500/5 p-2">
+              <div className="flex items-center justify-between text-[9.5px] font-medium text-sky-700 dark:text-sky-300">
+                <span>{t({ zh: '导出离线 3D 审阅包 V2（≤15 MB）', en: 'Export Offline 3D Bundle V2 (≤15 MB)' })}</span>
+                <button
+                  type="button"
+                  onClick={() => setOfflineExportOpen(false)}
+                  className="text-[9px] text-muted-foreground hover:text-foreground"
+                >
+                  {t({ zh: '收起', en: 'Hide' })}
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <input
+                  type="password"
+                  value={exportPassphrase}
+                  onChange={(e) => setExportPassphrase(e.target.value)}
+                  placeholder={t({ zh: '可选 AES-GCM 加密口令', en: 'Optional AES-GCM passphrase' })}
+                  className="rounded border border-border/60 bg-background px-1.5 py-1 text-[10px] outline-none focus:border-sky-500"
+                />
+                <input
+                  type="text"
+                  value={exportWatermark}
+                  onChange={(e) => setExportWatermark(e.target.value)}
+                  placeholder={t({ zh: '可选只读水印标签（如课题组）', en: 'Optional watermark tag' })}
+                  className="rounded border border-border/60 bg-background px-1.5 py-1 text-[10px] outline-none focus:border-sky-500"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleExportOfflineV2()}
+                className="w-full rounded bg-sky-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-sky-500"
+              >
+                {exportPassphrase.trim()
+                  ? t({ zh: '加密并导出 .molvision-delivery.enc.gz', en: 'Encrypt & Export .molvision-delivery.enc.gz' })
+                  : t({ zh: '导出 .molvision-delivery.gz', en: 'Export .molvision-delivery.gz' })}
+              </button>
+            </div>
+          )}
+
+          {/* v7.4 加密离线包口令解锁栏 */}
+          {pendingEncryptedBuf && (
+            <div className="space-y-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 p-2">
+              <div className="text-[9.5px] font-medium text-amber-800 dark:text-amber-300">
+                {t({ zh: '输入口令以解密 AES-GCM 离线审阅包', en: 'Enter passphrase to decrypt AES-GCM offline bundle' })}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="password"
+                  value={unlockPassphrase}
+                  onChange={(e) => setUnlockPassphrase(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') void handleDecryptPendingV2() }}
+                  placeholder={t({ zh: '解密口令', en: 'Passphrase' })}
+                  className="flex-1 rounded border border-border/60 bg-background px-1.5 py-1 text-[10px] outline-none focus:border-amber-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleDecryptPendingV2()}
+                  className="rounded bg-amber-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-amber-500"
+                >
+                  {t({ zh: '解密导入', en: 'Decrypt' })}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setPendingEncryptedBuf(null); setUnlockPassphrase('') }}
+                  className="rounded border border-border/60 px-1.5 py-1 text-[10px] text-muted-foreground hover:text-foreground"
+                >
+                  {t({ zh: '取消', en: 'Cancel' })}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* v6.1 确定性 Auto-QC 预检栏（Top-5 Draft 证据钉，不自动签核） */}
           <div className="space-y-1 rounded-md border border-border/60 bg-muted/20 p-2">
             <div className="flex items-center justify-between gap-1">

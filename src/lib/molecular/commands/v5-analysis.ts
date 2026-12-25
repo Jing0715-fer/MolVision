@@ -18,7 +18,7 @@ import { analyzeWaterAndMetals, useWaterMetalStore } from '../water-metal'
 import { generateDemoDockingPoses, useDockingStore } from '../docking'
 import { analyzeGlycans, useGlycanStore } from '../glycans'
 import { useAnnotationStore } from '../annotations'
-import { buildDeliveryBundle, useDeliveryStore } from '../delivery-bundle'
+import { buildDeliveryBundle, DELIVERY_V2_MAX_BYTES, packOfflineDeliveryV2, useDeliveryStore } from '../delivery-bundle'
 import { useQScoreStore } from '../qscore'
 import { buildSarCsv, useSarWorkbenchStore } from '../sar-workbench'
 import { useAutoQcStore, type AutoQcProfile } from '../auto-qc'
@@ -50,8 +50,103 @@ import { getWorkspacePresetDef, parseWorkspacePreset, useWorkspacePresetStore } 
 import { useMapFilterStore, type MapFilterMode } from '../map-filter'
 import type { CommandContext } from './types'
 
+/** 解析 delivery / review deliver-v2 命令行选项（pass= / watermark= / radius= / nomap） */
+export function parseDeliveryV2CliArgs(tokens: readonly string[]): {
+  passphrase?: string
+  watermarkLabel?: string
+  roiRadiusA?: number
+  includeMap: boolean
+} {
+  let passphrase: string | undefined
+  let watermarkLabel: string | undefined
+  let roiRadiusA: number | undefined
+  let includeMap = true
+  for (const raw of tokens) {
+    const t = raw.trim()
+    if (!t) continue
+    const low = t.toLowerCase()
+    if (low === 'nomap' || low === '--no-map') {
+      includeMap = false
+      continue
+    }
+    const eq = t.indexOf('=')
+    if (eq <= 0) continue
+    const k = t.slice(0, eq).toLowerCase()
+    const v = t.slice(eq + 1).trim()
+    if (!v) continue
+    if (k === 'pass' || k === 'passphrase' || k === 'key') passphrase = v
+    else if (k === 'watermark' || k === 'label' || k === 'tag') watermarkLabel = v
+    else if (k === 'radius' || k === 'roi') {
+      const n = Number(v)
+      if (Number.isFinite(n) && n > 0 && n <= 120) roiRadiusA = n
+    }
+  }
+  return { passphrase, watermarkLabel, roiRadiusA, includeMap }
+}
+
+function downloadBinaryFile(filename: string, bytes: Uint8Array, mime: string) {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return
+  const copy = new Uint8Array(bytes.byteLength)
+  copy.set(bytes)
+  const blob = new Blob([copy], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 5000)
+}
+
+function formatDeliveryStatusText(): string {
+  const d = useDeliveryStore.getState()
+  const pins = useAnnotationStore.getState().annotations
+  const openCnt = pins.filter((p) => p.status === 'open').length
+  const wm = d.offlineWatermark
+  const sign = d.lastSignOff
+  const budgetMb = Math.round(DELIVERY_V2_MAX_BYTES / (1024 * 1024))
+  return tt({
+    zh: `交付状态：只读=${d.readOnlyReview ? '开' : '关'} · 离线水印=${wm ? `${wm.title}${wm.encrypted ? ' [AES-GCM]' : ''}${wm.label ? ` (${wm.label})` : ''}` : '无'} · 签收=${sign ? `${sign.decision} (${sign.reviewer})` : '未签收'} · 便签=${openCnt}/${pins.length} · V2 预算上限=${budgetMb} MB`,
+    en: `Delivery status: readOnly=${d.readOnlyReview ? 'on' : 'off'} · offlineWatermark=${wm ? `${wm.title}${wm.encrypted ? ' [AES-GCM]' : ''}${wm.label ? ` (${wm.label})` : ''}` : 'none'} · signOff=${sign ? `${sign.decision} (${sign.reviewer})` : 'pending'} · pins=${openCnt}/${pins.length} · V2 budget=${budgetMb} MB`,
+  })
+}
+
+function runDeliveryV2ExportCli(optionTokens: readonly string[], ok: (msg: string) => void) {
+  const parsed = parseDeliveryV2CliArgs(optionTokens)
+  ok(tt({
+    zh: `正在打包 ≤15 MB 离线 3D 审阅包 V2${parsed.passphrase ? '（AES-GCM 加密）' : ''}…`,
+    en: `Packing ≤15 MB offline 3D review bundle V2${parsed.passphrase ? ' (AES-GCM encrypted)' : ''}…`,
+  }))
+  void packOfflineDeliveryV2({
+    readOnly: true,
+    passphrase: parsed.passphrase,
+    watermarkLabel: parsed.watermarkLabel,
+    roiRadiusA: parsed.roiRadiusA,
+    includeMap: parsed.includeMap,
+  }).then((packed) => {
+    const appendLog = useMolStore.getState().appendLog
+    if (!packed.ok) {
+      appendLog('err', packed.error)
+      return
+    }
+    const date = new Date().toISOString().slice(0, 10)
+    const filename = packed.stats.encrypted
+      ? `molvision-delivery-${date}.molvision-delivery.enc.gz`
+      : `molvision-delivery-${date}.molvision-delivery.gz`
+    downloadBinaryFile(filename, packed.bytes, packed.stats.encrypted ? 'application/octet-stream' : 'application/gzip')
+    const mb = (packed.stats.compressedBytes / (1024 * 1024)).toFixed(2)
+    const ratioPct = Math.round((1 - packed.stats.compressionRatio) * 100)
+    appendLog(
+      'out',
+      tt({
+        zh: `已导出离线 3D 审阅包 V2：${filename}（${mb} MB，压缩率 -${ratioPct}%${packed.stats.encrypted ? ' · AES-GCM 已加密' : ''}，${packed.bundle.embeddedStructures.length} 个结构${packed.bundle.densityMap ? ' + ROI 量化密度图' : ''}）`,
+        en: `Exported offline 3D bundle V2: ${filename} (${mb} MB, -${ratioPct}%${packed.stats.encrypted ? ' · AES-GCM encrypted' : ''}, ${packed.bundle.embeddedStructures.length} structures${packed.bundle.densityMap ? ' + ROI quantized map' : ''})`,
+      }),
+    )
+  })
+}
+
 /**
- * 尝试分发并执行 v5.2–v5.9 领域命令；若命中则返回 true，否则返回 false 交由主路由器继续处理。
+ * 尝试分发并执行 v5.2–v7.4 领域命令；若命中则返回 true，否则返回 false 交由主路由器继续处理。
  */
 export function tryRunV5AnalysisCommand(ctx: CommandContext): boolean {
   const { cmd, parts, input, ok, err, store: s } = ctx
@@ -366,6 +461,14 @@ export function tryRunV5AnalysisCommand(ctx: CommandContext): boolean {
       }))
       return true
     }
+    if (arg1 === 'deliver-v2' || arg1 === 'offline') {
+      runDeliveryV2ExportCli(parts.slice(2), ok)
+      return true
+    }
+    if (arg1 === 'status') {
+      ok(formatDeliveryStatusText())
+      return true
+    }
     if (arg1 === 'readonly') {
       const enable = arg2 !== 'off'
       useDeliveryStore.getState().setReadOnlyReview(enable)
@@ -395,9 +498,32 @@ export function tryRunV5AnalysisCommand(ctx: CommandContext): boolean {
     }
     const openCnt = aStore.annotations.filter((a) => a.status === 'open').length
     ok(tt({
-      zh: `当前共 ${aStore.annotations.length} 条 3D 评审便签（待解决 ${openCnt} 条）· 可用 pin <内容> | review tour|share|remap|export|hide|show|clear`,
-      en: `${aStore.annotations.length} 3D review pins (${openCnt} open) · use pin <note> | review tour|share|remap|export|hide|show|clear`,
+      zh: `当前共 ${aStore.annotations.length} 条 3D 评审便签（待解决 ${openCnt} 条）· 可用 pin <内容> | review tour|share|deliver|deliver-v2|status|readonly|remap|export|hide|show|clear`,
+      en: `${aStore.annotations.length} 3D review pins (${openCnt} open) · use pin <note> | review tour|share|deliver|deliver-v2|status|readonly|remap|export|hide|show|clear`,
     }))
+    return true
+  }
+
+  if (cmd === 'delivery') {
+    const arg1 = (parts[1] ?? '').toLowerCase()
+    if (arg1 === 'export' || arg1 === 'v2' || arg1 === 'offline') {
+      runDeliveryV2ExportCli(parts.slice(2), ok)
+      return true
+    }
+    if (arg1 === 'v1') {
+      const bundle = buildDeliveryBundle({ readOnly: true })
+      downloadTextFile(
+        `molvision-delivery-${new Date().toISOString().slice(0, 10)}.molvision-delivery.json`,
+        JSON.stringify(bundle, null, 2),
+        'application/json;charset=utf-8',
+      )
+      ok(tt({
+        zh: `已导出 V1 轻量交付包（${bundle.annotations.length} 条便签）`,
+        en: `Exported V1 lightweight delivery bundle (${bundle.annotations.length} pins)`,
+      }))
+      return true
+    }
+    ok(formatDeliveryStatusText())
     return true
   }
 

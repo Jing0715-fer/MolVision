@@ -193,7 +193,11 @@ assert(engineTs.includes('new EngineEnsembleController('), 'engine.ts delegates 
 assert(engineTs.includes('new EngineStructureOpsController('), 'engine.ts delegates symmetry, unit cell & superposition to EngineStructureOpsController')
 assert(engineTs.includes('new EngineAnnotationController('), 'engine.ts delegates selection highlight, labels & measurements to EngineAnnotationController')
 const pickingTs = read('src/lib/molecular/engine-picking.ts') || ''
-assert(pickingTs.includes('pickSphereImpostorRay('), 'engine-picking.ts resolves WebGL2 Sphere Impostor analytical hits')
+assert(pickingTs.includes('pickSphereImpostorRay(') && pickingTs.includes('buildMeshTriangleBvh') && pickingTs.includes('raycastMeshWithBvh'), 'engine-picking.ts resolves Impostor analytical hits & high-poly BVH raycasts')
+const deliveryTs = read('src/lib/molecular/delivery-bundle.ts') || ''
+assert(deliveryTs.includes('cropAndQuantizeDensityMap') && deliveryTs.includes('packOfflineDeliveryV2') && deliveryTs.includes('unpackOfflineDeliveryV2') && deliveryTs.includes('encryptDeliveryPayload') && deliveryTs.includes('decryptDeliveryPayload'), 'delivery-bundle.ts supports V2 <=15MB ROI Uint8 quantized, Gzip & AES-GCM encrypted offline review bundles')
+const annotOverlayTsx = read('src/components/studio/AnnotationOverlay.tsx') || ''
+assert(annotOverlayTsx.includes('offlineWatermark') && annotOverlayTsx.includes('AES-GCM'), 'AnnotationOverlay.tsx renders offline read-only watermark badge with AES-GCM indicator')
 const captureTs = read('src/lib/molecular/engine-capture.ts') || ''
 assert(captureTs.includes('rayRender(') && captureTs.includes('renderMainFrame('), 'engine-capture.ts owns GTAO/Edge composer & rayRender pipeline')
 const overlaysCtrlTs = read('src/lib/molecular/engine-overlays.ts') || ''
