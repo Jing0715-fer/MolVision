@@ -2,6 +2,14 @@
 
 All notable changes to **MolVision** are documented in this file.
 
+## [7.6.0] — 2026-12-25
+
+Delivers the **Zero-Upload Local Structure Catalog** (`local-catalog.ts`, `LocalCatalogCard.tsx`, `StructuresPanel.tsx`, `commands/v5-analysis.ts`) — zero extra npm dependencies, holding the 20-module analysis ceiling: recursively scans local PDB / mmCIF / MRC folders via the **File System Access API** (with `<input webkitdirectory>` non-Chromium fallback) using fast header-only sniffing (title, method, resolution, chains, non-solvent ligands, first-model atom counts, and 1024-byte MRC dims/voxel size), supports instant multi-facet filtering & sorting, and enables 1-click batch loading into **3D Viewport**, **RMSD Matrix**, **MedChem SAR**, or **3D Revision Diff**.
+
+### Zero-Upload Local Structure Catalog (v7.6 Phase 1 & Phase 2)
+- **Fast Header Sniffers & Local Catalog Store (`local-catalog.ts`, `local-catalog.test.ts`)**: adds pure-TS `sniffPdbHeader`, `sniffCifHeader` (multi-line titles, `_em_3d_reconstruction.resolution` / `_refine.ls_d_res_high` precedence, first-model `_atom_site` scan), `sniffMrcHeader` (1024-byte little/big-endian header parsing), `filterAndSortCatalog`, `collectCatalogFacets`, and `useLocalCatalogStore` (depth-bounded recursive directory indexing, hidden/temp file exclusion, `indexFileList` fallback, 8-item selection cap, and downstream `loadSelected('viewport' | 'rmsd' | 'sar' | 'diff')` workflow dispatch).
+- **Structures Panel UI, `catalog` CLI & Regression Fix (`LocalCatalogCard.tsx`, `StructuresPanel.tsx`, `commands/v5-analysis.ts`, `smoke-v5.mjs`, `engine-submodules.test.ts`)**: mounts collapsible dual-theme `zh`/`en` `<LocalCatalogCard />` in `StructuresPanel` (empty & active states) with search, kind/resolution/sort controls, clickable ligand facet chips, and batch Load/RMSD/SAR/Diff bar; adds `catalog [status|filter|ligand|res|sort|reset|clear]` CLI commands and smoke guards; aligns `EngineCameraController` method calls in `engine-submodules.test.ts` (`animateCameraTo` / `isFlying` / `cancelAnimations`).
+
 ## [7.5.0] — 2026-12-25
 
 Delivers **Local Refinement Folder Live Watch** powered by the native **File System Access API** — zero extra npm dependencies, holding the 20-module analysis ceiling: monitors local Phenix / Coot / CryoSPARC refinement output folders in read-only mode, guards against partial writes with a two-sample stability state machine, automatically triggers `Base → Head` **3D Revision Diff + Auto-QC Delta**, enforces sliding-window VRAM eviction, and exposes a narrow-subscribed `StatusBar` pulse badge, Review panel controls, and `watch` CLI commands.

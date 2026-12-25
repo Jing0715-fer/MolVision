@@ -14,6 +14,7 @@ import { useI18n, tt, loc, type DualText } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { SectionTitle } from '../LeftPanel'
 import { ObjectActionBar } from '../ObjectActionBar'
+import { LocalCatalogCard } from './LocalCatalogCard'
 import { Badge } from '@/components/ui/badge'
 import { Slider } from '@/components/ui/slider'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -220,15 +221,18 @@ export function StructuresPanel() {
 
   if (!structures.length) {
     return (
-      <div className="flex flex-col items-center gap-3 px-4 py-10 text-center">
-        <Boxes className="h-8 w-8 text-muted-foreground/40" />
-        <p className="text-xs text-muted-foreground">{t({ zh: '暂无结构。点击顶部「加载结构」或拖入文件。', en: 'No structures yet. Use “Load structure” at the top, or drop files here.' })}</p>
-        <button
-          onClick={() => setUi({ loadOpen: true })}
-          className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground"
-        >
-          {t({ zh: '加载结构', en: 'Load structure' })}
-        </button>
+      <div className="pb-4">
+        <div className="flex flex-col items-center gap-3 px-4 py-8 text-center">
+          <Boxes className="h-8 w-8 text-muted-foreground/40" />
+          <p className="text-xs text-muted-foreground">{t({ zh: '暂无结构。点击顶部「加载结构」或拖入文件。', en: 'No structures yet. Use “Load structure” at the top, or drop files here.' })}</p>
+          <button
+            onClick={() => setUi({ loadOpen: true })}
+            className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground"
+          >
+            {t({ zh: '加载结构', en: 'Load structure' })}
+          </button>
+        </div>
+        <LocalCatalogCard />
       </div>
     )
   }
@@ -881,6 +885,9 @@ export function StructuresPanel() {
           </>
         )
       })()}
+
+      {/* v7.6 纯本地零上传资产目录索引卡片 */}
+      <LocalCatalogCard />
 
       {/* 快捷画布与渲染（填补左侧栏下半区视觉留白，高频参数免切标签页直达） */}
       <SectionTitle right={

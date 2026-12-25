@@ -20,6 +20,7 @@ import { analyzeGlycans, useGlycanStore } from '../glycans'
 import { useAnnotationStore } from '../annotations'
 import { buildDeliveryBundle, DELIVERY_V2_MAX_BYTES, packOfflineDeliveryV2, useDeliveryStore } from '../delivery-bundle'
 import { useRefinementWatchStore } from '../refinement-watch'
+import { collectCatalogFacets, filterAndSortCatalog, useLocalCatalogStore, type CatalogSortBy } from '../local-catalog'
 import { useQScoreStore } from '../qscore'
 import { buildSarCsv, useSarWorkbenchStore } from '../sar-workbench'
 import { useAutoQcStore, type AutoQcProfile } from '../auto-qc'
@@ -1149,6 +1150,99 @@ export function tryRunV5AnalysisCommand(ctx: CommandContext): boolean {
     ok(tt({
       zh: `多面板组图器：${spec.labelZh}（已填 ${filled}/${spec.slotCount} 格）· 可用 fig layout|snap|jump|rerender|chart|recipe|export|clear`,
       en: `Figure Composer: ${spec.labelEn} (${filled}/${spec.slotCount} filled) · use fig layout|snap|jump|rerender|chart|recipe|export|clear`,
+    }))
+    return true
+  }
+
+  if (cmd === 'catalog') {
+    const sub = (parts[1] ?? 'status').toLowerCase()
+    const st = useLocalCatalogStore.getState()
+
+    if (sub === 'clear') {
+      st.clearCatalog()
+      ok(tt({ zh: '已清空本地结构库目录索引', en: 'Cleared Local Structure Catalog index' }))
+      return true
+    }
+
+    if (sub === 'reset') {
+      st.resetFilter()
+      ok(tt({ zh: `已重置本地结构库筛选（共 ${st.entries.length} 项）`, en: `Reset catalog filters (${st.entries.length} entries)` }))
+      return true
+    }
+
+    if (sub === 'filter' || sub === 'search') {
+      const query = parts.slice(2).join(' ').trim()
+      st.setFilter({ query })
+      const matched = filterAndSortCatalog(useLocalCatalogStore.getState().entries, useLocalCatalogStore.getState().filter)
+      ok(tt({
+        zh: query ? `结构库筛选 "${query}"：匹配 ${matched.length}/${st.entries.length} 项` : `已清空结构库关键词筛选（${matched.length} 项）`,
+        en: query ? `Catalog filter "${query}": ${matched.length}/${st.entries.length} match(es)` : `Cleared catalog query (${matched.length} entries)`,
+      }))
+      return true
+    }
+
+    if (sub === 'ligand' || sub === 'lig') {
+      const raw = (parts[2] ?? '').trim()
+      const lig = raw.toLowerCase() === 'off' || raw.toLowerCase() === 'all' ? '' : raw.toUpperCase()
+      st.setFilter({ ligand: lig })
+      const matched = filterAndSortCatalog(useLocalCatalogStore.getState().entries, useLocalCatalogStore.getState().filter)
+      ok(tt({
+        zh: lig ? `结构库按配体 ${lig} 筛选：匹配 ${matched.length} 项` : `已清除配体筛选（${matched.length} 项）`,
+        en: lig ? `Catalog ligand filter ${lig}: ${matched.length} match(es)` : `Cleared ligand filter (${matched.length} entries)`,
+      }))
+      return true
+    }
+
+    if (sub === 'res' || sub === 'resolution') {
+      const raw = (parts[2] ?? '').trim().toLowerCase()
+      if (!raw || raw === 'off' || raw === 'all') {
+        st.setFilter({ maxResolution: null })
+        const matched = filterAndSortCatalog(useLocalCatalogStore.getState().entries, useLocalCatalogStore.getState().filter)
+        ok(tt({ zh: `已清除分辨率上限筛选（${matched.length} 项）`, en: `Cleared resolution ceiling (${matched.length} entries)` }))
+        return true
+      }
+      const val = Number(raw)
+      if (!Number.isFinite(val) || val <= 0 || val > 50) {
+        err(tt({ zh: '用法：catalog res <0.5-50 Å | off>', en: 'Usage: catalog res <0.5-50 Å | off>' }))
+        return true
+      }
+      st.setFilter({ maxResolution: val })
+      const matched = filterAndSortCatalog(useLocalCatalogStore.getState().entries, useLocalCatalogStore.getState().filter)
+      ok(tt({
+        zh: `结构库分辨率上限设为 ≤${val} Å：匹配 ${matched.length} 项`,
+        en: `Catalog resolution ceiling set to ≤${val} Å: ${matched.length} match(es)`,
+      }))
+      return true
+    }
+
+    if (sub === 'sort') {
+      const key = (parts[2] ?? '').toLowerCase()
+      const map: Record<string, CatalogSortBy> = {
+        name: 'name',
+        res: 'resolution',
+        resolution: 'resolution',
+        mtime: 'mtime',
+        recent: 'mtime',
+        atoms: 'atoms',
+        size: 'size',
+      }
+      const sortBy = map[key]
+      if (!sortBy) {
+        err(tt({ zh: '用法：catalog sort name|res|mtime|atoms|size', en: 'Usage: catalog sort name|res|mtime|atoms|size' }))
+        return true
+      }
+      const sortDir = sortBy === 'name' || sortBy === 'resolution' ? 'asc' : 'desc'
+      st.setFilter({ sortBy, sortDir })
+      ok(tt({ zh: `结构库排序已切换为 ${sortBy} (${sortDir})`, en: `Catalog sort set to ${sortBy} (${sortDir})` }))
+      return true
+    }
+
+    const facets = collectCatalogFacets(st.entries)
+    const matched = filterAndSortCatalog(st.entries, st.filter)
+    const topLigs = facets.ligands.slice(0, 4).map((l) => `${l.id}(${l.count})`).join(', ')
+    ok(tt({
+      zh: `本地结构库：${st.dirName ? `目录=${st.dirName}` : '未索引'} · 条目=${matched.length}/${st.entries.length}（${facets.structureCount} 结构 / ${facets.mapCount} 密度图）${topLigs ? ` · 配体=${topLigs}` : ''} · 用法：catalog filter|ligand|res|sort|reset|clear`,
+      en: `Local Catalog: ${st.dirName ? `dir=${st.dirName}` : 'idle'} · entries=${matched.length}/${st.entries.length} (${facets.structureCount} struct / ${facets.mapCount} map)${topLigs ? ` · ligands=${topLigs}` : ''} · use catalog filter|ligand|res|sort|reset|clear`,
     }))
     return true
   }

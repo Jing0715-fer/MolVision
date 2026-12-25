@@ -32,9 +32,9 @@ describe('MolVision v7.3-Phase3 engine submodules behavioral tests', () => {
       getControls: () => controls,
       getSettings: () => null,
       getMembraneBox: () => null,
-      syncOrthoPose: () => { syncCount++ },
+      syncOrthoPose: () => {},
       updateOrthoFrustum: () => {},
-      syncOrbitFrame: () => {},
+      syncOrbitFrame: () => { syncCount++ },
       updateOrbitClampDynamic: () => {},
       maybeExemptOrbit: () => {},
     })
@@ -44,7 +44,7 @@ describe('MolVision v7.3-Phase3 engine submodules behavioral tests', () => {
     expect(snap.target).toEqual([0, 0, 0])
     expect(snap.fov).toBe(45)
 
-    ctrl.applyCameraState({ pos: [10, 20, 30], target: [1, 2, 3], up: [0, 1, 0], fov: 35, ortho: false })
+    ctrl.setCameraState({ pos: [10, 20, 30], target: [1, 2, 3], up: [0, 1, 0], fov: 35, ortho: false })
     expect(camera.position.x).toBeCloseTo(10, 5)
     expect(camera.position.y).toBeCloseTo(20, 5)
     expect(controls.target.z).toBeCloseTo(3, 5)
@@ -52,18 +52,18 @@ describe('MolVision v7.3-Phase3 engine submodules behavioral tests', () => {
     expect(syncCount).toBeGreaterThan(0)
 
     // 书签飞行动画：启动 → 中途插值 → 完成
-    ctrl.animateToView({ pos: [0, 0, 100], target: [0, 0, 0], up: [0, 1, 0], fov: 50 }, 400)
-    expect(ctrl.hasActiveAnimation()).toBe(true)
+    ctrl.animateCameraTo({ pos: [0, 0, 100], target: [0, 0, 0], up: [0, 1, 0], fov: 50 }, 400)
+    expect(ctrl.isFlying).toBe(true)
     const t0 = performance.now()
-    ctrl.stepAnimations(t0 + 200, 0.016, false, 1)
+    ctrl.stepAnimations(t0 + 200, 0.016)
     expect(camera.position.z).toBeGreaterThan(30)
     expect(camera.position.z).toBeLessThan(100)
-    ctrl.stepAnimations(t0 + 600, 0.016, false, 1)
+    ctrl.stepAnimations(t0 + 600, 0.016)
     expect(camera.position.z).toBeCloseTo(100, 4)
-    expect(ctrl.hasActiveAnimation()).toBe(false)
+    expect(ctrl.isFlying).toBe(false)
 
     // Catmull-Rom 多关键帧巡航路径 + 用户打断计数
-    ctrl.animateCameraPath(
+    const started = ctrl.animateCameraPath(
       [
         { pos: [0, 0, 40], target: [0, 0, 0], up: [0, 1, 0], fov: 45 },
         { pos: [40, 0, 0], target: [0, 0, 0], up: [0, 1, 0], fov: 45 },
@@ -71,11 +71,12 @@ describe('MolVision v7.3-Phase3 engine submodules behavioral tests', () => {
       ],
       [300, 300],
     )
-    expect(ctrl.getCameraPathState()).not.toBeNull()
-    const cancelsBefore = ctrl.getCamAnimCancelCount()
-    ctrl.cancelCameraAnimation()
-    expect(ctrl.getCamAnimCancelCount()).toBe(cancelsBefore + 1)
-    expect(ctrl.hasActiveAnimation()).toBe(false)
+    expect(started).toBe(true)
+    expect(ctrl.isFlying).toBe(true)
+    const cancelsBefore = ctrl.cancelCount
+    ctrl.cancelAnimations(true)
+    expect(ctrl.cancelCount).toBe(cancelsBefore + 1)
+    expect(ctrl.isFlying).toBe(false)
   })
 
   test('engine-picking filters hidden reps, resolves Sphere & Cylinder Impostor analytical hits, and picks atoms in screen rect', () => {

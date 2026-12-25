@@ -202,6 +202,10 @@ const refWatchTs = read('src/lib/molecular/refinement-watch.ts') || ''
 assert(refWatchTs.includes('advanceStabilityState') && refWatchTs.includes('computeRefinementDelta') && refWatchTs.includes('useRefinementWatchStore'), 'refinement-watch.ts provides live refinement folder watch, two-sample debounce & Auto-QC delta')
 const statusBarTsx = read('src/components/studio/StatusBar.tsx') || ''
 assert(statusBarTsx.includes('RefinementWatchBadge'), 'StatusBar.tsx renders narrow-subscribed RefinementWatchBadge')
+const localCatalogTs = read('src/lib/molecular/local-catalog.ts') || ''
+assert(localCatalogTs.includes('sniffPdbHeader') && localCatalogTs.includes('sniffCifHeader') && localCatalogTs.includes('sniffMrcHeader') && localCatalogTs.includes('useLocalCatalogStore'), 'local-catalog.ts provides zero-upload PDB/mmCIF/MRC header sniffing & local catalog store')
+const structuresPanelTsx = read('src/components/studio/panels/StructuresPanel.tsx') || ''
+assert(structuresPanelTsx.includes('LocalCatalogCard'), 'StructuresPanel.tsx mounts LocalCatalogCard without expanding 20-module analysis ceiling')
 const captureTs = read('src/lib/molecular/engine-capture.ts') || ''
 assert(captureTs.includes('rayRender(') && captureTs.includes('renderMainFrame('), 'engine-capture.ts owns GTAO/Edge composer & rayRender pipeline')
 const overlaysCtrlTs = read('src/lib/molecular/engine-overlays.ts') || ''
