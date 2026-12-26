@@ -4,6 +4,7 @@
 import { create } from 'zustand'
 import { dataRegistry, engineRef, useMolStore } from './store'
 import { useEnsembleStore } from './ensemble-store'
+import { setMapLook } from './map-load'
 import { buildTrajectorySvg, useTrajectoryStore } from './trajectory-analysis'
 import { computeLigand2DPlot } from './ligand-2d'
 import { getCachedPae, renderPaeHeatmapDataUrl } from './pae'
@@ -43,6 +44,10 @@ export interface FigureMapRecipe {
   iso: number
   isoNeg?: number
   visible?: boolean
+  mode?: 'surface' | 'mesh' | 'both'
+  opacity?: number
+  dualContour?: boolean
+  outerIso?: number
 }
 
 export interface FigureViewportRecipe {
@@ -536,6 +541,10 @@ export const useFigureGridStore = create<FigureGridStoreState>((set, get) => ({
               iso: mapInfo.iso,
               ...(typeof mapInfo.isoNeg === 'number' ? { isoNeg: mapInfo.isoNeg } : {}),
               visible: mapInfo.visible,
+              mode: mapInfo.mode,
+              opacity: mapInfo.opacity,
+              dualContour: mapInfo.dualContour,
+              outerIso: mapInfo.outerIso,
             },
           }
         : {}),
@@ -566,6 +575,17 @@ export const useFigureGridStore = create<FigureGridStoreState>((set, get) => ({
     const eng = engineRef.current
     if (!eng) return { ok: false, error: '3D 视口尚未就绪' }
     eng.setCameraState(slot.recipe.camera)
+    if (slot.recipe.map && eng.getMapInfo?.()) {
+      setMapLook({
+        iso: slot.recipe.map.iso,
+        ...(typeof slot.recipe.map.isoNeg === 'number' ? { isoNeg: slot.recipe.map.isoNeg } : {}),
+        ...(typeof slot.recipe.map.visible === 'boolean' ? { visible: slot.recipe.map.visible } : {}),
+        ...(slot.recipe.map.mode ? { mode: slot.recipe.map.mode } : {}),
+        ...(typeof slot.recipe.map.opacity === 'number' ? { opacity: slot.recipe.map.opacity } : {}),
+        ...(typeof slot.recipe.map.dualContour === 'boolean' ? { dualContour: slot.recipe.map.dualContour } : {}),
+        ...(typeof slot.recipe.map.outerIso === 'number' ? { outerIso: slot.recipe.map.outerIso } : {}),
+      })
+    }
     if (typeof slot.recipe.ensembleFrame === 'number') {
       const st = useMolStore.getState()
       const active = st.structures.find((x) => x.id === st.activeId) ?? st.structures[0]
@@ -587,6 +607,18 @@ export const useFigureGridStore = create<FigureGridStoreState>((set, get) => ({
     const active = st.structures.find((x) => x.id === st.activeId) ?? st.structures[0]
     const ens = useEnsembleStore.getState()
     const prevCam = eng.getCameraState()
+    const prevMapInfo = eng.getMapInfo?.() ?? null
+    const prevMap = prevMapInfo
+      ? {
+          iso: prevMapInfo.iso,
+          isoNeg: prevMapInfo.isoNeg,
+          visible: prevMapInfo.visible,
+          mode: prevMapInfo.mode,
+          opacity: prevMapInfo.opacity,
+          dualContour: prevMapInfo.dualContour,
+          outerIso: prevMapInfo.outerIso,
+        }
+      : null
     const prevFrame = ens.frame
     const prevEnsId = ens.structureId
 
@@ -602,6 +634,17 @@ export const useFigureGridStore = create<FigureGridStoreState>((set, get) => ({
             continue
           }
           eng.setCameraState(sl.recipe.camera)
+          if (sl.recipe.map && prevMap) {
+            setMapLook({
+              iso: sl.recipe.map.iso,
+              ...(typeof sl.recipe.map.isoNeg === 'number' ? { isoNeg: sl.recipe.map.isoNeg } : {}),
+              ...(typeof sl.recipe.map.visible === 'boolean' ? { visible: sl.recipe.map.visible } : {}),
+              ...(sl.recipe.map.mode ? { mode: sl.recipe.map.mode } : {}),
+              ...(typeof sl.recipe.map.opacity === 'number' ? { opacity: sl.recipe.map.opacity } : {}),
+              ...(typeof sl.recipe.map.dualContour === 'boolean' ? { dualContour: sl.recipe.map.dualContour } : {}),
+              ...(typeof sl.recipe.map.outerIso === 'number' ? { outerIso: sl.recipe.map.outerIso } : {}),
+            })
+          }
           let frameTag: string | undefined
           if (typeof sl.recipe.ensembleFrame === 'number' && active && ens.structureId === active.id && ens.total > 1) {
             const clamped = Math.max(0, Math.min(sl.recipe.ensembleFrame, ens.total - 1))
@@ -648,6 +691,9 @@ export const useFigureGridStore = create<FigureGridStoreState>((set, get) => ({
       }
     } finally {
       eng.setCameraState(prevCam)
+      if (prevMap && eng.getMapInfo?.()) {
+        setMapLook(prevMap)
+      }
       if (prevEnsId && ens.total > 1) {
         eng.setEnsembleFrame(prevEnsId, prevFrame)
       }

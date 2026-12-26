@@ -301,6 +301,26 @@ export class MolEngine {
     syncOrbitFrame: () => this.syncOrbitFrame(),
     updateOrbitClampDynamic: () => this.updateOrbitClampDynamic(),
     maybeExemptOrbit: (px, py, pz, tx, ty, tz) => this.maybeExemptOrbit(px, py, pz, tx, ty, tz),
+    setOrthoMode: (wantOrtho: boolean) => {
+      if (wantOrtho && this.activeCamera !== this.orthoCamera) {
+        this.orthoCamera.position.copy(this.camera.position)
+        this.orthoCamera.quaternion.copy(this.camera.quaternion)
+        this.orthoCamera.up.copy(this.camera.up)
+        this.orthoCamera.zoom = 1
+        this.updateOrthoFrustum()
+        this.activeCamera = this.orthoCamera
+        this.controls.object = this.orthoCamera
+      } else if (!wantOrtho && this.activeCamera !== this.camera) {
+        this.camera.position.copy(this.orthoCamera.position)
+        this.camera.quaternion.copy(this.orthoCamera.quaternion)
+        this.camera.up.copy(this.orthoCamera.up)
+        this.activeCamera = this.camera
+        this.controls.object = this.camera
+      }
+      if (this.settings) {
+        this.settings = { ...this.settings, ortho: wantOrtho }
+      }
+    },
   })
   private lastTickT = 0
   private ro: ResizeObserver

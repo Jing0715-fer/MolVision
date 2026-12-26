@@ -68,6 +68,8 @@ export interface CameraHostContext {
   syncOrbitFrame: () => void
   updateOrbitClampDynamic: () => void
   maybeExemptOrbit: (px: number, py: number, pz: number, tx: number, ty: number, tz: number) => void
+  /** v7.7：同步切换透视/正交相机激活态，确保 setCameraState 后紧跟的同步 capture() 命中目标投影 */
+  setOrthoMode?: (ortho: boolean) => void
 }
 
 export interface CameraStateSnapshot {
@@ -490,17 +492,25 @@ export class EngineCameraController {
   setCameraState(s: { pos?: number[]; target?: number[]; up?: number[]; fov?: number; ortho?: boolean }): void {
     this.camAnim = null
     this.camPath = null
+    const settingsBefore = this.host.getSettings()
+    const orthoChanged = typeof s.ortho === 'boolean' && settingsBefore !== null && s.ortho !== settingsBefore.ortho
+    if (typeof s.ortho === 'boolean') {
+      // v7.7：先同步切换引擎激活相机，再写入位姿与视锥，确保紧随的同步 capture() 命中目标投影
+      this.host.setOrthoMode?.(s.ortho)
+    }
     const camera = this.host.getCamera()
     const orthoCamera = this.host.getOrthoCamera()
     const activeCamera = this.host.getActiveCamera()
     const controls = this.host.getControls()
-    const settings = this.host.getSettings()
 
-    if (Array.isArray(s.pos) && s.pos.length === 3) activeCamera.position.fromArray(s.pos)
+    if (Array.isArray(s.pos) && s.pos.length === 3) {
+      camera.position.fromArray(s.pos)
+      orthoCamera.position.fromArray(s.pos)
+    }
     if (Array.isArray(s.target) && s.target.length === 3) controls.target.fromArray(s.target)
     if (Array.isArray(s.up) && s.up.length === 3) {
-      activeCamera.up.fromArray(s.up).normalize()
-      orthoCamera.up.copy(activeCamera.up)
+      camera.up.fromArray(s.up).normalize()
+      orthoCamera.up.copy(camera.up)
     }
     this.host.syncOrbitFrame()
     if (typeof s.fov === 'number' && s.fov > 5 && s.fov < 120) {
@@ -515,8 +525,10 @@ export class EngineCameraController {
     if (activeCamera === orthoCamera) {
       this.syncCameraPeer()
       this.host.updateOrthoFrustum()
+    } else {
+      orthoCamera.quaternion.copy(camera.quaternion)
     }
-    if (typeof s.ortho === 'boolean' && settings && s.ortho !== settings.ortho) {
+    if (orthoChanged && typeof s.ortho === 'boolean') {
       useMolStore.getState().updateSettings({ ortho: s.ortho })
     }
   }

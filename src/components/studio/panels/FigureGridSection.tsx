@@ -4,17 +4,23 @@
 // 支持 4 套期刊预设网格（2×2 / 1+2 / 1×3 / 2×1）、多 3D 视口快照入槽、复用 3DVA/LigPlot/PAE 图谱与 300 DPI PNG / SVG 导出
 import { useRef, useState } from 'react'
 import {
+  AlertTriangle,
   ArrowLeftRight,
   Camera,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   Crosshair,
   Download,
   FileJson,
   LayoutGrid,
   LineChart,
+  Lock,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
+  Table2,
   Trash2,
   Upload,
 } from 'lucide-react'
@@ -27,6 +33,12 @@ import {
   useFigureGridStore,
   type FigureGridLayoutId,
 } from '@/lib/molecular/figure-grid'
+import {
+  buildMethodsParameterTable,
+  shortHash,
+  useReproLockStore,
+  type MethodsTableFormat,
+} from '@/lib/molecular/repro-lock'
 import { useTrajectoryStore } from '@/lib/molecular/trajectory-analysis'
 import { downloadTextFile } from '@/lib/molecular/agent/workflow-export'
 import { useI18n } from '@/i18n'
@@ -60,10 +72,19 @@ export function FigureGridSection() {
   const autoFillTrajectoryKeyframes = useFigureGridStore((s) => s.autoFillTrajectoryKeyframes)
 
   const trajReport = useTrajectoryStore((s) => s.report)
+  const lockBusy = useReproLockStore((s) => s.busy)
+  const lastLock = useReproLockStore((s) => s.lastLock)
+  const lastVerify = useReproLockStore((s) => s.lastVerify)
+  const methodsFormat = useReproLockStore((s) => s.methodsFormat)
+  const setMethodsFormat = useReproLockStore((s) => s.setMethodsFormat)
+  const captureLock = useReproLockStore((s) => s.captureLock)
+  const importAndApplyLock = useReproLockStore((s) => s.importAndApplyLock)
   const recipeInputRef = useRef<HTMLInputElement | null>(null)
+  const lockInputRef = useRef<HTMLInputElement | null>(null)
 
   const [open, setOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
+  const [showVerifyDetails, setShowVerifyDetails] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
 
   const spec = FIGURE_GRID_LAYOUTS[layout]
@@ -127,6 +148,79 @@ export function FigureGridSection() {
       )
     } catch {
       setMsg(t({ zh: '读取配方文件失败', en: 'Failed to read recipe file' }))
+    }
+  }
+
+  const handleExportReproLock = async () => {
+    try {
+      const lock = await captureLock({ title })
+      const date = lock.createdAt.slice(0, 10)
+      downloadTextFile(
+        `molvision-repro-${date}.mvlock.json`,
+        JSON.stringify(lock, null, 2),
+        'application/json;charset=utf-8',
+      )
+      setMsg(
+        t({
+          zh: `已导出确定性复现锁 .mvlock.json（SHA-256 ${shortHash(lock.lockDigestSha256)} · ${lock.structures.length} 结构）`,
+          en: `Exported .mvlock.json (SHA-256 ${shortHash(lock.lockDigestSha256)} · ${lock.structures.length} structure(s))`,
+        }),
+      )
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : t({ zh: '生成复现锁失败', en: 'Failed to build repro lock' }))
+    }
+  }
+
+  const handleImportReproLock = async (file: File | null) => {
+    if (!file) return
+    try {
+      const text = await file.text()
+      const applied = await importAndApplyLock(text, { rerenderFigure: true })
+      if (!applied.ok) {
+        setMsg(applied.error)
+        return
+      }
+      const v = applied.result.verify
+      setShowVerifyDetails(v.status !== 'verified')
+      setMsg(
+        v.status === 'verified'
+          ? t({
+              zh: `复现锁 SHA-256 精确通过（${v.exactCount} 项一致 · 还原 ${applied.result.restoredStructures} 结构）`,
+              en: `Lock SHA-256 verified (${v.exactCount} exact · restored ${applied.result.restoredStructures} structure(s))`,
+            })
+          : t({
+              zh: `已还原参数，但检测到资产差异：一致 ${v.exactCount} / 漂移 ${v.driftedCount} / 缺失 ${v.missingCount}`,
+              en: `Parameters restored with asset warning: ${v.exactCount} exact / ${v.driftedCount} drifted / ${v.missingCount} missing`,
+            }),
+      )
+    } catch {
+      setMsg(t({ zh: '读取 .mvlock.json 文件失败', en: 'Failed to read .mvlock.json file' }))
+    }
+  }
+
+  const handleExportMethodsTable = async (mode: 'copy' | 'download') => {
+    try {
+      const lock = await captureLock({ title })
+      const tbl = buildMethodsParameterTable(lock, methodsFormat)
+      if (mode === 'copy' && typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(tbl.content)
+        setMsg(
+          t({
+            zh: `已复制 ${methodsFormat.toUpperCase()} 论文 Methods 参数表（${tbl.rowCount} 项参数）`,
+            en: `Copied ${methodsFormat.toUpperCase()} Methods table (${tbl.rowCount} parameters)`,
+          }),
+        )
+        return
+      }
+      downloadTextFile(tbl.fileName, tbl.content, tbl.mime)
+      setMsg(
+        t({
+          zh: `已导出论文 Methods 参数表：${tbl.fileName}（${tbl.rowCount} 项）`,
+          en: `Exported Methods parameter table: ${tbl.fileName} (${tbl.rowCount} rows)`,
+        }),
+      )
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : t({ zh: '生成 Methods 参数表失败', en: 'Failed to generate Methods table' }))
     }
   }
 
@@ -447,6 +541,142 @@ export function FigureGridSection() {
                 e.target.value = ''
               }}
             />
+          </div>
+
+          {/* v7.7 确定性科研复现锁 (.mvlock.json) & 论文 Methods 参数表 */}
+          <div className="space-y-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/5 p-2">
+            <div className="flex items-center justify-between gap-1">
+              <span className="flex items-center gap-1 text-[9.5px] font-semibold text-emerald-700 dark:text-emerald-300">
+                <Lock className="h-2.5 w-2.5" />
+                <span>{t({ zh: '复现锁 (.mvlock.json) & Methods 表', en: 'Repro Lock (.mvlock.json) & Methods' })}</span>
+              </span>
+              {lastVerify && (
+                <button
+                  type="button"
+                  onClick={() => setShowVerifyDetails((v) => !v)}
+                  className={cn(
+                    'flex items-center gap-0.5 rounded px-1 py-0.2 font-mono text-[8.5px] font-semibold',
+                    lastVerify.status === 'verified'
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : lastVerify.status === 'drift-warning'
+                        ? 'bg-amber-500/20 text-amber-800 dark:text-amber-300'
+                        : 'bg-rose-500/15 text-rose-700 dark:text-rose-300',
+                  )}
+                >
+                  {lastVerify.status === 'verified' ? (
+                    <ShieldCheck className="h-2.5 w-2.5" />
+                  ) : (
+                    <AlertTriangle className="h-2.5 w-2.5" />
+                  )}
+                  <span>
+                    {lastVerify.status === 'verified'
+                      ? 'SHA-256 OK'
+                      : lastVerify.status === 'drift-warning'
+                        ? `Drift (${lastVerify.driftedCount})`
+                        : `Missing (${lastVerify.missingCount})`}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                disabled={lockBusy}
+                onClick={() => void handleExportReproLock()}
+                className="flex items-center justify-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-1 text-[9.5px] font-medium text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-45 dark:text-emerald-300"
+              >
+                <Lock className="h-2.5 w-2.5" />
+                <span>{t({ zh: '导出 .mvlock', en: 'Export .mvlock' })}</span>
+              </button>
+              <button
+                type="button"
+                disabled={lockBusy}
+                onClick={() => lockInputRef.current?.click()}
+                className="flex items-center justify-center gap-1 rounded border border-border/60 bg-background/80 px-1.5 py-1 text-[9.5px] text-foreground/85 hover:border-emerald-500/40 disabled:opacity-45"
+              >
+                <Upload className="h-2.5 w-2.5" />
+                <span>{t({ zh: '校验并还原', en: 'Verify & Restore' })}</span>
+              </button>
+              <input
+                ref={lockInputRef}
+                type="file"
+                accept=".json,.mvlock.json"
+                className="hidden"
+                onChange={(e) => {
+                  void handleImportReproLock(e.target.files?.[0] ?? null)
+                  e.target.value = ''
+                }}
+              />
+            </div>
+
+            {/* Methods 参数表导出行（Markdown / LaTeX / HTML） */}
+            <div className="flex items-center gap-1 pt-0.5">
+              <Table2 className="h-3 w-3 shrink-0 text-muted-foreground" />
+              <div className="flex items-center rounded border border-border/60 bg-background p-0.5 text-[8.5px]">
+                {(['markdown', 'latex', 'html'] as MethodsTableFormat[]).map((fmt) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    onClick={() => setMethodsFormat(fmt)}
+                    className={cn(
+                      'rounded px-1.5 py-0.2 font-mono uppercase transition',
+                      methodsFormat === fmt
+                        ? 'bg-emerald-500/15 font-semibold text-emerald-700 dark:text-emerald-300'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {fmt === 'markdown' ? 'MD' : fmt === 'latex' ? 'TeX' : 'HTML'}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                disabled={lockBusy}
+                onClick={() => void handleExportMethodsTable('copy')}
+                title={t({ zh: '复制期刊 Methods 参数表到剪贴板', en: 'Copy journal Methods parameter table' })}
+                className="ml-auto flex items-center gap-0.5 rounded border border-border/60 bg-background/80 px-1.5 py-0.5 text-[9px] text-muted-foreground hover:text-foreground disabled:opacity-45"
+              >
+                <Copy className="h-2.5 w-2.5" />
+                <span>{t({ zh: '复制', en: 'Copy' })}</span>
+              </button>
+              <button
+                type="button"
+                disabled={lockBusy}
+                onClick={() => void handleExportMethodsTable('download')}
+                title={t({ zh: '下载期刊 Methods 参数表文件', en: 'Download journal Methods parameter table' })}
+                className="flex items-center gap-0.5 rounded border border-border/60 bg-background/80 px-1.5 py-0.5 text-[9px] text-muted-foreground hover:text-foreground disabled:opacity-45"
+              >
+                <Download className="h-2.5 w-2.5" />
+                <span>{t({ zh: '导出', en: 'Save' })}</span>
+              </button>
+            </div>
+
+            {showVerifyDetails && lastVerify && (
+              <div className="space-y-0.5 rounded border border-border/50 bg-background/75 p-1.5 font-mono text-[8.5px]">
+                {lastLock && (
+                  <div className="text-muted-foreground">
+                    Lock SHA-256: {shortHash(lastLock.lockDigestSha256, 16)}
+                  </div>
+                )}
+                {lastVerify.checks.map((c, idx) => (
+                  <div
+                    key={`${c.kind}-${c.name}-${idx}`}
+                    className={cn(
+                      'flex items-center gap-1',
+                      c.status === 'exact'
+                        ? 'text-emerald-700 dark:text-emerald-300'
+                        : c.status === 'drifted'
+                          ? 'text-amber-700 dark:text-amber-300'
+                          : 'text-rose-700 dark:text-rose-300',
+                    )}
+                  >
+                    {c.status === 'exact' ? <Check className="h-2.5 w-2.5 shrink-0" /> : <AlertTriangle className="h-2.5 w-2.5 shrink-0" />}
+                    <span className="truncate">{c.detail}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           {msg && <div className="text-[10px] text-violet-600 dark:text-violet-400">{msg}</div>}

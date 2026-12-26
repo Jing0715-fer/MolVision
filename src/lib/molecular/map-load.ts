@@ -793,7 +793,7 @@ export function restoreBaseMapFromDiff(): boolean {
 
 /** 密度图外观调整（面板/命令共用；差图模式 color=正峰色 negColor=负峰色，isoNeg=负峰独立 σ） */
 export function setMapLook(patch: MapLook & { zoneRadius?: number }): void {
-  engineRef.current?.setMapAppearance(patch)
+  engineRef.current?.setMapAppearance?.(patch)
   const eng = engineRef.current
   const info = eng?.getMapInfo()
   if (!info) return
