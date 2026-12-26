@@ -50,7 +50,7 @@ const COMMAND_REF = `## 命令速查（全部小写；[sel] 为可选选择表�
 分析：contacts <A> | <B> [nÅ] · interface <链A> <链B> · xcontacts <A>:<expr> | <B>:<expr>（跨结构） · sasa · bsa · xbsa · dssp（重算二级结构） · clash [off|hide|show|csv|<阈值Å>] / validate [<阈值Å>] / molprobity（全模型空间碰撞 Clashscore 3D 环标注、断链、cis-nonPro 与拉氏图 MolProbity 综合质检及 CSV 导出） · plddt / bfactor [select|hide|show|putty|csv|<阈值>]（残基级 AlphaFold pLDDT / B-factor 分布、阈值筛选、一键隐藏/恢复无序区、Putty 柔性管径与 CSV 导出） · dca [<结构名>] / rmsf [select|color|csv|clear|<阈值Å>]（双结构逐残基 ΔCα 位移与多结构/系综 Cα RMSF 构象变化分析及 color rmsd 着色） · pae [domains|color|list|interface [链A 链B]|fetch <ID>|select <N>|zoom <N>|reset] [阈值Å] [最小残基数]（AlphaFold PAE 自动划域、域分色与多链界面 ipAE 评分聚焦） · superpose <名> onto <名> [chain X to Y] · untransform [名] · membrane [厚度Å]|off（脂双层示意板：橙头基双板+灰疏水核心，沿主轴定向贴合蛋白；膜蛋白作图语境标配，膜心自动对准跨膜腰窗） · pore [封顶Å] [采样数]|off（离子通道孔道剖面：HOLE 式球拟合红/绿/蓝环带 + 收缩点半径；通道结构配 membrane 出图）
 测量：measure dist (exprA) (exprB) · measure angle (A) (B) (C) · measure dihedral (A) (B) (C) (D) · measure clear（多原子选择距离取最近原子对，角度/二面角取质心最近原子；例：measure dist (resn HEM) (within 5 of resn HEM and protein)）
 构象/媒体：morph <名> = <结构A> <结构B> [帧数] · morph multi <名> = <A> <B> <C>… [帧数]（构象插值轨迹） · ensemble play|stop|frame <n> · movie play|stop [smooth|hold] [秒 轮]（smooth=平滑巡航：关键帧间 Catmull-Rom 连续路径速度不归零，录 WebM 必用；hold=逐帧驻留经典模式） · movie smooth|hold（设默认模式） · movie edit（时间轴编排） · record start|stop（录制 WebM）
-导出/会话：save <名.pdb> [sel] · png [倍率] [transparent] · ray [宽px] [超采样] [transparent]（Ray 级静帧） · svg [宽px] [transparent] · session save|export|info
+导出/会话：save <名.pdb> [sel] · png [倍率] [transparent] · ray [宽px] [超采样] [transparent]（Ray 级静帧） · svg [宽px] [transparent] · session save|export|info · lock export|verify|methods [md|latex|html] [copy|download]（确定性复现锁 .mvlock.json 与期刊 Methods 参数表） · watch status|redline|fly [n]|coot [n|all]|cxc [n|all]|converge（精修热监听红线告警、退化残基 12Å 飞镜、Coot/ChimeraX 回跳脚本与收敛判定）
 其他：help · history · perf on|off|status · tour stop
 
 ## 选择表达式语法
@@ -289,7 +289,7 @@ const KNOWN_CMD_HEADS = new Set([
   // r105：膜与孔道（与 runner.ts AUTO_PREFIXES 同步——技能流程命令可被打捞）
   'membrane', 'lipid', 'bilayer', 'pore', 'pae',
   'clip', 'antibody', 'cdr', 'matrix', 'rmsdmatrix',
-  'pml', 'report', 'water', 'metal', 'docking', 'dock', 'glycans', 'glycan', 'pin', 'review', 'qscore', 'workspace', 'mapfilter', 'sar', 'autoqc', 'diff', 'embed', 'traj', 'fig',
+  'pml', 'report', 'water', 'metal', 'docking', 'dock', 'glycans', 'glycan', 'pin', 'review', 'qscore', 'workspace', 'mapfilter', 'sar', 'autoqc', 'diff', 'embed', 'traj', 'fig', 'lock', 'methods', 'watch', 'catalog', 'delivery',
 ])
 
 /** commands 字段兼容：数组或字符串（"set a 1; set b 2" 形式——实测 LLM 偶发用字符串） */

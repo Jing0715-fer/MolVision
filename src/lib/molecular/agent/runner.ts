@@ -44,6 +44,8 @@ const AUTO_PREFIXES = new Set([
   'morph', 'movie', 'ensemble', 'ens', 'record', 'rec',
   // 密度图与导出
   'map', 'volume', 'vol', 'save', 'png', 'ray', 'svg',
+  // v7.5–v7.7：科研复现锁、Methods 参数表、组图、精修监听与本地目录
+  'lock', 'methods', 'watch', 'fig', 'catalog', 'delivery',
   // 信息
   'help', 'history', 'perf',
   // PyMOL 数据动词（r60 移植：iterate 只读遍历；alter 限 b/q/name 属性白名单；cell 同 show cell）
@@ -80,6 +82,8 @@ export function classifyCmd(rawCmd: string): CmdClass {
   if (AUTO_PREFIXES.has(cmd)) {
     // set 的破坏面有限（渲染设置），但 session 相关键不允许经 agent 修改
     if (cmd === 'set' && /^set\s+session\b/i.test(rest)) return 'blocked'
+    // watch clear / watch stop 会清空精修历史或停止目录监听，归入需确认档
+    if (cmd === 'watch' && /^watch\s+(clear|stop|off)\b/i.test(rest)) return 'confirm'
     return 'auto'
   }
   return 'blocked'

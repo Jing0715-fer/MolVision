@@ -19,7 +19,18 @@ import { generateDemoDockingPoses, useDockingStore } from '../docking'
 import { analyzeGlycans, useGlycanStore } from '../glycans'
 import { useAnnotationStore } from '../annotations'
 import { buildDeliveryBundle, DELIVERY_V2_MAX_BYTES, packOfflineDeliveryV2, useDeliveryStore } from '../delivery-bundle'
-import { useRefinementWatchStore } from '../refinement-watch'
+import {
+  buildChimeraXRefinementScript,
+  buildCootRefinementScript,
+  useRefinementWatchStore,
+  WATCH_DEFAULT_CARVE_RADIUS_A,
+} from '../refinement-watch'
+import {
+  buildMethodsParameterTable,
+  shortHash,
+  useReproLockStore,
+  type MethodsTableFormat,
+} from '../repro-lock'
 import { collectCatalogFacets, filterAndSortCatalog, useLocalCatalogStore, type CatalogSortBy } from '../local-catalog'
 import { useQScoreStore } from '../qscore'
 import { buildSarCsv, useSarWorkbenchStore } from '../sar-workbench'
@@ -574,10 +585,207 @@ export function tryRunV5AnalysisCommand(ctx: CommandContext): boolean {
       ok(tt({ zh: `精修显存窗口保留轮数已设为 ${applied}`, en: `Refinement watch VRAM retention set to ${applied} cycles` }))
       return true
     }
+    if (arg1 === 'redline' || arg1 === 'redlines') {
+      const patch: Partial<{ maxClashDelta: number; maxRamaOutlierDelta: number; minMapFitDelta: number }> = {}
+      for (const tok of parts.slice(2)) {
+        const eq = tok.indexOf('=')
+        if (eq <= 0) continue
+        const k = tok.slice(0, eq).toLowerCase()
+        const v = Number(tok.slice(eq + 1))
+        if (!Number.isFinite(v)) continue
+        if (k === 'clash' || k === 'dclash') patch.maxClashDelta = v
+        else if (k === 'rama' || k === 'drama') patch.maxRamaOutlierDelta = v
+        else if (k === 'q' || k === 'rscc' || k === 'qscore' || k === 'mapfit') patch.minMapFitDelta = v
+      }
+      if (Object.keys(patch).length > 0) {
+        w.setRedlines(patch)
+      }
+      const rl = useRefinementWatchStore.getState().redlines
+      ok(tt({
+        zh: `精修退化红线：ΔClash > +${rl.maxClashDelta.toFixed(1)} · ΔRama > ${rl.maxRamaOutlierDelta} · ΔQ/RSCC < ${rl.minMapFitDelta.toFixed(2)}（可配置 watch redline clash=2.0 rama=0 q=-0.03）`,
+        en: `Refinement redlines: ΔClash > +${rl.maxClashDelta.toFixed(1)} · ΔRama > ${rl.maxRamaOutlierDelta} · ΔQ/RSCC < ${rl.minMapFitDelta.toFixed(2)} (set via watch redline clash=2.0 rama=0 q=-0.03)`,
+      }))
+      return true
+    }
+    if (arg1 === 'converge' || arg1 === 'convergence') {
+      const patch: Partial<{ requiredCleanCycles: number; maxCaRmsdA: number }> = {}
+      for (const tok of parts.slice(2)) {
+        const eq = tok.indexOf('=')
+        if (eq <= 0) continue
+        const k = tok.slice(0, eq).toLowerCase()
+        const v = Number(tok.slice(eq + 1))
+        if (!Number.isFinite(v)) continue
+        if (k === 'cycles' || k === 'n') patch.requiredCleanCycles = v
+        else if (k === 'rmsd' || k === 'maxrmsd') patch.maxCaRmsdA = v
+      }
+      if (Object.keys(patch).length > 0) {
+        w.setConvergenceConfig(patch)
+      }
+      const conv = useRefinementWatchStore.getState().convergence
+      ok(tt({
+        zh: `精修收敛状态：${conv.converged ? 'READY FOR DEPOSITION' : '未收敛'}（连续无退化 ${conv.cleanStreak}/${conv.requiredCleanCycles} 轮 · 阈值 RMSD ≤ ${conv.maxCaRmsdA.toFixed(2)} Å · ${conv.reason}）`,
+        en: `Refinement convergence: ${conv.converged ? 'READY FOR DEPOSITION' : 'not converged'} (clean streak ${conv.cleanStreak}/${conv.requiredCleanCycles} · RMSD ≤ ${conv.maxCaRmsdA.toFixed(2)} Å · ${conv.reason})`,
+      }))
+      return true
+    }
+    if (arg1 === 'fly' || arg1 === 'goto') {
+      const latest = w.history[0]
+      const queue = latest?.regressedQueue ?? []
+      if (queue.length === 0) {
+        err(tt({ zh: '当前精修轮次没有待飞镜的退化残基队列', en: 'No regressed residues queued in latest refinement cycle' }))
+        return true
+      }
+      const idxRaw = Number(parts[2] ?? '1')
+      const idx = Number.isFinite(idxRaw) ? Math.max(0, Math.min(queue.length - 1, Math.round(idxRaw) - 1)) : 0
+      let radius = WATCH_DEFAULT_CARVE_RADIUS_A
+      for (const tok of parts.slice(2)) {
+        const m = tok.match(/^radius=([0-9.]+)$/i)
+        if (m) {
+          const r = Number(m[1])
+          if (Number.isFinite(r) && r >= 2 && r <= 25) radius = r
+        }
+      }
+      const item = queue[idx]
+      const res = w.flyToRegressedResidue(item, { carveRadiusA: radius })
+      if (!res.ok) {
+        err(res.error ?? tt({ zh: '退化残基飞镜失败', en: 'Failed to fly to regressed residue' }))
+        return true
+      }
+      ok(tt({
+        zh: `已飞镜至退化队列 #${idx + 1}/${queue.length} ${item.label}${res.carved ? `（已自动切出 ${radius.toFixed(1)} Å 局部密度盒）` : ''}`,
+        en: `Focused regressed site #${idx + 1}/${queue.length} ${item.label}${res.carved ? ` (auto-carved ${radius.toFixed(1)} Å density box)` : ''}`,
+      }))
+      return true
+    }
+    if (arg1 === 'coot' || arg1 === 'cxc') {
+      const latest = w.history[0]
+      const queue = latest?.regressedQueue ?? []
+      if (queue.length === 0) {
+        err(tt({ zh: '当前精修轮次没有可导出的退化残基队列', en: 'No regressed residues queued for export' }))
+        return true
+      }
+      const selArg = (parts[2] ?? 'all').toLowerCase()
+      const idxNum = Number(selArg)
+      const targets =
+        selArg !== 'all' && Number.isFinite(idxNum) && idxNum >= 1 && idxNum <= queue.length
+          ? [queue[Math.round(idxNum) - 1]]
+          : queue
+      if (arg1 === 'coot') {
+        const script = buildCootRefinementScript(targets, { structureName: latest?.fileName })
+        downloadTextFile('molvision-coot-fix-queue.py', script, 'text/x-python;charset=utf-8')
+        ok(tt({
+          zh: `已导出 Coot Python 定位/精修脚本（${targets.length} 处残基 · 12.0 Å 密度半径）`,
+          en: `Exported Coot Python refinement script (${targets.length} site(s) · 12.0 Å map radius)`,
+        }))
+        return true
+      }
+      const script = buildChimeraXRefinementScript(targets, { structureName: latest?.fileName })
+      downloadTextFile('molvision-chimerax-fix-queue.cxc', script, 'text/plain;charset=utf-8')
+      ok(tt({
+        zh: `已导出 ChimeraX 跳转脚本（${targets.length} 处残基 · 12.0 Å 密度裁剪命令）`,
+        en: `Exported ChimeraX jump script (${targets.length} site(s) · 12.0 Å zone commands)`,
+      }))
+      return true
+    }
     const latest = w.history[0] ?? null
+    const conv = w.convergence
+    const alertTag = latest?.delta.hasRedlineAlert
+      ? ` · REDLINE(${latest.delta.redlineBreaches.map((b) => b.label).join(', ')})`
+      : conv.converged
+        ? ' · CONVERGED(Ready for Deposition)'
+        : ''
     ok(tt({
-      zh: `精修热监听：状态=${w.status} · 目录=${w.dirName ?? '未绑定'} · 间隔=${(w.intervalMs / 1000).toFixed(1)}s · 保留=${w.maxRetained}轮 · 历史=${w.history.length}轮${latest ? ` · 最新=${latest.fileName}` : ''}（可用 watch status|pause|resume|stop|interval <s|retain <n>|clear）`,
-      en: `Refinement watch: status=${w.status} · dir=${w.dirName ?? 'none'} · interval=${(w.intervalMs / 1000).toFixed(1)}s · retain=${w.maxRetained} · cycles=${w.history.length}${latest ? ` · latest=${latest.fileName}` : ''} (use watch status|pause|resume|stop|interval <s>|retain <n>|clear)`,
+      zh: `精修热监听：状态=${w.status} · 目录=${w.dirName ?? '未绑定'} · 间隔=${(w.intervalMs / 1000).toFixed(1)}s · 保留=${w.maxRetained}轮 · 历史=${w.history.length}轮${latest ? ` · 最新=${latest.fileName}` : ''}${alertTag}（可用 watch status|pause|resume|stop|interval <s>|retain <n>|redline|fly|coot|cxc|converge|clear）`,
+      en: `Refinement watch: status=${w.status} · dir=${w.dirName ?? 'none'} · interval=${(w.intervalMs / 1000).toFixed(1)}s · retain=${w.maxRetained} · cycles=${w.history.length}${latest ? ` · latest=${latest.fileName}` : ''}${alertTag} (use watch status|pause|resume|stop|interval <s>|retain <n>|redline|fly|coot|cxc|converge|clear)`,
+    }))
+    return true
+  }
+
+  if (cmd === 'lock' || cmd === 'methods') {
+    const sub = cmd === 'methods' ? 'methods' : (parts[1] ?? 'status').toLowerCase()
+    const lockStore = useReproLockStore.getState()
+
+    if (sub === 'export' || sub === 'save') {
+      const customName = parts[2]?.trim()
+      ok(tt({ zh: '正在计算结构与密度图 SHA-256 指纹并生成 .mvlock.json…', en: 'Computing SHA-256 fingerprints & generating .mvlock.json…' }))
+      void lockStore.captureLock().then((lock) => {
+        const fname = customName
+          ? customName.endsWith('.json')
+            ? customName
+            : `${customName}.mvlock.json`
+          : `molvision-repro-${lock.createdAt.slice(0, 10)}.mvlock.json`
+        downloadTextFile(fname, JSON.stringify(lock, null, 2), 'application/json;charset=utf-8')
+        useMolStore.getState().appendLog(
+          'out',
+          tt({
+            zh: `已导出确定性复现锁：${fname}（SHA-256 ${shortHash(lock.lockDigestSha256)} · ${lock.structures.length} 结构${lock.densityMap ? ' + 密度图' : ''}）`,
+            en: `Exported reproducibility lock: ${fname} (SHA-256 ${shortHash(lock.lockDigestSha256)} · ${lock.structures.length} structure(s)${lock.densityMap ? ' + density map' : ''})`,
+          }),
+        )
+      })
+      return true
+    }
+
+    if (sub === 'verify' || sub === 'check') {
+      if (!lockStore.lastLock) {
+        err(tt({ zh: '尚未捕获或导入 .mvlock.json（先执行 lock export 或在 Figure Composer 导入锁文件）', en: 'No active .mvlock.json loaded (run lock export or import a lock file in Figure Composer first)' }))
+        return true
+      }
+      ok(tt({ zh: '正在校验当前结构与密度图 SHA-256 指纹…', en: 'Verifying SHA-256 provenance against active .mvlock.json…' }))
+      void lockStore.verifyCurrentLock().then((rep) => {
+        if (!rep) return
+        useMolStore.getState().appendLog(
+          rep.status === 'verified' ? 'out' : 'err',
+          tt({
+            zh: `复现锁校验结果：${rep.status.toUpperCase()}（一致 ${rep.exactCount} / 漂移 ${rep.driftedCount} / 缺失 ${rep.missingCount}）`,
+            en: `Lock verify: ${rep.status.toUpperCase()} (${rep.exactCount} exact / ${rep.driftedCount} drifted / ${rep.missingCount} missing)`,
+          }),
+        )
+      })
+      return true
+    }
+
+    if (sub === 'methods' || sub === 'table') {
+      const fmtToken = (cmd === 'methods' ? parts[1] : parts[2])?.toLowerCase() ?? lockStore.methodsFormat
+      const actionToken = (cmd === 'methods' ? parts[2] : parts[3])?.toLowerCase() ?? 'download'
+      const fmt: MethodsTableFormat =
+        fmtToken === 'latex' || fmtToken === 'tex'
+          ? 'latex'
+          : fmtToken === 'html'
+            ? 'html'
+            : 'markdown'
+      lockStore.setMethodsFormat(fmt)
+      ok(tt({ zh: `正在生成 ${fmt.toUpperCase()} 期刊 Methods 参数表…`, en: `Generating ${fmt.toUpperCase()} journal Methods parameter table…` }))
+      void lockStore.captureLock().then(async (lock) => {
+        const tbl = buildMethodsParameterTable(lock, fmt)
+        if (actionToken === 'copy' && typeof navigator !== 'undefined' && navigator.clipboard) {
+          await navigator.clipboard.writeText(tbl.content)
+          useMolStore.getState().appendLog(
+            'out',
+            tt({
+              zh: `已复制 ${fmt.toUpperCase()} Methods 参数表到剪贴板（${tbl.rowCount} 项参数）`,
+              en: `Copied ${fmt.toUpperCase()} Methods table to clipboard (${tbl.rowCount} parameters)`,
+            }),
+          )
+          return
+        }
+        downloadTextFile(tbl.fileName, tbl.content, tbl.mime)
+        useMolStore.getState().appendLog(
+          'out',
+          tt({
+            zh: `已导出论文 Methods 参数表：${tbl.fileName}（${tbl.rowCount} 项参数 · Lock ${shortHash(lock.lockDigestSha256)}）`,
+            en: `Exported Methods parameter table: ${tbl.fileName} (${tbl.rowCount} rows · Lock ${shortHash(lock.lockDigestSha256)})`,
+          }),
+        )
+      })
+      return true
+    }
+
+    const st = useMolStore.getState()
+    const v = lockStore.lastVerify
+    ok(tt({
+      zh: `确定性科研复现锁：当前 ${st.structures.length} 个结构${lockStore.lastLock ? ` · 最近指纹 ${shortHash(lockStore.lastLock.lockDigestSha256)}` : ''}${v ? ` · 校验=${v.status}` : ''}（可用 lock export|verify|methods [md|latex|html] [copy|download]）`,
+      en: `Reproducibility Lock: ${st.structures.length} structure(s)${lockStore.lastLock ? ` · last digest ${shortHash(lockStore.lastLock.lockDigestSha256)}` : ''}${v ? ` · verify=${v.status}` : ''} (use lock export|verify|methods [md|latex|html] [copy|download])`,
     }))
     return true
   }

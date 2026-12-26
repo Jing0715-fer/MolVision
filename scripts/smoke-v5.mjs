@@ -238,9 +238,21 @@ assert(repWorkerTs.includes('requestSurfaceGeometryAsync') && repWorkerTs.includ
 assert(repWorkerEntry.includes('build-surface') && repWorkerEntry.includes('build-cartoon') && repWorkerEntry.includes('collectSurfaceTransfers'), 'rep-geometry.worker.ts builds surface & cartoon with Transferable ArrayBuffer return')
 assert(engineTs.includes('requestSurfaceGeometryAsync(') && engineTs.includes('requestCartoonGeometryAsync(') && engineTs.includes('buildBackboneTracePreview(') && engineTs.includes('terminateRepWorker()'), 'engine.ts wires rep-worker, first-frame previews & dispose')
 const figureGridTs = read('src/lib/molecular/figure-grid.ts') || ''
-assert(figureGridTs.includes('serializeFigureRecipe') && figureGridTs.includes('rerenderAllSlots') && figureGridTs.includes('restoreSlotView'), 'figure-grid.ts supports live camera recipes and batch re-rendering')
+assert(figureGridTs.includes('serializeFigureRecipe') && figureGridTs.includes('rerenderAllSlots') && figureGridTs.includes('restoreSlotView') && figureGridTs.includes('setMapLook'), 'figure-grid.ts supports live camera/map recipes and batch re-rendering')
+const reproLockTs = read('src/lib/molecular/repro-lock.ts') || ''
+assert(reproLockTs.includes('REPRO_LOCK_SCHEMA') && reproLockTs.includes('buildReproLock') && reproLockTs.includes('verifyReproLock') && reproLockTs.includes('applyReproLock') && reproLockTs.includes('buildMethodsParameterTable'), 'repro-lock.ts implements .mvlock.json SHA-256 lockfile & Methods table generator')
+const figureGridSectionTsx = read('src/components/studio/panels/FigureGridSection.tsx') || ''
+assert(figureGridSectionTsx.includes('useReproLockStore') && figureGridSectionTsx.includes('buildMethodsParameterTable'), 'FigureGridSection.tsx mounts .mvlock.json & Methods parameter table UI without expanding 20-module ceiling')
+assert(refWatchTs.includes('evaluateRedlineBreaches') && refWatchTs.includes('extractRegressedQueue') && refWatchTs.includes('buildCootRefinementScript') && refWatchTs.includes('buildChimeraXRefinementScript') && refWatchTs.includes('evaluateRefinementConvergence') && refWatchTs.includes('flyToRegressedResidue'), 'refinement-watch.ts implements v7.7 Refinement Action Loop (redlines, fly-to 12A carve, Coot/ChimeraX export, convergence)')
 const statusBarTs = read('src/components/studio/StatusBar.tsx') || ''
-assert(statusBarTs.includes('useImpostorStore') && statusBarTs.includes('useRepWorkerStore'), 'StatusBar.tsx displays WebGL2 Impostor & first-frame rep-worker badges')
+assert(statusBarTs.includes('useImpostorStore') && statusBarTs.includes('useRepWorkerStore') && statusBarTs.includes('hasRedlineAlert') && statusBarTs.includes('Ready for Deposition'), 'StatusBar.tsx displays Impostor, rep-worker, redline pulse & Ready-for-Deposition badges')
+const reviewSectionTsx = read('src/components/studio/panels/ReviewSection.tsx') || ''
+assert(reviewSectionTsx.includes('buildCootRefinementScript') && reviewSectionTsx.includes('buildChimeraXRefinementScript') && reviewSectionTsx.includes('flyToRegressedResidue'), 'ReviewSection.tsx mounts Refinement Action Loop fly-to queue and Coot/ChimeraX export')
+const v5CmdTs = read('src/lib/molecular/commands/v5-analysis.ts') || ''
+assert(v5CmdTs.includes("cmd === 'lock'") && v5CmdTs.includes("arg1 === 'redline'") && v5CmdTs.includes("arg1 === 'converge'"), 'v5-analysis.ts exposes lock/methods and watch Action Loop CLI commands')
+const agentRouteTs = read('src/app/api/agent/route.ts') || ''
+const agentRunnerTs = read('src/lib/molecular/agent/runner.ts') || ''
+assert(agentRouteTs.includes("'lock'") && agentRouteTs.includes("'watch'") && agentRunnerTs.includes("'lock'") && agentRunnerTs.includes("'watch'"), 'Agent route KNOWN_CMD_HEADS and runner AUTO_PREFIXES include lock & watch parity')
 const molViewerTs = read('src/components/molecular/MolViewer.tsx') || ''
 assert(molViewerTs.includes('useImpostorStore.subscribe'), 'MolViewer.tsx syncs engine on Impostor mode change')
 
