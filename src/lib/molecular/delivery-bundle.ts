@@ -310,7 +310,9 @@ export function isGzipBytes(bytes: Uint8Array): boolean {
   return bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b
 }
 
-async function readAllStreamChunks(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+const MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024
+
+async function readAllStreamChunks(stream: ReadableStream<Uint8Array>, maxBytes = MAX_DECOMPRESSED_BYTES): Promise<Uint8Array> {
   const reader = stream.getReader()
   const chunks: Uint8Array[] = []
   let total = 0
@@ -318,8 +320,12 @@ async function readAllStreamChunks(stream: ReadableStream<Uint8Array>): Promise<
     const { done, value } = await reader.read()
     if (done) break
     if (value) {
-      chunks.push(value)
       total += value.byteLength
+      if (total > maxBytes) {
+        try { await reader.cancel() } catch { /* ignore */ }
+        throw new Error(`Decompressed payload exceeds safety ceiling (${Math.round(maxBytes / 1048576)} MB)`)
+      }
+      chunks.push(value)
     }
   }
   const merged = new Uint8Array(total)
@@ -850,12 +856,15 @@ export async function unpackOfflineDeliveryV2(
     }
     if (raw.densityMap !== null && raw.densityMap !== undefined) {
       const m = raw.densityMap
+      const validDims = Array.isArray(m.dims)
+        && m.dims.length === 3
+        && m.dims.every((d) => typeof d === 'number' && Number.isInteger(d) && d > 0 && d <= 512)
+        && (m.dims[0] * m.dims[1] * m.dims[2] <= DELIVERY_V2_MAX_VOXELS)
       if (
-        !Array.isArray(m.dims) ||
-        m.dims.length !== 3 ||
+        !validDims ||
         typeof m.voxelsBase64 !== 'string' ||
-        typeof m.qMin !== 'number' ||
-        typeof m.qMax !== 'number'
+        typeof m.qMin !== 'number' || !Number.isFinite(m.qMin) ||
+        typeof m.qMax !== 'number' || !Number.isFinite(m.qMax)
       ) {
         return { ok: false, error: 'Malformed quantized densityMap in V2 delivery bundle' }
       }

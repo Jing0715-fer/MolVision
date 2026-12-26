@@ -112,19 +112,29 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: errText(locale, `未知供应商：${providerId}`, `Unknown provider: ${providerId}`) }, { status: 404 })
   }
 
-  // 凭据优先级：请求携带（临时检测，不落盘）> 存储 > 环境变量
-  const apiKey = body.apiKey?.trim() || resolveApiKey(providerId)
-  const baseURLRaw = body.baseURL?.trim() || resolveBaseURL(providerId) || ''
-  if (!apiKey) {
-    return NextResponse.json({ ok: false, error: errText(locale, `未输入 API Key（${profile.displayName}）`, `No API Key entered (${profile.displayName})`) })
-  }
+  const savedBaseURL = resolveBaseURL(providerId) || ''
+  const baseURLRaw = body.baseURL?.trim() || savedBaseURL
   if (!baseURLRaw) {
     return NextResponse.json({ ok: false, error: errText(locale, '未配置 Base URL（本地/自定义供应商需填写）', 'Base URL not configured (required for local/custom providers)') })
   }
-  // SSRF 卡点：临时传入或存量配置的 URL 统一过 sanitize（仅 http(s)、拒 userinfo/畸形；环回/私网放行——mock 联调合法）
+  // SSRF 卡点：临时传入或存量配置的 URL 统一过 sanitize（仅 http(s)、拒 userinfo/元数据/畸形）
   const san = sanitizeBaseURL(baseURLRaw)
   if (!san.ok) return NextResponse.json({ ok: false, error: errText(locale, san.zh, san.en) })
   const baseURL = san.url
+
+  // 安全隔离：若请求临时覆写了不同 origin 的 baseURL，严禁回退携带已存/环境变量 API Key（防密钥外泄）
+  const savedOrigin = (() => { try { return savedBaseURL ? new URL(savedBaseURL).origin : null } catch { return null } })()
+  const targetOrigin = (() => { try { return new URL(baseURL).origin } catch { return null } })()
+  const isOverriddenOrigin = Boolean(body.baseURL?.trim() && savedOrigin && targetOrigin && savedOrigin !== targetOrigin)
+  const apiKey = body.apiKey?.trim() || (isOverriddenOrigin ? '' : resolveApiKey(providerId))
+  if (!apiKey) {
+    return NextResponse.json({
+      ok: false,
+      error: isOverriddenOrigin
+        ? errText(locale, '更换 Base URL 源测试时须显式提供 API Key（禁止向新域名转发已存密钥）', 'Provide an explicit API Key when testing a different Base URL origin')
+        : errText(locale, `未输入 API Key（${profile.displayName}）`, `No API Key entered (${profile.displayName})`),
+    })
+  }
 
   const headers: Record<string, string> = {
     [profile.authHeader ?? 'Authorization']: `${profile.authPrefix ?? 'Bearer '}${apiKey}`,
@@ -134,7 +144,7 @@ export async function POST(request: NextRequest) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 10_000)
   try {
-    const res = await fetch(`${baseURL}/models`, { method: 'GET', headers, signal: controller.signal })
+    const res = await fetch(`${baseURL}/models`, { method: 'GET', headers, redirect: 'error', signal: controller.signal })
     // r99-f3：capped 读取——合法 /models 列表仅几 KB，1MB 上限远超之；超限截断
     const rawText = await readCapped(res, 1024 * 1024)
 

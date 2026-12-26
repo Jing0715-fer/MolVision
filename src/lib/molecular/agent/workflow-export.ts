@@ -195,12 +195,20 @@ export function buildSessionHtmlReport(
       </article>`
   }).join('\n')
 
-  const figureSection = (opts.viewportImage || svgFigures.length > 0) ? `
+  const isSafeFigureSrc = (s?: string | null): s is string =>
+    typeof s === 'string' && (
+      /^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/.test(s)
+      || /^data:image\/svg\+xml;(?:charset=utf-8,|base64,)[A-Za-z0-9%._~+/=-]+$/i.test(s)
+    )
+  const safeViewportImg = isSafeFigureSrc(opts.viewportImage) ? opts.viewportImage : undefined
+  const safeSvgFigures = svgFigures.filter(f => isSafeFigureSrc(f.src))
+
+  const figureSection = (safeViewportImg || safeSvgFigures.length > 0) ? `
     <section class="section">
       <h2>可视化图集</h2>
       <div class="fig-grid">
-        ${opts.viewportImage ? `<figure class="fig"><img src="${opts.viewportImage}" alt="3D Viewport Snapshot"/><figcaption>当前 3D 视口快照（导出时刻）</figcaption></figure>` : ''}
-        ${svgFigures.map((f, i) => `<figure class="fig"><img src="${f.src}" alt="2D Ligand Interaction Plot ${i + 1}"/><figcaption>2D 配体-蛋白互作示意图 #${i + 1}（${escapeHtml(f.time)}）</figcaption></figure>`).join('\n')}
+        ${safeViewportImg ? `<figure class="fig"><img src="${escapeHtml(safeViewportImg)}" alt="3D Viewport Snapshot"/><figcaption>当前 3D 视口快照（导出时刻）</figcaption></figure>` : ''}
+        ${safeSvgFigures.map((f, i) => `<figure class="fig"><img src="${escapeHtml(f.src)}" alt="2D Ligand Interaction Plot ${i + 1}"/><figcaption>2D 配体-蛋白互作示意图 #${i + 1}（${escapeHtml(f.time)}）</figcaption></figure>`).join('\n')}
       </div>
     </section>` : ''
 

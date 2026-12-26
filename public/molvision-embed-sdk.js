@@ -48,15 +48,23 @@
     return baseUrl + sep + params.toString()
   }
 
+  function sanitizeEmbedUrl(raw) {
+    var s = String(raw || '').trim()
+    if (/^https?:\/\//i.test(s) || /^\/(?!\/)/.test(s)) return s
+    throw new Error('Unsafe embed URL scheme: only http(s) or relative / paths are allowed')
+  }
+
   /** Build ready-to-paste <iframe> HTML snippet */
   function buildEmbedIframeSnippet(url, opts) {
     opts = opts || {}
+    var safeUrl = sanitizeEmbedUrl(url)
     var title = escapeAttr(opts.title || 'MolVision 3D Card')
     var width = escapeAttr(opts.width || '100%')
-    var height = Math.max(180, Math.round(opts.height != null ? opts.height : 420))
+    var rawH = typeof opts.height === 'number' && isFinite(opts.height) ? opts.height : 420
+    var height = Math.max(180, Math.round(rawH))
     return (
       '<iframe src="' +
-      escapeAttr(url) +
+      escapeAttr(safeUrl) +
       '" title="' +
       title +
       '" width="' +
@@ -82,12 +90,13 @@
       throw new Error('mountEmbedCard requires a valid DOM container in a browser environment')
     }
     opts = opts || {}
-    var url = buildEmbedCardUrl(baseUrl, opts)
+    var url = sanitizeEmbedUrl(buildEmbedCardUrl(baseUrl, opts))
     var iframe = document.createElement('iframe')
     iframe.src = url
     iframe.title = opts.title || opts.caption || 'MolVision 3D Card'
     iframe.style.width = opts.width || '100%'
-    iframe.style.height = String(Math.max(180, Math.round(opts.height != null ? opts.height : 420))) + 'px'
+    var rawH = typeof opts.height === 'number' && isFinite(opts.height) ? opts.height : 420
+    iframe.style.height = String(Math.max(180, Math.round(rawH))) + 'px'
     iframe.style.border = '1px solid rgba(148,163,184,0.28)'
     iframe.style.borderRadius = '12px'
     iframe.style.overflow = 'hidden'
@@ -120,7 +129,7 @@
     }
 
     function handleMessage(ev) {
-      if (targetOrigin !== '*' && ev.origin && ev.origin !== targetOrigin) return
+      if (targetOrigin !== '*' && ev.origin !== targetOrigin) return
       var data = ev.data
       if (!data || typeof data !== 'object' || data.protocol !== BRIDGE_PROTOCOL) return
       if (data.type === 'READY') {

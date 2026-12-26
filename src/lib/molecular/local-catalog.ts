@@ -531,48 +531,58 @@ export function collectCatalogFacets(entries: readonly CatalogEntry[]): CatalogF
 let activeCatalogDirHandle: CatalogDirectoryHandleLike | null = null
 const entryFileSources = new Map<string, () => Promise<CatalogFileLike>>()
 
+const CATALOG_MAX_VISITED = 5000
+const CATALOG_MAX_SNIFF_TEXT_BYTES = 4 * 1024 * 1024
+
 async function collectDirectoryFiles(
   dir: CatalogDirectoryHandleLike,
   prefix: string,
   depth: number,
   maxDepth: number,
   out: Array<{ path: string; name: string; kind: CatalogFileKind; format: CatalogFileFormat; getFile: () => Promise<CatalogFileLike> }>,
+  state = { visited: 0 },
 ): Promise<{ truncated: boolean }> {
   let truncated = false
-  for await (const entry of dir.values()) {
-    if (out.length >= CATALOG_MAX_ENTRIES) {
-      truncated = true
-      break
-    }
-    if (entry.kind === 'directory') {
-      if (depth < maxDepth && !entry.name.startsWith('.')) {
-        const subPrefix = prefix ? `${prefix}/${entry.name}` : entry.name
-        const sub = await collectDirectoryFiles(
-          entry as CatalogDirectoryHandleLike,
-          subPrefix,
-          depth + 1,
-          maxDepth,
-          out,
-        )
-        if (sub.truncated) {
-          truncated = true
-          break
-        }
+  try {
+    for await (const entry of dir.values()) {
+      state.visited++
+      if (out.length >= CATALOG_MAX_ENTRIES || state.visited > CATALOG_MAX_VISITED) {
+        truncated = true
+        break
       }
-      continue
+      if (entry.kind === 'directory') {
+        if (depth < maxDepth && !entry.name.startsWith('.')) {
+          const subPrefix = prefix ? `${prefix}/${entry.name}` : entry.name
+          const sub = await collectDirectoryFiles(
+            entry as CatalogDirectoryHandleLike,
+            subPrefix,
+            depth + 1,
+            maxDepth,
+            out,
+            state,
+          )
+          if (sub.truncated) {
+            truncated = true
+            break
+          }
+        }
+        continue
+      }
+      if (entry.kind !== 'file') continue
+      const cls = classifyCatalogFile(entry.name)
+      if (!cls) continue
+      const fh = entry as CatalogFileHandleLike
+      const relPath = prefix ? `${prefix}/${fh.name}` : fh.name
+      out.push({
+        path: relPath,
+        name: fh.name,
+        kind: cls.kind,
+        format: cls.format,
+        getFile: () => fh.getFile(),
+      })
     }
-    if (entry.kind !== 'file') continue
-    const cls = classifyCatalogFile(entry.name)
-    if (!cls) continue
-    const fh = entry as CatalogFileHandleLike
-    const relPath = prefix ? `${prefix}/${fh.name}` : fh.name
-    out.push({
-      path: relPath,
-      name: fh.name,
-      kind: cls.kind,
-      format: cls.format,
-      getFile: () => fh.getFile(),
-    })
+  } catch {
+    // 单个受限或权限不足子目录跳过，避免中断整棵目录索引
   }
   return { truncated }
 }
@@ -591,7 +601,14 @@ async function sniffCatalogFile(
       : await file.arrayBuffer()
     meta = sniffMrcHeader(buf)
   } else {
-    const text = await file.text()
+    // 超过 4 MB 的超大结构文件仅嗅探头部片段，防止批量扫描 500 个大文件触发浏览器 OOM
+    let text: string
+    if (file.size > CATALOG_MAX_SNIFF_TEXT_BYTES && file.slice) {
+      const headBuf = await file.slice(0, CATALOG_MAX_SNIFF_TEXT_BYTES).arrayBuffer()
+      text = new TextDecoder().decode(headBuf)
+    } else {
+      text = await file.text()
+    }
     meta = format === 'cif' ? sniffCifHeader(text) : sniffPdbHeader(text)
   }
   return {

@@ -54,7 +54,9 @@ function setCached(key: string, entry: CacheEntry) {
 
 /** 规范化 EMDB 编号：支持 EMD-8194 / emd_8194 / 8194 → { num: "8194", id: "EMD-8194" } */
 function normalizeEmdbId(raw: string): { num: string; id: string } | null {
-  const cleaned = decodeURIComponent(raw).trim().toUpperCase()
+  let decoded: string
+  try { decoded = decodeURIComponent(raw) } catch { return null }
+  const cleaned = decoded.trim().toUpperCase()
   const m = cleaned.match(/^(?:EMD[-_:]?)?(\d{4,6})$/)
   if (!m) return null
   return { num: m[1], id: `EMD-${m[1]}` }
@@ -435,6 +437,7 @@ export async function GET(
 
       const contentLength = Number(res.headers.get('content-length') ?? '0')
       if (Number.isFinite(contentLength) && contentLength > MAX_GZ_BYTES) {
+        void res.body?.cancel().catch(() => {})
         return NextResponse.json(
           { error: `${norm.id} 压缩地图体积超过上限（${Math.round(contentLength / 1024 / 1024)} MB > 128 MB）` },
           { status: 413 },

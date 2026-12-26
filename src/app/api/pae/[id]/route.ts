@@ -39,7 +39,9 @@ function setCached(key: string, entry: CacheEntry) {
  * 规范化 UniProt Accession：支持 `P00533`、`AF-P00533-F1`、`AF-P00533-F1-model_v4` 等输入。
  */
 function normalizeAccession(raw: string): string | null {
-  const cleaned = decodeURIComponent(raw).trim().toUpperCase()
+  let decoded: string
+  try { decoded = decodeURIComponent(raw) } catch { return null }
+  const cleaned = decoded.trim().toUpperCase()
   const afMatch = cleaned.match(/^AF-([A-Z0-9]{6,10})(?:-F\d+)?/)
   const acc = afMatch ? afMatch[1] : cleaned
   if (!/^[A-Z0-9]{6,10}$/.test(acc)) return null
@@ -108,6 +110,7 @@ export async function GET(
 
       const contentLength = Number(res.headers.get('content-length') ?? '0')
       if (Number.isFinite(contentLength) && contentLength > MAX_PAE_BYTES) {
+        void res.body?.cancel().catch(() => {})
         return NextResponse.json(
           { error: `PAE 文件体积超过上限（${Math.round(contentLength / 1024 / 1024)} MB > 32 MB）` },
           { status: 413 },

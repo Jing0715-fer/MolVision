@@ -796,6 +796,23 @@ export function sanitizeBaseURL(raw: string): { ok: true; url: string } | { ok: 
   try { u = new URL(s) } catch { return { ok: false, zh: 'Base URL 不是合法 URL', en: 'Base URL is not a valid URL' } }
   if (u.username || u.password) return { ok: false, zh: 'Base URL 不允许携带 userinfo（user:pass@host）', en: 'Base URL must not contain userinfo (user:pass@host)' }
   if (!u.hostname || /\s/.test(u.hostname)) return { ok: false, zh: 'Base URL 主机名无效', en: 'Base URL hostname is invalid' }
+  const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  // 拦截云元数据 / 链路本地 / 未指定地址（防 IMDS SSRF 攻击）
+  if (
+    host === 'metadata.google.internal'
+    || host === 'metadata'
+    || host === '0.0.0.0'
+    || host === '::'
+    || host.startsWith('169.254.')
+    || host.startsWith('fe80:')
+    || host.startsWith('fc00:')
+    || host.startsWith('fd00:ec2:')
+    || host.startsWith('::ffff:169.254.')
+    || host.startsWith('::ffff:0.')
+    || host.startsWith('0.')
+  ) {
+    return { ok: false, zh: 'Base URL 命中受限元数据或链路本地地址，已拦截', en: 'Base URL targets a restricted link-local or cloud metadata host' }
+  }
   // 规范化：丢弃 query/hash，去除尾部多余斜杠（拼接 /chat/completions 语义不变）
   return { ok: true, url: `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, '')}` }
 }
@@ -846,13 +863,23 @@ export function setProviderConfig(id: string, patch: ProviderConfig): boolean {
   // timeoutMs 钳制到合法窗（非数值/越界 → 清除，回落模型分档默认）
   const t = typeof patch.timeoutMs === 'number' && Number.isFinite(patch.timeoutMs) ? Math.round(patch.timeoutMs) : undefined
   const timeoutMs = t !== undefined && t >= 5_000 && t <= 600_000 ? t : undefined
-  // apiKey 省略 = 保留原值；显式空串 = 清除（clampStored 把空串归 undefined，语义不变）
+  // apiKey 省略 = 保留原值；但若 baseURL 更换了不同 origin 且未显式传入新 apiKey，则清空旧密钥防外泄
+  const prevOrigin = (() => {
+    const u = prev.baseURL || getProviderProfile(id)?.baseURL
+    try { return u ? new URL(u).origin : null } catch { return null }
+  })()
+  const nextBaseURL = clampStored(patch.baseURL ?? prev.baseURL, 500)
+  const nextOrigin = (() => {
+    const u = nextBaseURL || getProviderProfile(id)?.baseURL
+    try { return u ? new URL(u).origin : null } catch { return null }
+  })()
+  const originChanged = Boolean(patch.baseURL !== undefined && prevOrigin && nextOrigin && prevOrigin !== nextOrigin)
   const next: ProviderConfig = {
     ...prev,
     ...patch,
     // r99-f3：clamp 兜底（含 prev 来源——旧存量超长串在下一次任意保存时一并收敛）
-    apiKey: clampStored(patch.apiKey === undefined ? prev.apiKey : patch.apiKey, 512),
-    baseURL: clampStored(patch.baseURL ?? prev.baseURL, 500),
+    apiKey: clampStored(patch.apiKey === undefined ? (originChanged ? undefined : prev.apiKey) : patch.apiKey, 512),
+    baseURL: nextBaseURL,
     defaultModel: clampStored(patch.defaultModel ?? prev.defaultModel, 200),
     visionModel: clampStored(patch.visionModel === undefined ? prev.visionModel : patch.visionModel, 200),
     timeoutMs: patch.timeoutMs === undefined ? prev.timeoutMs : timeoutMs,

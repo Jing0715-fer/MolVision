@@ -147,10 +147,17 @@ export async function GET(
         signal: AbortSignal.timeout(10_000),
       })
       if (metaRes.ok) {
-        const metaJson = await metaRes.json() as Array<{ pdbUrl?: string; cifUrl?: string }>
-        if (Array.isArray(metaJson) && metaJson[0]) {
-          if (metaJson[0].pdbUrl) pdbUrl = metaJson[0].pdbUrl
-          if (metaJson[0].cifUrl) cifUrl = metaJson[0].cifUrl
+        const metaRead = await readResponseCapped(metaRes, 1024 * 1024)
+        if (metaRead.ok) {
+          const metaJson = JSON.parse(metaRead.text) as Array<{ pdbUrl?: string; cifUrl?: string }>
+          if (Array.isArray(metaJson) && metaJson[0]) {
+            if (typeof metaJson[0].pdbUrl === 'string' && metaJson[0].pdbUrl.startsWith('https://alphafold.ebi.ac.uk/')) {
+              pdbUrl = metaJson[0].pdbUrl
+            }
+            if (typeof metaJson[0].cifUrl === 'string' && metaJson[0].cifUrl.startsWith('https://alphafold.ebi.ac.uk/')) {
+              cifUrl = metaJson[0].cifUrl
+            }
+          }
         }
       }
     } catch {

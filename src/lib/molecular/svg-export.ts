@@ -305,7 +305,7 @@ export function buildSvgExport(opts: { width?: number; transparent?: boolean } =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
     `<title>${escapeXml(names)}</title>`,
     `<desc>${tt({ zh: 'MolVision 矢量导出', en: 'MolVision vector export' })} · ${escapeXml(names)} · ${dateStr}</desc>`,
-    opts.transparent ? '' : `<rect width="${width}" height="${height}" fill="${bg}"/>`,
+    opts.transparent ? '' : `<rect width="${width}" height="${height}" fill="${escapeXml(bg)}"/>`,
     `<g stroke-linejoin="round">`,
     ...prims.map(p => p.svg),
     `</g>`,

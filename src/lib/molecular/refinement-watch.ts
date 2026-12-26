@@ -298,6 +298,8 @@ interface RefinementWatchState {
   clearHistory: () => void
 }
 
+let watchGen = 0
+
 export const useRefinementWatchStore = create<RefinementWatchState>()((set, get) => {
   const scheduleTimer = () => {
     clearWatchTimer()
@@ -384,31 +386,51 @@ export const useRefinementWatchStore = create<RefinementWatchState>()((set, get)
 
     pollOnce: async () => {
       if (!activeDirHandle || pollInFlight) return { ingested: 0 }
+      const gen = watchGen
       pollInFlight = true
       try {
         const { metas, handles } = await scanDirectory(activeDirHandle)
+        if (gen !== watchGen) return { ingested: 0 }
         const step = advanceStabilityState(metas, committedSnapshot, pendingCandidates, WATCH_STABLE_TICKS_REQUIRED)
-        committedSnapshot = step.committed
         pendingCandidates = step.pending
         set({ lastScanAt: new Date().toISOString(), lastError: null })
 
         let ingested = 0
+        const nextCommitted: Record<string, CommittedFileEntry> = { ...committedSnapshot }
         for (const item of step.ready) {
+          if (gen !== watchGen) break
           const fh = handles.get(item.name)
           if (!fh) continue
-          const file = await fh.getFile()
-          const text = await file.text()
-          await get().ingestManualCycle(item.name, text)
-          ingested++
+          try {
+            const file = await fh.getFile()
+            if (file.size > 120 * 1024 * 1024) {
+              set({ lastError: `Skipped oversized refinement file (${item.name}: ${Math.round(file.size / 1048576)} MB > 120 MB)` })
+              continue
+            }
+            const text = await file.text()
+            if (gen !== watchGen) break
+            await get().ingestManualCycle(item.name, text)
+            nextCommitted[item.name] = { size: item.size, lastModified: item.lastModified }
+            ingested++
+          } catch (fileErr) {
+            // 单个精修文件短暂被 Phenix/Coot 锁写时仅记录错误并保留下次重试，不终止整个监听器
+            const fMsg = fileErr instanceof Error ? fileErr.message : `Failed to read ${item.name}`
+            set({ lastError: `${item.name}: ${fMsg}` })
+            pendingCandidates[item.name] = { ...item, stableTicks: 1 }
+          }
+        }
+        if (gen === watchGen) {
+          committedSnapshot = nextCommitted
         }
         return { ingested }
       } catch (e) {
+        if (gen !== watchGen) return { ingested: 0 }
         const msg = e instanceof Error ? e.message : 'Directory poll failed'
         set({ status: 'error', lastError: msg })
         clearWatchTimer()
         return { ingested: 0, error: msg }
       } finally {
-        pollInFlight = false
+        if (gen === watchGen) pollInFlight = false
       }
     },
 
@@ -482,6 +504,7 @@ export const useRefinementWatchStore = create<RefinementWatchState>()((set, get)
     },
 
     stopWatch: () => {
+      watchGen++
       clearWatchTimer()
       activeDirHandle = null
       committedSnapshot = {}

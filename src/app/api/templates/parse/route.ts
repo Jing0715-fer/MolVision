@@ -303,14 +303,13 @@ export async function POST(req: Request) {
     const timeoutP = new Promise<never>((_, rej) => { zaiReject = rej })
     const zaiTimer = setTimeout(() => zaiReject?.(new Error(`VLM 兜底调用超时（${timeoutMs}ms）`)), timeoutMs)
     try {
-      const completion = await Promise.race([
-        zai.chat.completions.createVision({
-          model: 'glm-4.6v',
-          messages,
-          thinking: { type: 'disabled' },
-        }),
-        timeoutP,
-      ])
+      const visionP = zai.chat.completions.createVision({
+        model: 'glm-4.6v',
+        messages,
+        thinking: { type: 'disabled' },
+      })
+      void visionP.catch(() => {})
+      const completion = await Promise.race([visionP, timeoutP])
       return String(completion.choices[0]?.message?.content ?? '')
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'VLM 调用异常'

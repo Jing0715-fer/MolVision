@@ -70,16 +70,24 @@ export function buildEmbedCardUrl(baseUrl: string, opts: EmbedCardUrlOptions): s
   return `${baseUrl}${sep}${params.toString()}`
 }
 
+function sanitizeEmbedUrl(raw: string): string {
+  const s = raw.trim()
+  if (/^https?:\/\//i.test(s) || (/^\/(?!\/)/.test(s))) return s
+  throw new Error('Unsafe embed URL scheme: only http(s) or relative / paths are allowed')
+}
+
 /** 生成可直接粘贴进 HTML 报告 / Notion / Target-Eval 的标准 <iframe> 卡片代码片段 */
 export function buildEmbedIframeSnippet(
   url: string,
   opts?: { title?: string; width?: string; height?: number },
 ): string {
+  const safeUrl = sanitizeEmbedUrl(url)
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   const title = esc(opts?.title || 'MolVision 3D Card')
   const width = esc(opts?.width || '100%')
-  const height = Math.max(180, Math.round(opts?.height ?? 420))
-  return `<iframe src="${esc(url)}" title="${title}" width="${width}" height="${height}" style="border:1px solid rgba(148,163,184,0.28);border-radius:12px;overflow:hidden;" loading="lazy" allowfullscreen></iframe>`
+  const rawH = typeof opts?.height === 'number' && Number.isFinite(opts.height) ? opts.height : 420
+  const height = Math.max(180, Math.round(rawH))
+  return `<iframe src="${esc(safeUrl)}" title="${title}" width="${width}" height="${height}" style="border:1px solid rgba(148,163,184,0.28);border-radius:12px;overflow:hidden;" loading="lazy" allowfullscreen></iframe>`
 }
 
 /** 生成一键拉起 MolVision 的 `?bundle64=...` URL（可直接用于新标签页或 iframe src） */
@@ -111,7 +119,7 @@ export function createMolVisionBridge(
   }
 
   const onMessage = (ev: MessageEvent) => {
-    if (targetOrigin !== '*' && ev.origin && ev.origin !== targetOrigin) return
+    if (targetOrigin !== '*' && ev.origin !== targetOrigin) return
     const data = ev.data as Partial<BridgeOutboundMessage> | null
     if (!data || data.protocol !== BRIDGE_PROTOCOL || !data.type) return
     const outbound = data as BridgeOutboundMessage

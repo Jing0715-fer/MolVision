@@ -115,9 +115,12 @@ export function isBridgeOriginAllowed(
   origin: string,
   opts?: { currentOrigin?: string; envAllowed?: string; localStorageAllowed?: string | null },
 ): boolean {
-  if (!origin || origin === 'null') return true
+  // 拒绝空串与不透明 'null' 源（防 sandboxed iframe 绕过白名单）
+  if (!origin || origin === 'null') return false
   if (opts?.currentOrigin && origin === opts.currentOrigin) return true
-  if (LOOPBACK_ORIGIN_RE.test(origin)) return true
+  // 仅当自身运行在回环地址（或单测未传 currentOrigin）时放行本机跨端口回环联调
+  const currentIsLoopback = !opts?.currentOrigin || LOOPBACK_ORIGIN_RE.test(opts.currentOrigin)
+  if (currentIsLoopback && LOOPBACK_ORIGIN_RE.test(origin)) return true
   const checkList = (raw?: string | null): boolean => {
     if (!raw) return false
     const items = raw.split(',').map((s) => s.trim()).filter(Boolean)
@@ -144,12 +147,37 @@ function isOriginAllowed(origin: string): boolean {
   })
 }
 
+let verifiedHostOrigin: string | null = null
+
+function resolveHostTargetOrigin(allowHandshakeFallback: boolean): string | null {
+  if (verifiedHostOrigin && isOriginAllowed(verifiedHostOrigin)) return verifiedHostOrigin
+  if (typeof document !== 'undefined' && document.referrer) {
+    try {
+      const refOrigin = new URL(document.referrer).origin
+      if (refOrigin && refOrigin !== 'null' && isOriginAllowed(refOrigin)) {
+        verifiedHostOrigin = refOrigin
+        return refOrigin
+      }
+    } catch { /* ignore invalid referrer */ }
+  }
+  if (typeof window !== 'undefined' && window.location.origin && window.location.origin !== 'null') {
+    // 同源嵌入直接锁定自身 origin；仅握手 READY 在跨端口回环开发期允许回落
+    if (allowHandshakeFallback && LOOPBACK_ORIGIN_RE.test(window.location.origin)) {
+      return '*'
+    }
+    return window.location.origin
+  }
+  return null
+}
+
 function postToHost(msg: BridgeOutboundMessage): void {
   if (typeof window === 'undefined') return
   const target = window.parent && window.parent !== window ? window.parent : window.opener
   if (!target) return
+  const targetOrigin = resolveHostTargetOrigin(msg.type === 'READY')
+  if (!targetOrigin) return
   try {
-    target.postMessage(msg, '*')
+    target.postMessage(msg, targetOrigin)
   } catch {
     // 忽略跨源受限错误
   }
@@ -374,6 +402,7 @@ export async function applyMolVisionBundle(bundle: MolVisionBundleV1): Promise<{
 /** 处理来自宿主页面的 Bridge 消息（同时兼容平铺字段与旧版 payload 包装） */
 function handleInboundMessage(ev: MessageEvent): void {
   if (!isOriginAllowed(ev.origin)) return
+  if (ev.origin && ev.origin !== 'null') verifiedHostOrigin = ev.origin
   const raw = ev.data as (Record<string, unknown> & { protocol?: string; type?: string; payload?: Record<string, unknown> }) | null
   if (!raw || raw.protocol !== BRIDGE_PROTOCOL || !raw.type) return
   const p = raw.payload && typeof raw.payload === 'object' ? raw.payload : null
