@@ -218,6 +218,19 @@
       toggleLigands: function (visibleIds) {
         send({ protocol: BRIDGE_PROTOCOL, type: 'TOGGLE_LIGANDS', visibleIds: visibleIds })
       },
+      exportLockfile: function (lockOpts) {
+        lockOpts = lockOpts || {}
+        send({ protocol: BRIDGE_PROTOCOL, type: 'EXPORT_LOCKFILE', title: lockOpts.title })
+      },
+      exportMethodsTable: function (tblOpts) {
+        tblOpts = tblOpts || {}
+        send({
+          protocol: BRIDGE_PROTOCOL,
+          type: 'EXPORT_METHODS_TABLE',
+          format: tblOpts.format || 'markdown',
+          title: tblOpts.title,
+        })
+      },
       on: function (handler) {
         listeners.push(handler)
         return function () {

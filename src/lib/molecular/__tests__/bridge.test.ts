@@ -126,16 +126,31 @@ describe('v7.0-B cross-port loopback allowlist, calibration forwarding & capabil
     } as MessageEvent)
     const caps = await p
     expect(caps).toContain('adaptive-calibration')
+    expect(caps).toContain('delivery-v2')
+    expect(caps).toContain('lockfile-v1')
     expect(readyCaps).toContain('autoqc-v2')
     expect(client.getCapabilities()).toContain('signoff')
 
     client.runAutoQc('cryoem', { resolutionA: 4.1, regime: 'membrane' })
+    client.exportLockfile({ title: 'Milestone Lock' })
+    client.exportMethodsTable({ format: 'latex', title: 'Fig 2 Methods' })
     expect(sent[0]).toEqual({
       protocol: BRIDGE_PROTOCOL,
       type: 'RUN_AUTO_QC',
       profile: 'cryoem',
       resolutionA: 4.1,
       regime: 'membrane',
+    })
+    expect(sent[1]).toEqual({
+      protocol: BRIDGE_PROTOCOL,
+      type: 'EXPORT_LOCKFILE',
+      title: 'Milestone Lock',
+    })
+    expect(sent[2]).toEqual({
+      protocol: BRIDGE_PROTOCOL,
+      type: 'EXPORT_METHODS_TABLE',
+      format: 'latex',
+      title: 'Fig 2 Methods',
     })
     client.destroy()
   })

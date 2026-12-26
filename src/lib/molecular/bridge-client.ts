@@ -35,6 +35,8 @@ export interface MolVisionBridgeClient {
   setWorkspace: (workspace: string) => void
   focusTarget: (selection: string, structureName?: string) => void
   toggleLigands: (visibleIds: string[]) => void
+  exportLockfile: (opts?: { title?: string }) => void
+  exportMethodsTable: (opts?: { format?: 'markdown' | 'latex' | 'html'; title?: string }) => void
   on: (handler: (msg: BridgeOutboundMessage) => void) => () => void
   destroy: () => void
 }
@@ -168,6 +170,8 @@ export function createMolVisionBridge(
     setWorkspace: (workspace) => send({ protocol: BRIDGE_PROTOCOL, type: 'SET_WORKSPACE', workspace }),
     focusTarget: (selection, structureName) => send({ protocol: BRIDGE_PROTOCOL, type: 'FOCUS_TARGET', selection, structureName }),
     toggleLigands: (visibleIds) => send({ protocol: BRIDGE_PROTOCOL, type: 'TOGGLE_LIGANDS', visibleIds }),
+    exportLockfile: (lockOpts) => send({ protocol: BRIDGE_PROTOCOL, type: 'EXPORT_LOCKFILE', ...lockOpts }),
+    exportMethodsTable: (tblOpts) => send({ protocol: BRIDGE_PROTOCOL, type: 'EXPORT_METHODS_TABLE', ...tblOpts }),
     on: (handler) => {
       listeners.add(handler)
       return () => { listeners.delete(handler) }

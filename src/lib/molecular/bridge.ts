@@ -10,6 +10,12 @@ import type { AutoQcRunOptions, QcRegimeInput } from './qc-calibration'
 import { useRevisionDiffStore, type RevisionDiffReport } from './revision-diff'
 import { useDeliveryStore, type DeliverySignOffReceiptV1 } from './delivery-bundle'
 import { parseWorkspacePreset, useWorkspacePresetStore } from './workspace-preset'
+import {
+  buildMethodsParameterTable,
+  buildReproLock,
+  type MethodsTableFormat,
+  type MolVisionLockV1,
+} from './repro-lock'
 
 export const BRIDGE_PROTOCOL = 'molvision-bridge/v1' as const
 export const BRIDGE_CAPABILITIES = [
@@ -18,6 +24,8 @@ export const BRIDGE_CAPABILITIES = [
   'swipe-diff',
   'signoff',
   'embed-card',
+  'delivery-v2',
+  'lockfile-v1',
 ] as const
 export type BridgeCapability = (typeof BRIDGE_CAPABILITIES)[number]
 
@@ -89,6 +97,8 @@ export type BridgeInboundMessage =
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'RUN_AUTO_QC'; profile: AutoQcProfile; resolutionA?: number; regime?: QcRegimeInput }
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'RUN_DIFF'; baseName?: string; headName?: string; swipe?: boolean }
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'SET_SWIPE'; active: boolean; split?: number }
+  | { protocol: typeof BRIDGE_PROTOCOL; type: 'EXPORT_LOCKFILE'; title?: string }
+  | { protocol: typeof BRIDGE_PROTOCOL; type: 'EXPORT_METHODS_TABLE'; format?: MethodsTableFormat; title?: string }
 
 export type BridgeOutboundMessage =
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'READY'; version: 1; capabilities?: readonly BridgeCapability[] }
@@ -98,6 +108,8 @@ export type BridgeOutboundMessage =
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'AUTO_QC_COMPLETED'; receipt: AutoQcReceiptV1; meta?: MolVisionBundleV1['meta'] | null }
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'DIFF_COMPLETED'; report: RevisionDiffReport; meta?: MolVisionBundleV1['meta'] | null }
   | { protocol: typeof BRIDGE_PROTOCOL; type: 'REVIEW_SIGNED_OFF'; receipt: DeliverySignOffReceiptV1; meta?: MolVisionBundleV1['meta'] | null }
+  | { protocol: typeof BRIDGE_PROTOCOL; type: 'LOCKFILE_EXPORTED'; ok: boolean; lock?: MolVisionLockV1; error?: string; meta?: MolVisionBundleV1['meta'] | null }
+  | { protocol: typeof BRIDGE_PROTOCOL; type: 'METHODS_TABLE_EXPORTED'; ok: boolean; format: MethodsTableFormat; content?: string; error?: string; meta?: MolVisionBundleV1['meta'] | null }
 
 const ALLOWED_ORIGINS_KEY = 'molvision-bridge-allowed-origins'
 let lastBundleMeta: MolVisionBundleV1['meta'] | null = null
@@ -492,6 +504,59 @@ function handleInboundMessage(ev: MessageEvent): void {
     const active = typeof raw.active === 'boolean' ? raw.active : (typeof p?.active === 'boolean' ? p.active : null)
     const split = typeof raw.split === 'number' ? raw.split : (typeof p?.split === 'number' ? p.split : undefined)
     if (active !== null) useRevisionDiffStore.getState().setSwipeActive(active, split)
+    return
+  }
+
+  if (raw.type === 'EXPORT_LOCKFILE') {
+    const title = typeof raw.title === 'string' ? raw.title : (typeof p?.title === 'string' ? p.title : undefined)
+    void buildReproLock(title ? { title } : undefined)
+      .then((lock) => {
+        postToHost({
+          protocol: BRIDGE_PROTOCOL,
+          type: 'LOCKFILE_EXPORTED',
+          ok: true,
+          lock,
+          meta: lastBundleMeta,
+        })
+      })
+      .catch((err) => {
+        postToHost({
+          protocol: BRIDGE_PROTOCOL,
+          type: 'LOCKFILE_EXPORTED',
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to build .mvlock.json',
+          meta: lastBundleMeta,
+        })
+      })
+    return
+  }
+
+  if (raw.type === 'EXPORT_METHODS_TABLE') {
+    const rawFmt = typeof raw.format === 'string' ? raw.format : (typeof p?.format === 'string' ? p.format : 'markdown')
+    const format: MethodsTableFormat = rawFmt === 'latex' || rawFmt === 'html' ? rawFmt : 'markdown'
+    const title = typeof raw.title === 'string' ? raw.title : (typeof p?.title === 'string' ? p.title : undefined)
+    void buildReproLock(title ? { title } : undefined)
+      .then((lock) => {
+        const content = buildMethodsParameterTable(lock, format)
+        postToHost({
+          protocol: BRIDGE_PROTOCOL,
+          type: 'METHODS_TABLE_EXPORTED',
+          ok: true,
+          format,
+          content,
+          meta: lastBundleMeta,
+        })
+      })
+      .catch((err) => {
+        postToHost({
+          protocol: BRIDGE_PROTOCOL,
+          type: 'METHODS_TABLE_EXPORTED',
+          ok: false,
+          format,
+          error: err instanceof Error ? err.message : 'Failed to build Methods rendering table',
+          meta: lastBundleMeta,
+        })
+      })
   }
 }
 
