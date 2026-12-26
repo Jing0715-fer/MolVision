@@ -43,6 +43,7 @@ export class EngineComputeController {
   private sasaWorkerFailed = false
   private sasaReqId = 0
   private sasaPending = new Map<string, string>()
+  private buriedMeta = new Map<string, { maskA: Uint8Array; maskB: Uint8Array; atomsA: number; atomsB: number }>()
   private xbsaMeta = new Map<string, XbsaMeta>()
   private pendingSasaBake: string | null = null
 
@@ -72,6 +73,9 @@ export class EngineComputeController {
     for (const pk of [...this.sasaPending.keys()]) {
       if (pk.startsWith(structureId + '|')) this.sasaPending.delete(pk)
     }
+    for (const pk of [...this.buriedMeta.keys()]) {
+      if (pk.startsWith(structureId + '|')) this.buriedMeta.delete(pk)
+    }
     for (const [pk, meta] of [...this.xbsaMeta.entries()]) {
       if (pk.startsWith(structureId + '|') || meta.idA === structureId || meta.idB === structureId) {
         this.xbsaMeta.delete(pk)
@@ -84,6 +88,9 @@ export class EngineComputeController {
   invalidateSasaFor(structureId: string): void {
     for (const pk of [...this.sasaPending.keys()]) {
       if (pk.startsWith(structureId + '|')) this.sasaPending.delete(pk)
+    }
+    for (const pk of [...this.buriedMeta.keys()]) {
+      if (pk.startsWith(structureId + '|')) this.buriedMeta.delete(pk)
     }
     if (this.sasaPending.size === 0) useSasaStore.getState().setComputing(false)
   }
@@ -245,7 +252,13 @@ export class EngineComputeController {
     if (!data) return { done: false }
     const { probe = 1.4, nPoints = 92 } = opts
     const n = data.atoms.count
-    const key = `buried|${probe}|${nPoints}|${n}`
+    // 掩码快速指纹：区分不同选区的 ΔSASA 请求，并在回调中按真实提交掩码归因 A/B 两侧
+    let hA = 2166136261, hB = 2166136261, atomsA = 0, atomsB = 0
+    for (let i = 0; i < n; i++) {
+      if (maskA[i]) { atomsA++; hA = Math.imul(hA ^ i, 16777619) }
+      if (maskB[i]) { atomsB++; hB = Math.imul(hB ^ i, 16777619) }
+    }
+    const key = `buried|${probe}|${nPoints}|${n}|${(hA >>> 0).toString(36)}_${(hB >>> 0).toString(36)}`
     if (n < BSA_WORKER_MIN_ATOMS) {
       const result = computeBuriedSasa(data, maskA, maskB, opts)
       this.applyBuriedResult(structureId, data, result, maskA, maskB)
@@ -263,7 +276,9 @@ export class EngineComputeController {
       const e = data.atoms.elements[i]
       if (e === 'H' || e === 'D') isHydrogen[i] = 1
     }
-    this.sasaPending.set(this.sasaPendingKey(structureId, key), key)
+    const pk = this.sasaPendingKey(structureId, key)
+    this.sasaPending.set(pk, key)
+    this.buriedMeta.set(pk, { maskA: maskA.slice(), maskB: maskB.slice(), atomsA, atomsB })
     useSasaStore.getState().setBuriedComputing(true)
     void this.sasaSlots.acquire(tt({ zh: 'ΔSASA 计算', en: 'ΔSASA computation' })).then(release => {
       if (this.sasaPending.get(this.sasaPendingKey(structureId, key)) !== key) { release(); return }
@@ -564,9 +579,12 @@ export class EngineComputeController {
       }
       const coreA: number[] = [], coreB: number[] = []
       let buriedA = 0, buriedB = 0
+      const pk = this.sasaPendingKey(msg.structureId, msg.key)
+      const meta = this.buriedMeta.get(pk)
+      this.buriedMeta.delete(pk)
       const cs = useContactStore.getState()
-      let maskA: Uint8Array | null = null
-      if (cs.structureId === msg.structureId && cs.pairs.length) {
+      let maskA: Uint8Array | null = meta?.maskA ?? null
+      if (!maskA && cs.structureId === msg.structureId && cs.pairs.length) {
         maskA = new Uint8Array(data.atoms.count)
         for (const ri of cs.residuesA) {
           const res = data.residues[ri]
@@ -588,8 +606,8 @@ export class EngineComputeController {
       useSasaStore.getState().setBuried({
         computing: false,
         structureId: msg.structureId,
-        atomsA: cs.structureId === msg.structureId ? cs.atomsA : 0,
-        atomsB: cs.structureId === msg.structureId ? cs.atomsB : 0,
+        atomsA: meta ? meta.atomsA : (cs.structureId === msg.structureId ? cs.atomsA : 0),
+        atomsB: meta ? meta.atomsB : (cs.structureId === msg.structureId ? cs.atomsB : 0),
         buriedA, buriedB, coreA, coreB, ms: msg.ms,
         cross: null,
       })

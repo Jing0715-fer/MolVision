@@ -310,6 +310,7 @@ export class MolEngine {
   private keyLight!: THREE.DirectionalLight
   private fillLight!: THREE.DirectionalLight
   private ambientLight!: THREE.AmbientLight
+  private envTarget: THREE.WebGLRenderTarget | null = null
   // 红蓝立体（AnaglyphEffect 懒建；关闭即释放）
   private stereoEffect: AnaglyphEffect | null = null
   // 电子密度图层（委托 EngineMapLayerController 管理等值面、裁剪、着色、RSCC 与后台 Worker MC）
@@ -417,7 +418,10 @@ export class MolEngine {
     // 环境光照（亮度配平：RoomEnvironment 贡献≈0.45×，叠加主光后总照度≈1.3 —— 过高会经 ACES 把饱和色
     // 冲成灰白「褪色」（用户反馈彩虹上色不显色的根因）；分数 DPR 下另见 syncComposerTargets）
     const pmrem = new THREE.PMREMGenerator(this.renderer)
-    const env = pmrem.fromScene(new RoomEnvironment(), 0.06)
+    const roomEnv = new RoomEnvironment()
+    const env = pmrem.fromScene(roomEnv, 0.06)
+    roomEnv.dispose()
+    this.envTarget = env
     this.scene.environment = env.texture
     this.scene.environmentIntensity = 0.45
     pmrem.dispose()
@@ -850,8 +854,9 @@ export class MolEngine {
       for (let c = 0; c < 8; c++) {
         v.set(c & 1 ? max[0] : min[0], c & 2 ? max[1] : min[1], c & 4 ? max[2] : min[2])
         v.applyMatrix4(m)
-        if (v.z < z0) z0 = v.z
-        if (v.z > z1) z1 = v.z
+        const wz = v.z * 0.5 + 0.5
+        if (wz < z0) z0 = wz
+        if (wz > z1) z1 = wz
       }
     }
     if (!isFinite(z0)) return
@@ -1182,9 +1187,8 @@ export class MolEngine {
       document.body.appendChild(el)
       this.rubberBandEl = el
     }
-    const rect = this.canvas.getBoundingClientRect()
-    const x = Math.min(bs.x0, bs.x1) - rect.left
-    const y = Math.min(bs.y0, bs.y1) - rect.top
+    const x = Math.min(bs.x0, bs.x1)
+    const y = Math.min(bs.y0, bs.y1)
     const w = Math.abs(bs.x1 - bs.x0), h = Math.abs(bs.y1 - bs.y0)
     const el = this.rubberBandEl
     el.style.display = 'block'
@@ -1305,9 +1309,11 @@ export class MolEngine {
         // r99-f1：哈希与 sync() 侧保持一致（rev + colorRev + filtersKey + r99-main dynSelKey）
         const hash = JSON.stringify([rep, entry.rev, entry.colorRev, filtersKey, this.repDynSelKey(entry, rep)])
         if (existing) {
+          cancelRepWorkerKey(`${entry.id}:${rep.id}`)
           view.repContainer.remove(existing.build.group)
           existing.build.dispose()
           view.reps.delete(rep.id)
+          this.pickablesCache = null
         }
         this.buildRep(entry, rep, data, view, state.settings, filtersKey)
       }
@@ -1328,6 +1334,7 @@ export class MolEngine {
         this.ensembleController.onStructureRemoved(id)
         this.scene.remove(view.group)
         for (const rv of view.reps.values()) rv.build.dispose()
+        this.annotationController.disposeViewLabels(view)
         if (view.highlight) { disposeSelectionOverlay(view.highlight); view.highlight = null }
         if (view.preview) { disposeSelectionOverlay(view.preview); view.preview = null }
         this.views.delete(id)
@@ -2833,6 +2840,8 @@ export class MolEngine {
     // label 清理须在 views.clear() 之前（labelGroup 挂在 view 上）
     for (const view of this.views.values()) {
       for (const rv of view.reps.values()) rv.build.dispose()
+      if (view.highlight) { disposeSelectionOverlay(view.highlight); view.highlight = null }
+      if (view.preview) { disposeSelectionOverlay(view.preview); view.preview = null }
       this.annotationController.disposeViewLabels(view)
     }
     this.views.clear()
@@ -2850,6 +2859,8 @@ export class MolEngine {
     this.computeController.dispose()
     this.ensembleController.dispose()
     this.gizmoController.dispose()
+    this.envTarget?.dispose()
+    this.envTarget = null
     this.renderer.dispose()
     if (this.canvas.parentElement === this.container) this.container.removeChild(this.canvas)
     // r98-f1：window 钩子清理（密度体数据已在 mapController.dispose() 中释放）

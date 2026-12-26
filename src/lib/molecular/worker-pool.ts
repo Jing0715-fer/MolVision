@@ -584,9 +584,7 @@ function ensurePool(): WorkerSlot[] | null {
         pumpQueue()
       }
       w.onerror = () => {
-        workerBroken = true
-        stats.mode = 'main-thread'
-        emitStats()
+        failAllPoolJobs('Worker thread crashed; falling back to main thread')
       }
       created.push(slot)
     }
@@ -604,6 +602,51 @@ function ensurePool(): WorkerSlot[] | null {
   }
 }
 
+function failAllPoolJobs(reason: string): void {
+  workerBroken = true
+  if (pool) {
+    for (const slot of pool) {
+      try { slot.worker.terminate() } catch { /* ignore */ }
+    }
+    pool = null
+  }
+  const err = new Error(reason)
+  for (const [, rec] of activeResolvers) {
+    clearTimeout(rec.timer)
+    rec.job.reject(err)
+  }
+  activeResolvers.clear()
+  while (jobQueue.length > 0) {
+    jobQueue.shift()!.reject(err)
+  }
+  stats.mode = 'main-thread'
+  stats.poolSize = 0
+  stats.activeJobs = 0
+  emitStats()
+}
+
+/** 显式销毁全局 Worker 池（释放 Blob Worker 线程与挂起任务） */
+export function terminateWorkerPool(): void {
+  if (pool) {
+    for (const slot of pool) {
+      try { slot.worker.terminate() } catch { /* ignore */ }
+    }
+    pool = null
+  }
+  const err = new Error('Worker pool terminated')
+  for (const [, rec] of activeResolvers) {
+    clearTimeout(rec.timer)
+    rec.job.reject(err)
+  }
+  activeResolvers.clear()
+  while (jobQueue.length > 0) {
+    jobQueue.shift()!.reject(err)
+  }
+  stats.poolSize = 0
+  stats.activeJobs = 0
+  emitStats()
+}
+
 function pumpQueue(): void {
   if (!pool || jobQueue.length === 0) return
   const freeSlot = pool.find((s) => !s.busy)
@@ -617,11 +660,26 @@ function pumpQueue(): void {
     const rec = activeResolvers.get(job.id)
     if (!rec) return
     activeResolvers.delete(job.id)
-    rec.slot.busy = false
+    // 超时 Worker 可能已卡死，立即终止并移出池，避免复用阻塞后续任务
+    try { rec.slot.worker.terminate() } catch { /* ignore */ }
+    if (pool) {
+      pool = pool.filter((s) => s !== rec.slot)
+      stats.poolSize = pool.length
+      if (pool.length === 0) {
+        pool = null
+        workerBroken = true
+        stats.mode = 'main-thread'
+      }
+    }
     stats.activeJobs = Math.max(0, stats.activeJobs - 1)
     emitStats()
     job.reject(new Error(`Worker kernel "${job.kernel}" timed out`))
-    pumpQueue()
+    if (!pool) {
+      const err = new Error('Worker pool exhausted after timeout')
+      while (jobQueue.length > 0) jobQueue.shift()!.reject(err)
+    } else {
+      pumpQueue()
+    }
   }, 30000)
 
   activeResolvers.set(job.id, { slot: freeSlot, job, timer })

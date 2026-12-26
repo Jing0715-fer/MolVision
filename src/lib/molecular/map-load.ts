@@ -14,6 +14,7 @@ import type { StructureData } from './parser'
 import { chainColor, computeAtomColors } from './colors'
 import { apiFetch } from '@/lib/api/client-fetch'
 import { computeDifferenceMap, useMapDiffStore, type DensityGridSnapshot, type MapDiffNormMode } from './map-diff'
+import { useMapFilterStore } from './map-filter'
 import { buildLocResMapData, useLocResStore, type LocResMapData, type LocResPalette } from './locres'
 
 /** 双图差分前的 Map A / Map B 快照（供一键还原与实时切换 Z-score / Raw 模式重算） */
@@ -598,6 +599,7 @@ export function removeMap(): void {
   _diffBaseMapB = null
   _locResMap = null
   useMapDiffStore.getState().setActiveDiff(null)
+  useMapFilterStore.getState().resetCache()
   useLocResStore.getState().clear()
   engineRef.current?.removeDensityMap()
   useMapStore.getState().setInfo(null)

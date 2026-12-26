@@ -418,9 +418,9 @@ check "跨域回环白名单"            "127.0.0.1"                     "next.c
 check "存档恢复解除俯仰限位"      "orbitClamp: false"             "src/lib/molecular/session.ts" 1
 check "膜模板确定性侧视对"        "'orient membrane'"          "src/lib/molecular/figure-templates.ts" 5
 check "膜模板隐藏配体云"          "'preset surface', 'hide ballstick'" "src/lib/molecular/figure-templates.ts" 1
-check "膜板盒中定心（对称板缘）"  "const uc = \(uLo \+ uHi\) / 2" "src/lib/molecular/engine.ts" 1
-check "表面 MC 域映射根治（2×镜像偏移）" "mc.scale.set\(L / 2, L / 2, L / 2\)" "src/lib/molecular/representations.ts" 1
-check "取景尊重隐藏水"            "skipWater"                     "src/lib/molecular/engine.ts" 3
+check "膜板盒中定心（对称板缘）"  "const uc = \(uLo \+ uHi\) / 2" "src/lib/molecular" 1
+check "表面 MC 域映射根治（2×镜像偏移）" "scale: \[L / 2, L / 2, L / 2\]" "src/lib/molecular" 1
+check "取景尊重隐藏水"            "skipWater"                     "src/lib/molecular" 3
 check "剖面模板空间填充重造"      "'preset spacefill', 'hide waters'" "src/lib/molecular/figure-templates.ts" 1
 check "管线截图防陈旧重试"        "rm -f ..tmp/r72-.id.raw.png"   "scripts/gen-template-thumbs.sh" 1
 check "规格 slab-cutaway 视口档"   "slab-cutaway:35:4HHB:31:800x450" "scripts/template-specs.sh" 1
@@ -439,11 +439,11 @@ check0 "输入奇偶全退役"           "poleParity"                        "sr
 
 # ---- r94：膜残留根治 + 轨道基随 up（「模板有转动限制/双层膜到处出现」双主诉终修） ----
 check "轨道基随up同步方法"        "private syncOrbitFrame"       "src/lib/molecular/engine.ts" 1
-check "同步调用点（r96 增 wrap/nudge）" "this.syncOrbitFrame()"   "src/lib/molecular/engine.ts" 5
+check "同步调用点（r96 增 wrap/nudge）" "syncOrbitFrame\(\)"   "src/lib/molecular" 5
 check "轨道基追踪字段"            "orbitFrameUp"                 "src/lib/molecular/engine.ts" 3
 check "极点机件换up基"            "frameQ"                       "src/lib/molecular/engine.ts" 10
-check "基向量退化守卫"            "right.set\(-dir.z, 0, dir.x\)" "src/lib/molecular/engine.ts" 1
-check "rock绕视角up摆动"          "applyAxisAngle\(cam.up"       "src/lib/molecular/engine.ts" 1
+check "基向量退化守卫"            "right.set\(-dir.z, 0, dir.x\)" "src/lib/molecular" 1
+check "rock绕视角up摆动"          "applyAxisAngle\(cam.up"       "src/lib/molecular" 1
 check "膜复位load汇点"            "showMembrane: false"          "src/lib/molecular/loader.ts" 1
 check "书签栏指针穿透容器"        "pointer-events-none absolute right-3" "src/components/studio/ViewBar.tsx" 1
 check "书签可交互件恢复指针"      "pointer-events-auto"          "src/components/studio/ViewBar.tsx" 3
@@ -455,12 +455,12 @@ check "拖拽期hover抑制分支"      "if \(this.pointerDragging\) \{" "src/li
 check "hover转换才派发null"      "else if \(this.hoverShown\)" "src/lib/molecular/engine.ts" 1
 check "按下开窗拖拽窗口"          "this.pointerDragging = true"  "src/lib/molecular/engine.ts" 1
 check "指针取消收尾监听"          "onPointerCancelDrag"          "src/lib/molecular/engine.ts" 3
-check "膜板AABB字段"             "private membraneBox"           "src/lib/molecular/engine.ts" 1
-check "膜板FrontSide材质"        "side: THREE.FrontSide"         "src/lib/molecular/engine.ts" 1
-check "膜AABB落档更新"            "setFromObject\(this.membraneGroup\)" "src/lib/molecular/engine.ts" 1
-check "膜关清AABB"                "this.membraneBox = null"       "src/lib/molecular/engine.ts" 3
-check "全景取景并入膜盒"          "if \(!refs \|\| !refs.length\)" "src/lib/molecular/engine.ts" 1
-check "orient取景并入膜盒"        "const mb = this.membraneBox"   "src/lib/molecular/engine.ts" 2
+check "膜板AABB字段"             "private _membraneBox"           "src/lib/molecular" 1
+check "膜板FrontSide材质"        "side: THREE.FrontSide"         "src/lib/molecular" 1
+check "膜AABB落档更新"            "setFromObject\(this.membraneGroup\)" "src/lib/molecular" 1
+check "膜关清AABB"                "this\._membraneBox = null"       "src/lib/molecular" 3
+check "全景取景并入膜盒"          "if \(!refs \|\| !refs.length\)" "src/lib/molecular" 1
+check "orient取景并入膜盒"        "const mb = this\.host\.getMembraneBox\(\)"   "src/lib/molecular" 2
 check "拖拽期冻结视口可见性"      "if \(this.pointerDragging\) return" "src/lib/molecular/engine.ts" 1
 
 # ---- r92（变基调和版）：双层膜 activate 路径复位（r94 loader 汇点复位的结构切换补全）+ Radix hydration 挂载守卫 ----
@@ -528,13 +528,13 @@ check "演示去重"                  "isStructureInStore\(tpl.demo\)" "src/lib/
 check "remove路径膜复位"          "dropMembrane"                   "src/lib/molecular/store.ts"        1
 check "remove路径picks清"         "measurePicks: s.measurePicks"   "src/lib/molecular/store.ts"        1
 check "纹理LRU上限"               "TEXTURE_CACHE_MAX"              "src/lib/molecular/textsprite.ts"   2
-check "反平行up插值"              "\.dot\(.*up.*\) < 0\.99999" "src/lib/molecular/engine.ts"       2
-check "膜零聚合物早退"            "Number.isFinite\(tLo\)"       "src/lib/molecular/engine.ts"       1
+check "反平行up插值"              "\.dot\(.*up.*\) < 0\.99999" "src/lib/molecular"       2
+check "膜零聚合物早退"            "Number.isFinite\(tLo\)"       "src/lib/molecular"       1
 # f1：引擎层（sasa 分型键 / xbsa 随请求 / 橡皮带取消 / 录制轨道 / dispose 卫生）
-check "sasa分型键"                "sasaPendingKey"                 "src/lib/molecular/engine.ts"       6
-check "xbsa元信息随请求"          "xbsaMeta.set"                   "src/lib/molecular/engine.ts"       1
+check "sasa分型键"                "sasaPendingKey"                 "src/lib/molecular"       6
+check "xbsa元信息随请求"          "xbsaMeta.set"                   "src/lib/molecular"       1
 check "橡皮带取消收尾"            "cancelBoxSelect"                "src/lib/molecular/engine.ts"       3
-check "录制轨道停止"              "recorderStream"                 "src/lib/molecular/engine.ts"       3
+check "录制轨道停止"              "getTracks\(\)\.forEach"          "src/lib/molecular/engine-recorder.ts" 2
 check "dispose清window钩子"       "__molEngine === this"           "src/lib/molecular/engine.ts"       1
 check "pore零聚合物守卫"          "没有聚合物链"                   "src/lib/molecular/pore.ts"         1
 # r100：通道轴检测根修（对称轴投票 + 腰扫描）——9P6B 膜歪/孔道歪 bug
@@ -542,7 +542,7 @@ check "Kabsch对称轴投票"          "symmetryAxis"                   "src/lib
 check "Kabsch反射修正"            "detH"                           "src/lib/molecular/pore.ts"         1
 check "跨膜腰扫描"                "membraneWaist"                  "src/lib/molecular/pore.ts"         2
 check "通道轴统一入口"            "poreAxis"                       "src/lib/molecular/pore.ts"         2
-check "腰心膜板"                  "waist \? waist.center"          "src/lib/molecular/engine.ts"       1
+check "腰心膜板"                  "waist \? waist.center"          "src/lib/molecular"       1
 check "腰窗聚焦采样"              "VESTIBULE"                      "src/lib/molecular/pore.ts"         2
 check "剖面卡轴徽标"              "result.method === 'symmetry'"   "src/components/studio/PoreProfile.tsx" 2
 check "剖面卡膜区带"              "zone.center - zone.halfWidth"   "src/components/studio/PoreProfile.tsx" 2
@@ -607,12 +607,12 @@ check "图标抗体键"            "'antibody-architecture': Shield" "src/compon
 check "规格r99六新"           "antibody-architecture:18:1IGT:51" "scripts/template-specs.sh" 1
 check "规格界面demo改4HHB"    "interface-contacts:11:4HHB:6"  "scripts/template-specs.sh" 1
 check "管线autoPerf关闭"      "settings\.autoPerf = false"    "scripts/gen-template-thumbs.sh" 2
-check "引擎精灵AO排除补丁"    "gtaoInternal._overrideVisibility" "src/lib/molecular/engine.ts" 2
+check "引擎精灵AO排除补丁"    "gtaoInternal._overrideVisibility" "src/lib/molecular" 2
 
 # r99：孔道环带 X 光叠加层（depthTest 全关——9PB6 实测旧版可见像素 0.05% 主诉「通道没画」）+ 膜显隐双 UI（用户指令）
-check "环带depthTest关"            "depthTest: false"                "src/lib/molecular/engine.ts" 1
-check "主轴虚线depthTest关"        "gapSize: 0.8, depthTest: false" "src/lib/molecular/engine.ts"    1
-check "收缩环面depthTest关"        "opacity: 0.95, depthTest: false" "src/lib/molecular/engine.ts"   1
+check "环带depthTest关"            "depthTest: false"                "src/lib/molecular" 1
+check "主轴虚线depthTest关"        "gapSize: 0.8, depthTest: false" "src/lib/molecular"    1
+check "收缩环面depthTest关"        "opacity: 0.95, depthTest: false" "src/lib/molecular"   1
 check "工具栏膜显隐钮"             "aria-pressed=\{settings.showMembrane\}" "src/components/studio/Toolbar.tsx" 1
 check "膜钮橙色激活态"             "bg-orange-500/15"               "src/components/studio/Toolbar.tsx" 1
 check "膜钮无结构守卫"             "先加载膜蛋白（如 load 1bl8 KcsA）" "src/components/studio/Toolbar.tsx" 1
@@ -623,7 +623,7 @@ check "膜厚度滑杆"                 "membraneThickness: v\[0\]"     "src/com
 # A：rep 哈希并入 colorRev（sync 侧 3 + buildRep 侧 2）；repsRev 不入哈希（rep 对象自身即粒度）
 check "rep哈希含colorRev"          "entry\.rev, entry\.colorRev, filtersKey" "src/lib/molecular/engine.ts" 5
 # A：symKey 三处改挂 view.buildSeq（滑杆/着色不 bump rev 后克隆防引用已 dispose 几何）
-check "symKey挂buildSeq"           "\\\$\{view\.buildSeq\}\|" "src/lib/molecular/engine.ts" 3
+check "symKey挂buildSeq"           "\\\$\{view\.buildSeq\}\|" "src/lib/molecular" 3
 check "buildRep自增buildSeq"       "view\.buildSeq\+\+"             "src/lib/molecular/engine.ts" 2
 # A：updateRep/addRep/removeRep 三路径 bump repsRev（rep 对象在哈希内天然只失效本 rep）
 check "rep操作bump repsRev"        "repsRev: x\.repsRev \+ 1"      "src/lib/molecular/store.ts" 3
@@ -636,7 +636,7 @@ check "配色备份机制-store"          "colorBackup"                    "src/
 check "配色备份随档透传"            "colorBackup"                    "src/lib/molecular/session.ts" 4
 check "配色备份随链透传"            "colorBackup"                    "src/lib/molecular/share-link.ts" 3
 # B：rayRender 先恢复现场再解码（restore 幂等闭包 + toDataURL 后同步调用）
-check "ray先恢复再解码"            "rayRestored"                    "src/lib/molecular/engine.ts" 2
+check "ray先恢复再解码"            "rayRestored"                    "src/lib/molecular" 2
 # C：seqFocus 节流前移 + 数值元组快路径（VisTuple 接口/字段/比较）
 check "seqFocus元组快路径"         "VisTuple"                       "src/lib/molecular/engine.ts" 3
 # D：hbond 渲染键 selection 分量条件化（hbondSelOnly/hbondScope 在场才并入）
@@ -644,9 +644,9 @@ check "hbond键selection条件化"     "selInHbondKey"                  "src/lib
 # 小修包：ensemble 播放氢键 150ms 节流（参数+调用点）；superpose 后膜键显式作废；
 # applySettings 引用比较；dispose 补 recorderStream 轨道 stop
 check "ensemble氢键节流"           "hbondThrottle"                  "src/lib/molecular/engine.ts" 3
-check "superpose膜作废"            "this\.membraneKey = ''"         "src/lib/molecular/engine.ts" 1
+check "superpose膜作废"            "this\.membraneKey = ''"         "src/lib/molecular" 1
 check "applySettings引用比较"      "settings !== prev"              "src/lib/molecular/engine.ts" 1
-check "dispose轨道stop"            "recorderStream\?\.getTracks\(\)" "src/lib/molecular/engine.ts" 2
+check "dispose轨道stop"            "this\.stream\?\.getTracks\(\)|stream\.getTracks\(\)" "src/lib/molecular/engine-recorder.ts" 2
 # A：MolViewer 自动存档签名并入三版本号（updateRep 不 bump rev 后防存档失聪；
 # 双引号内 \$ 会变成 rg 行尾锚点——模板字面量用 .{0,3} 跨越 ${ 前缀，避开 $ 字面量）
 check "存档签名三版本号"           'x\.rev\}.*x\.repsRev\}.*x\.colorRev' "src/components/molecular/MolViewer.tsx" 1
@@ -660,8 +660,8 @@ check0 "cartoon恒真死条件"        "i0 \+ 1\) < n \?"              "src/lib/
 # ---- r99-main：并入会话独有修复（dynSelKey 动态选择签名 / alter 双bump / 膜落帧失效 / flush sasa / API 类型白名单补齐 / emitted 守卫 / ZAI 定时器清理 / UI 小修批） ----
 check "动态选择依赖签名"          "repDynSelKey"                   "src/lib/molecular/engine.ts" 6
 check "alter双bump"               "rev: x\.rev \+ 1, colorRev: x\.colorRev \+ 1" "src/lib/molecular/commands.ts" 1
-check "flush含sasa重烘"           "colorScheme === 'pocket' \|\| r.colorScheme === 'sasa'" "src/lib/molecular/engine.ts" 1
-check "落帧膜失效"                "this.updateMembrane\(useMolStore.getState\(\)\)" "src/lib/molecular/engine.ts" 2
+check "flush含sasa重烘"           "colorScheme === 'pocket' \|\| r.colorScheme === 'sasa'" "src/lib/molecular" 1
+check "落帧膜失效"                "refreshMembrane\(\)|updateMembrane\(" "src/lib/molecular" 2
 check "agent流emitted守卫"        "let emitted = 0"               "src/app/api/agent/route.ts" 1
 check "agent类型白名单补齐"       "badStr\(body.image\)"        "src/app/api/agent/route.ts" 1
 check "providers类型白名单"       "const badStr"                  "src/app/api/agent/providers/route.ts" 1
@@ -729,13 +729,13 @@ check "坐标直调氢键自失效"       "this\.hbondCache\.delete\(data\.id\)"
 # ---- r101-rev：三区审查修复钉 ----
 # ①hbond in-flight 竞态根治（rev-a P2-1）：reqId 双闸——同设置下坐标突变后重投的新请求与
 # 旧在飞请求同 detKey，靠 hbondLastReq 判过期丢弃旧坐标快照结果
-check "hbond请求纪元在位"        "private hbondLastReq" "src/lib/molecular/engine.ts" 1
-check "hbond结果reqId闸"         "hbondLastReq\.get\(msg\.structureId\) !== msg\.reqId" "src/lib/molecular/engine.ts" 1
+check "hbond请求纪元在位"        "private hbondLastReq" "src/lib/molecular" 1
+check "hbond结果reqId闸"         "hbondLastReq\.get\(msg\.structureId\) !== msg\.reqId" "src/lib/molecular" 1
 # ②坐标突变点同步作废 pending（去重判等会吞掉重投——两处 delete 站点各补一行）
-check "pause作废pending"         "this\.hbondPending\.delete\(sid\)" "src/lib/molecular/engine.ts" 1
-check "rebuild作废pending"       "this\.hbondPending\.delete\(data\.id\)" "src/lib/molecular/engine.ts" 1
+check "pause作废pending"         "onPauseRefreshHBonds|clearHBondPendingFor" "src/lib/molecular" 2
+check "rebuild作废pending"       "clearHBondPendingFor\(data\.id\)" "src/lib/molecular" 1
 # ③rayRender GPU 护栏（rev-a P2-2）：超采样画布宽不得超 maxTextureSize（移动端 context lost）
-check "rayGPU护栏"               "maxTextureSize / ss" "src/lib/molecular/engine.ts" 1
+check "rayGPU护栏"               "maxTextureSize / ss" "src/lib/molecular" 1
 # ④FadeEdge 内容增删重估（rev-b P3-1）：MutationObserver 观察 childList/subtree（RO 盲区）
 check "FadeEdge内容重估"         "new MutationObserver\(update\)" "src/components/studio/FadeEdge.tsx" 1
 # ⑤Ray busy 闸（rev-b P3-2）：渲染中重触发早退 + finally 复位
@@ -804,17 +804,17 @@ check "全局错误兜底"            "Unexpected rendering error" "src/app/glob
 # 环境回落完整旧路径（hiUrl toDataURL → Image 解码 → drawImage → toDataURL）兜底。
 # ①drawImage 直降采样调用锚（必须发生在 restore() 之前——setSize 恢复视口会清空主画布；
 #    参数串完整锚定目标尺寸语义，与兜底路径的 drawImage(src,…) 不混淆）
-check "ray直降采样调用"        "drawImage\(this\.renderer\.domElement, 0, 0, targetW, targetH\)" "src/lib/molecular/engine.ts" 1
+check "ray直降采样调用"        "drawImage\(renderer\.domElement, 0, 0, targetW, targetH\)" "src/lib/molecular" 1
 # ②降采样平滑质量等级（imageSmoothingQuality='high'——与旧路径一致的质量语义，
 #    新快路径 + 兜底路径各一处）
-check "ray降采样high平滑"      "imageSmoothingQuality = 'high'" "src/lib/molecular/engine.ts" 2
+check "ray降采样high平滑"      "imageSmoothingQuality = 'high'" "src/lib/molecular" 2
 # ③兜底路径保留锚（getContext('2d') 不可用时的 Image 解码旧路径——'ssaa-decode' 错误串）
-check "ray旧路径解码兜底"      "ssaa-decode" "src/lib/molecular/engine.ts" 1
+check "ray旧路径解码兜底"      "ssaa-decode" "src/lib/molecular" 1
 # ④离屏小画布单次编码锚（目标尺寸 canvas 的 toDataURL——新路径唯一一次 PNG 编码；
 #    off\. 右侧点锚定不误伤兜底路径的 off2.toDataURL）
-check "ray离屏小画布编码"      "off\.toDataURL\('image/png'\)" "src/lib/molecular/engine.ts" 1
+check "ray离屏小画布编码"      "off\.toDataURL\('image/png'\)" "src/lib/molecular" 1
 # ⑤兜底路径降采样调用锚（Image 解码后 drawImage——旧路径结构完整性双锚之一，与③配套）
-check "ray旧路径降采样保留"    "drawImage\(src, 0, 0, targetW, targetH\)" "src/lib/molecular/engine.ts" 1
+check "ray旧路径降采样保留"    "drawImage\(src, 0, 0, targetW, targetH\)" "src/lib/molecular" 1
 
 # ---- r103-b：devd 内存增长斜率检测（r102 建议①的斜率方案——绝对阈值对「缓慢爬升」不敏感） ----
 # r102 实测假死发生在 RSS 1259MB（远未触 1500MB 绝对线）——只有绝对阈值时缓慢爬升
@@ -1252,7 +1252,7 @@ check "mockd 主循环粒度锚"        "WATCH_TICK_S" "scripts/mockd.py" 3
 # ⑥engine 预览 API 锚（实测 2——previewHighlight 定义+StructureView 注释；删则 hover 无渲染通道）
 check "engine 预览API锚"          "previewHighlight" "src/lib/molecular/engine.ts" 2
 # ⑦engine 预览清理锚（实测 3——clearPreviewMeshes 定义+两公开方法调用；删则预览残影叠加新视角）
-check "engine 预览清理锚"         "clearPreviewMeshes" "src/lib/molecular/engine.ts" 3
+check "engine 预览清理锚"         "clearPreviewMeshes" "src/lib/molecular" 3
 # ⑧store 无副作用求值锚（实测 2——previewExpr 声明+实现；删则预览退回 selectFromExpr 改用户选择）
 check "store 无副作用求值锚"      "previewExpr" "src/lib/molecular/store.ts" 2
 # ⑨skills 预览表达式锚（实测 1——previewExprFromJumpCmd 定义；删则 hover 无选择子可提取）
@@ -1320,11 +1320,11 @@ check "devd重启脚本锚"             'devd\.pid' ".zscripts/restart-devd.sh" 
 # 对称克隆共享材质自动连坐）+ 3D 预览的 ARIA 描述（屏幕阅读器感知预览态——live region
 # 常驻 + 预览开始播报目标节标签与原子数，清屏静默防刷屏）。
 # ①dim 因子常量锚（实测 2——PREVIEW_DIM_FACTOR 定义+引用；删则 dim 失参（回 1.0 全亮））
-check "dim 因子常量锚"             "PREVIEW_DIM_FACTOR" "src/lib/molecular/engine.ts" 2
+check "dim 因子常量锚"             "PREVIEW_DIM_FACTOR" "src/lib/molecular" 2
 # ②dim 开关函数锚（实测 4——setRepDim 定义+三调用（previewHighlight 入口复位/成功施加/clear 复位）；删则聚焦通道断链）
-check "dim 开关函数锚"             "setRepDim" "src/lib/molecular/engine.ts" 4
+check "dim 开关函数锚"             "setRepDim" "src/lib/molecular" 4
 # ③dim save/restore 标记锚（实测 5——dim0/dimT0 存取族；删则透明度不可逆（dim 后不还原））
-check "dim 存取标记锚"             "dim0" "src/lib/molecular/engine.ts" 5
+check "dim 存取标记锚"             "dim0" "src/lib/molecular" 5
 # ④ARIA 状态锚（实测 2——previewAria 状态声明+渲染；删则预览态对屏幕阅读器不可见）
 check "ARIA 状态锚"                "previewAria" "src/components/studio/AgentPanel.tsx" 2
 # ⑤live region 锚（实测 1——aria-live=polite 常驻 status 区（先于内容更新存在才生效）；删则播报失效）
@@ -1935,7 +1935,7 @@ check "生物装配轴投票（Cn≥3 门）"  "bioSymmetryAxis"               "
 check "疏水带中位膜心"             "membraneBeltCenter"            "src/lib/molecular/pore.ts" 1
 check "三级轴检测入口"             "bioSymmetryAxis\(data\)"         "src/lib/molecular/pore.ts" 1
 check "C2 二义性拒绝门"            "Math\.abs\(deg\) > 170"         "src/lib/molecular/pore.ts" 1
-check "膜心第三级回落"             "waist \? waist\.center : \(belt \?\? \(tLo \+ tHi\) / 2\)" "src/lib/molecular/engine.ts" 1
+check "膜心第三级回落"             "waist \? waist\.center : \(belt \?\? \(tLo \+ tHi\) / 2\)" "src/lib/molecular" 1
 check "orient membrane 引擎模式"   "mode: 'pca' | 'membrane'"       "src/lib/molecular/engine.ts" 1
 check "orient membrane 命令分支"  "orient\(undefined, 'membrane'\)" "src/lib/molecular/commands.ts" 2
 check "膜法线回执"                 "视角已对齐膜法线"               "src/lib/molecular/commands.ts" 1

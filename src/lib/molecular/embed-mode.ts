@@ -67,10 +67,14 @@ export const useEmbedStore = create<EmbedState>()((set) => ({
 }))
 
 /** 启动期消费 ?embed=card 参数（单结构直启 / 双结构自动 Diff + 卷帘） */
+let embedBootConsumed = false
+
 export async function consumeEmbedCardOnBoot(): Promise<boolean> {
   if (typeof window === 'undefined') return false
+  if (embedBootConsumed) return false
   const cfg = parseEmbedSearchParams(window.location.search)
   if (cfg.mode !== 'card') return false
+  embedBootConsumed = true
 
   useEmbedStore.getState().setConfig({
     embedMode: 'card',

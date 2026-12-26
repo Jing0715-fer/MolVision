@@ -63,6 +63,7 @@ export function AnnotationOverlay() {
       return () => window.cancelAnimationFrame(clearId)
     }
     let rafId = 0
+    let lastCamKey = ''
     const v = new THREE.Vector3()
 
     const tick = () => {
@@ -71,28 +72,35 @@ export function AnnotationOverlay() {
         const w = eng.canvas.clientWidth
         const h = eng.canvas.clientHeight
         if (w > 0 && h > 0) {
-          const next: ProjectedPin[] = []
-          for (let i = 0; i < annotations.length; i++) {
-            const a = annotations[i]
-            v.set(a.anchorPos[0], a.anchorPos[1], a.anchorPos[2]).project(eng.activeCamera)
-            if (v.z < -1 || v.z > 1) continue
-            const x = (v.x * 0.5 + 0.5) * w
-            const y = (-v.y * 0.5 + 0.5) * h
-            if (x < -20 || x > w + 20 || y < -20 || y > h + 20) continue
-            next.push({
-              id: a.id,
-              num: i + 1,
-              x: Math.round(x * 10) / 10,
-              y: Math.round(y * 10) / 10,
-              title: a.title,
-              anchorLabel: a.anchorLabel,
-              category: a.category,
-              status: a.status,
-              draft: !!a.draft,
-              active: a.id === activePinId,
-            })
+          const cam = eng.activeCamera
+          const m = cam.matrixWorldInverse.elements
+          const p = cam.projectionMatrix.elements
+          const camKey = `${w}x${h}|${m[0].toFixed(4)},${m[5].toFixed(4)},${m[10].toFixed(4)},${m[12].toFixed(3)},${m[13].toFixed(3)},${m[14].toFixed(3)}|${p[0].toFixed(4)},${p[5].toFixed(4)}`
+          if (camKey !== lastCamKey) {
+            lastCamKey = camKey
+            const next: ProjectedPin[] = []
+            for (let i = 0; i < annotations.length; i++) {
+              const a = annotations[i]
+              v.set(a.anchorPos[0], a.anchorPos[1], a.anchorPos[2]).project(cam)
+              if (v.z < -1 || v.z > 1) continue
+              const x = (v.x * 0.5 + 0.5) * w
+              const y = (-v.y * 0.5 + 0.5) * h
+              if (x < -20 || x > w + 20 || y < -20 || y > h + 20) continue
+              next.push({
+                id: a.id,
+                num: i + 1,
+                x: Math.round(x * 10) / 10,
+                y: Math.round(y * 10) / 10,
+                title: a.title,
+                anchorLabel: a.anchorLabel,
+                category: a.category,
+                status: a.status,
+                draft: !!a.draft,
+                active: a.id === activePinId,
+              })
+            }
+            setPins(next)
           }
-          setPins(next)
         }
       }
       rafId = window.requestAnimationFrame(tick)

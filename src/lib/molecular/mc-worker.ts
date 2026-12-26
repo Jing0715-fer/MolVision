@@ -150,6 +150,7 @@ function ensureMcWorker(): McWorkerLike | null {
     const w = new Worker(new URL('./mc-isosurface.worker.ts', import.meta.url))
     w.onmessage = handleWorkerMessage
     w.onerror = () => {
+      try { w.terminate() } catch { /* ignore */ }
       mcWorkerFailed = true
       mcWorker = null
       residentVolumeKey = null

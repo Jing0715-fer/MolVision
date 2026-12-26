@@ -117,13 +117,21 @@ export class EngineCaptureController {
       if (this.composer) {
         const cw = Math.round(w * scale)
         const ch = Math.round(h * scale)
+        const wantSsao = Boolean(settings?.ssao && !this.gtaoFailed)
+        const wantEdge = Boolean(settings?.outline && !this.edgeFailed)
         this.composer.setPixelRatio(1)
         this.composer.setSize(cw, ch)
         this.syncDepthTextureSize(cw, ch)
+        if (this.gtaoPass) {
+          this.gtaoPass.enabled = wantSsao
+          if (wantSsao) this.gtaoPass.blendIntensity = settings?.ssaoIntensity ?? 1.0
+        }
         if (this.edgePass) {
+          this.edgePass.enabled = wantEdge
           const thicknessScale = Math.max(1, Math.min(4, cw / Math.max(1, w * prevRatio)))
           this.syncEdgePass(cw, ch, thicknessScale)
         }
+        this.resetComposerBuffers()
         this.composer.render()
       } else {
         renderer.render(scene, activeCamera)

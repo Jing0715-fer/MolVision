@@ -88,8 +88,8 @@ export function parseActivityCsv(csvText: string): Map<string, { ic50nM: number 
     hasHeader = true
     const i1 = firstCols.findIndex((c) => c.includes('ic50') && !c.includes('pic50'))
     const i2 = firstCols.findIndex((c) => c.includes('pic50') || c.includes('pki'))
-    if (i1 >= 0) ic50Col = i1
-    if (i2 >= 0) pic50Col = i2
+    ic50Col = i1
+    pic50Col = i2
   }
 
   for (let i = hasHeader ? 1 : 0; i < lines.length; i++) {

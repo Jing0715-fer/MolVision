@@ -446,9 +446,11 @@ export async function runAutoQc(
       })
     }
 
-    // Multi-Ligand SAR IFP & Activity Cliff
+    // Multi-Ligand SAR IFP & Activity Cliff（仅复用当前激活受体结构的缓存报告，防止切结构跨索引错配）
     const sarStore = useSarWorkbenchStore.getState()
-    const sarRep = sarStore.report ?? (await sarStore.run())
+    const sarRep = (sarStore.report && sarStore.report.receptorId === activeId)
+      ? sarStore.report
+      : (await sarStore.run())
     if (sarRep && sarRep.ligands.length >= 2) {
       summary.sarLigands = sarRep.ligands.length
       summary.sarPocketResidues = sarRep.residues.length

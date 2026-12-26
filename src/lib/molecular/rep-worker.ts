@@ -255,6 +255,7 @@ function ensureRepWorker(): RepWorkerLike | null {
     const w = new Worker(new URL('./rep-geometry.worker.ts', import.meta.url))
     w.onmessage = handleWorkerMessage
     w.onerror = () => {
+      try { w.terminate() } catch { /* ignore */ }
       repWorkerFailed = true
       repWorker = null
       failAllPendingToFallback()

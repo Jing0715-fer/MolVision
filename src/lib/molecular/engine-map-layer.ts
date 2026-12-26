@@ -103,12 +103,14 @@ export interface MapLayerHostContext {
 export class EngineMapLayerController {
   private mapLayer: MapLayerState | null = null
   private mapRebuildSeq = 0
+  private volumeSeq = 0
 
   constructor(private readonly host: MapLayerHostContext) {}
 
   /** 安装/替换密度图层（grid + 晶胞分数几何 → 世界位置由 PDB 正交化矩阵确定） */
   setDensityMap(def: DensityMapDef) {
     this.disposeMapGeometry()
+    this.volumeSeq++
     const iso = def.iso ?? (def.difference ? 3 : 2)
     const defaultOuterIso = Math.max(0.4, Math.round(Math.min(iso * 0.5, Math.max(0.4, iso - 0.8)) * 20) / 20)
     this.mapLayer = {
@@ -149,6 +151,7 @@ export class EngineMapLayerController {
         atomCount: Math.floor(zone.centers.length / 3),
       }
     }
+    this.volumeSeq++
     this.rebuildMapMesh()
   }
 
@@ -840,7 +843,7 @@ export class EngineMapLayerController {
     const cap = (l.mode === 'mesh' ? 150_000 : 600_000) / isoDefs.length
     const retryCap = cap * (l.mode === 'mesh' ? 8 : 2)
     const forceProgressive = this.host.shouldForceProgressive()
-    const volumeKey = `${l.name}|${nx}x${ny}x${nz}|${carved ? `z:${l.zone?.radius ?? 0}:${l.zone?.atomCount ?? 0}` : 'full'}`
+    const volumeKey = `v${this.volumeSeq}|${l.name}|${nx}x${ny}x${nz}|${carved ? `z:${l.zone?.radius ?? 0}:${l.zone?.atomCount ?? 0}` : 'full'}`
     const isStillCurrent = () => !this.host.isDisposed() && this.mapRebuildSeq === rebuildSeq && this.mapLayer === l
 
     const commitPass = (results: AsyncMcResult[], syncStore: boolean) => {

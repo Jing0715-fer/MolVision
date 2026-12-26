@@ -184,13 +184,14 @@ export class EngineGizmoController {
     if (gx < x0 || gx > x0 + AXIS_GIZMO.size || gy < y0 || gy > y0 + AXIS_GIZMO.size) return null
     const nx = ((gx - x0) / AXIS_GIZMO.size) * 2 - 1
     const ny = -(((gy - y0) / AXIS_GIZMO.size) * 2 - 1)
-    const q = this.host.getActiveCamera().quaternion
+    const invQ = this.host.getActiveCamera().quaternion.clone().invert()
     let best: THREE.Vector3 | null = null
     let bestD = 0.45 * 0.45
     const axes = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)]
     for (const axis of axes) {
       for (const sign of [1, -1] as const) {
-        const v = axis.clone().multiplyScalar(sign).applyQuaternion(q)
+        const scale = sign > 0 ? 0.9 / 1.55 : 0.64 / 1.55
+        const v = axis.clone().multiplyScalar(sign * scale).applyQuaternion(invQ)
         const d = (v.x - nx) ** 2 + (v.y - ny) ** 2
         if (d < bestD) { bestD = d; best = axis.clone().multiplyScalar(sign) }
       }

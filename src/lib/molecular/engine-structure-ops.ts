@@ -100,6 +100,14 @@ export class EngineStructureOpsController {
 
   dispose(): void {
     this.symmetryGroups.clear()
+    for (const child of [...this.host.cellGroup.children]) {
+      this.host.cellGroup.remove(child)
+      const line = child as THREE.LineSegments
+      line.geometry?.dispose()
+      const mat = line.material
+      if (Array.isArray(mat)) mat.forEach(m => m.dispose())
+      else mat?.dispose()
+    }
     this.cellKey = ''
   }
 
