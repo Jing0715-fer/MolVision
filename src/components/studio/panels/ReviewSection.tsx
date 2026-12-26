@@ -3,19 +3,24 @@
 // 3D 异步评审便签面板：创建空间锚定批注 + 状态快照飞入 + 回复串 + .molvision-review.json 导入导出
 import { useEffect, useRef, useState } from 'react'
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Circle,
+  Crosshair,
   Download,
   Eye,
   EyeOff,
+  FileCode2,
   GitCompare,
   Link2,
   MapPin,
   MessageSquarePlus,
   Presentation,
   Send,
+  ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   Upload,
 } from 'lucide-react'
@@ -29,7 +34,13 @@ import { useAutoQcStore, type AutoQcProfile } from '@/lib/molecular/auto-qc'
 import type { OodWarningCode, QcRegimeInput } from '@/lib/molecular/qc-calibration'
 import { buildDeliveryBundle, isEncryptedDeliveryV2, isGzipBytes, packOfflineDeliveryV2, useDeliveryStore } from '@/lib/molecular/delivery-bundle'
 import { useRevisionDiffStore } from '@/lib/molecular/revision-diff'
-import { useRefinementWatchStore } from '@/lib/molecular/refinement-watch'
+import {
+  buildChimeraXRefinementScript,
+  buildCootRefinementScript,
+  useRefinementWatchStore,
+  WATCH_DEFAULT_CARVE_RADIUS_A,
+} from '@/lib/molecular/refinement-watch'
+import { downloadTextFile } from '@/lib/molecular/agent/workflow-export'
 import { copyReviewShareLinkToClipboard } from '@/lib/molecular/share-link'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
@@ -86,6 +97,7 @@ export function ReviewSection() {
   const [exportWatermark, setExportWatermark] = useState('')
   const [pendingEncryptedBuf, setPendingEncryptedBuf] = useState<Uint8Array | null>(null)
   const [unlockPassphrase, setUnlockPassphrase] = useState('')
+  const [watchConfigOpen, setWatchConfigOpen] = useState(false)
   const importRef = useRef<HTMLInputElement>(null)
   const manualCycleRef = useRef<HTMLInputElement>(null)
 
@@ -93,7 +105,12 @@ export function ReviewSection() {
   const watchSupported = useRefinementWatchStore((s) => s.supported)
   const watchDirName = useRefinementWatchStore((s) => s.dirName)
   const watchHistory = useRefinementWatchStore((s) => s.history)
+  const watchRedlines = useRefinementWatchStore((s) => s.redlines)
+  const watchConvergenceCfg = useRefinementWatchStore((s) => s.convergenceConfig)
+  const watchConvergence = useRefinementWatchStore((s) => s.convergence)
   const watchLastError = useRefinementWatchStore((s) => s.lastError)
+  const latestWatchCycle = watchHistory[0] ?? null
+  const latestRegressedQueue = latestWatchCycle?.regressedQueue ?? []
 
   useEffect(() => {
     hydrate()
@@ -548,19 +565,36 @@ export function ReviewSection() {
                 <span
                   className={cn(
                     'h-1.5 w-1.5 rounded-full',
-                    watchStatus === 'watching'
-                      ? 'animate-pulse bg-emerald-500'
-                      : watchStatus === 'paused'
-                        ? 'bg-amber-500'
-                        : watchStatus === 'error'
-                          ? 'bg-rose-500'
-                          : 'bg-slate-400/50',
+                    latestWatchCycle?.delta.hasRedlineAlert
+                      ? 'animate-pulse bg-rose-500'
+                      : watchStatus === 'watching'
+                        ? 'animate-pulse bg-emerald-500'
+                        : watchStatus === 'paused'
+                          ? 'bg-amber-500'
+                          : watchStatus === 'error'
+                            ? 'bg-rose-500'
+                            : watchConvergence.converged
+                              ? 'bg-emerald-500'
+                              : 'bg-slate-400/50',
                   )}
                 />
                 {t({ zh: '精修目录热监听', en: 'Refinement Live Watch' })}
                 {watchDirName && <span className="max-w-[90px] truncate font-mono text-[8.5px] text-foreground/80">{watchDirName}</span>}
               </span>
               <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setWatchConfigOpen((v) => !v)}
+                  title={t({ zh: '配置退化红线与收敛判定阈值', en: 'Configure redline & convergence thresholds' })}
+                  className={cn(
+                    'rounded border p-0.5 transition',
+                    watchConfigOpen
+                      ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'border-border/60 text-muted-foreground hover:bg-muted hover:text-foreground',
+                  )}
+                >
+                  <SlidersHorizontal className="h-2.5 w-2.5" />
+                </button>
                 {watchStatus === 'idle' || watchStatus === 'error' ? (
                   <>
                     {watchSupported && (
@@ -612,6 +646,84 @@ export function ReviewSection() {
             {watchLastError && (
               <div className="text-[9px] text-rose-600 dark:text-rose-400">{watchLastError}</div>
             )}
+
+            {/* v7.7 可配置退化红线与收敛阈值栏 */}
+            {watchConfigOpen && (
+              <div className="grid grid-cols-2 gap-1 rounded border border-border/50 bg-background/75 p-1.5 text-[8.5px]">
+                <label className="flex items-center justify-between gap-1 text-muted-foreground">
+                  <span>ΔClash &gt;</span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    max="50"
+                    value={watchRedlines.maxClashDelta}
+                    onChange={(e) => useRefinementWatchStore.getState().setRedlines({ maxClashDelta: Number(e.target.value) })}
+                    className="w-12 rounded border border-border/60 bg-background px-1 py-0.2 font-mono text-foreground"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-1 text-muted-foreground">
+                  <span>ΔRama &gt;</span>
+                  <input
+                    type="number"
+                    step="1"
+                    min="0"
+                    max="20"
+                    value={watchRedlines.maxRamaOutlierDelta}
+                    onChange={(e) => useRefinementWatchStore.getState().setRedlines({ maxRamaOutlierDelta: Number(e.target.value) })}
+                    className="w-12 rounded border border-border/60 bg-background px-1 py-0.2 font-mono text-foreground"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-1 text-muted-foreground">
+                  <span>ΔQ/RSCC &lt;</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="-0.5"
+                    max="0"
+                    value={watchRedlines.minMapFitDelta}
+                    onChange={(e) => useRefinementWatchStore.getState().setRedlines({ minMapFitDelta: Number(e.target.value) })}
+                    className="w-12 rounded border border-border/60 bg-background px-1 py-0.2 font-mono text-foreground"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-1 text-muted-foreground">
+                  <span>{t({ zh: '收敛 RMSD≤', en: 'Conv ≤' })}</span>
+                  <input
+                    type="number"
+                    step="0.05"
+                    min="0.01"
+                    max="2.0"
+                    value={watchConvergenceCfg.maxCaRmsdA}
+                    onChange={(e) => useRefinementWatchStore.getState().setConvergenceConfig({ maxCaRmsdA: Number(e.target.value) })}
+                    className="w-12 rounded border border-border/60 bg-background px-1 py-0.2 font-mono text-foreground"
+                  />
+                </label>
+              </div>
+            )}
+
+            {/* v7.7 退化红线告警横幅 或 收敛就绪绿标 */}
+            {latestWatchCycle?.delta.hasRedlineAlert && (
+              <div className="flex items-start gap-1.5 rounded border border-rose-500/45 bg-rose-500/12 px-2 py-1 text-[9px] text-rose-700 dark:text-rose-300">
+                <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 animate-pulse" />
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold">{t({ zh: '检测到精修退化红线越界', en: 'Refinement Regression Redline Alert' })}</div>
+                  <div className="font-mono text-[8.5px]">
+                    {latestWatchCycle.delta.redlineBreaches.map((b) => b.label).join(' · ')}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {!latestWatchCycle?.delta.hasRedlineAlert && watchConvergence.converged && (
+              <div className="flex items-center gap-1.5 rounded border border-emerald-500/45 bg-emerald-500/12 px-2 py-1 text-[9px] font-medium text-emerald-700 dark:text-emerald-300">
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold">{t({ zh: 'Refinement Converged · 可准备沉积', en: 'Refinement Converged · Ready for Deposition' })}</div>
+                  <div className="font-mono text-[8.5px] opacity-85">{watchConvergence.reason}</div>
+                </div>
+              </div>
+            )}
+
             {watchHistory.length > 0 && (
               <div className="space-y-1">
                 {watchHistory.slice(0, 4).map((c) => (
@@ -623,7 +735,12 @@ export function ReviewSection() {
                         useRevisionDiffStore.getState().run(c.baseStructureId, c.structureId)
                       }
                     }}
-                    className="flex w-full items-center justify-between gap-1 rounded border border-border/40 bg-background/60 px-1.5 py-0.5 text-left text-[9px] hover:border-emerald-500/40"
+                    className={cn(
+                      'flex w-full items-center justify-between gap-1 rounded border bg-background/60 px-1.5 py-0.5 text-left text-[9px]',
+                      c.delta.hasRedlineAlert
+                        ? 'border-rose-500/50 hover:border-rose-500'
+                        : 'border-border/40 hover:border-emerald-500/40',
+                    )}
                   >
                     <span className="max-w-[115px] truncate font-mono text-foreground">
                       #{c.cycle} {c.fileName}
@@ -637,6 +754,11 @@ export function ReviewSection() {
                           ΔC {c.delta.clashscoreDelta > 0 ? '+' : ''}{c.delta.clashscoreDelta.toFixed(1)}
                         </span>
                       )}
+                      {c.delta.qScoreDelta !== null && (
+                        <span className={c.delta.qScoreDelta >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
+                          ΔQ {c.delta.qScoreDelta > 0 ? '+' : ''}{c.delta.qScoreDelta.toFixed(2)}
+                        </span>
+                      )}
                       {c.delta.fixedHunks > 0 && (
                         <span className="text-emerald-600 dark:text-emerald-400">-{c.delta.fixedHunks}</span>
                       )}
@@ -646,6 +768,106 @@ export function ReviewSection() {
                     </span>
                   </button>
                 ))}
+              </div>
+            )}
+
+            {/* v7.7 Top-5 退化残基飞镜队列 + 12 Å 自动切盒 + Coot (.py) / ChimeraX (.cxc) 一键回跳 */}
+            {latestRegressedQueue.length > 0 && (
+              <div className="space-y-1 rounded border border-rose-500/30 bg-background/70 p-1.5">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[9px] font-semibold text-rose-700 dark:text-rose-300">
+                    {t({ zh: `退化残基飞镜队列 (Top-${latestRegressedQueue.length})`, en: `Regressed Fly-To Queue (Top-${latestRegressedQueue.length})` })}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const py = buildCootRefinementScript(latestRegressedQueue, {
+                          structureName: latestWatchCycle?.fileName,
+                          zoneRadiusA: WATCH_DEFAULT_CARVE_RADIUS_A,
+                        })
+                        downloadTextFile('molvision-coot-fix-queue.py', py, 'text/x-python;charset=utf-8')
+                        setStatusMsg(t({ zh: `已导出 Coot Python 精修队列脚本（${latestRegressedQueue.length} 处残基）`, en: `Exported Coot Python script (${latestRegressedQueue.length} site(s))` }))
+                      }}
+                      title={t({ zh: '导出整队列 Coot Python 定位/精修脚本 (.py)', en: 'Export queue as Coot Python refinement script (.py)' })}
+                      className="flex items-center gap-0.5 rounded border border-amber-500/40 bg-amber-500/10 px-1 py-0.2 font-mono text-[8.5px] font-medium text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
+                    >
+                      <FileCode2 className="h-2.5 w-2.5" />
+                      <span>Coot .py</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cxc = buildChimeraXRefinementScript(latestRegressedQueue, {
+                          structureName: latestWatchCycle?.fileName,
+                          zoneRadiusA: WATCH_DEFAULT_CARVE_RADIUS_A,
+                        })
+                        downloadTextFile('molvision-chimerax-fix-queue.cxc', cxc, 'text/plain;charset=utf-8')
+                        setStatusMsg(t({ zh: `已导出 ChimeraX 跳转队列脚本（${latestRegressedQueue.length} 处残基）`, en: `Exported ChimeraX jump script (${latestRegressedQueue.length} site(s))` }))
+                      }}
+                      title={t({ zh: '导出整队列 ChimeraX 跳转脚本 (.cxc)', en: 'Export queue as ChimeraX jump script (.cxc)' })}
+                      className="flex items-center gap-0.5 rounded border border-indigo-500/40 bg-indigo-500/10 px-1 py-0.2 font-mono text-[8.5px] font-medium text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+                    >
+                      <FileCode2 className="h-2.5 w-2.5" />
+                      <span>.cxc</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="space-y-0.5">
+                  {latestRegressedQueue.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-1 rounded border border-border/50 bg-muted/20 px-1.5 py-0.5 text-[8.5px]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const res = useRefinementWatchStore.getState().flyToRegressedResidue(item)
+                          setStatusMsg(
+                            res.ok
+                              ? t({
+                                  zh: `已飞镜至退化残基 ${item.label}${res.carved ? '（已自动切出 12 Å 局部密度盒）' : ''}`,
+                                  en: `Focused regressed site ${item.label}${res.carved ? ' (auto-carved 12 Å density box)' : ''}`,
+                                })
+                              : (res.error ?? 'Fly-to failed'),
+                          )
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-1 text-left hover:text-rose-600 dark:hover:text-rose-300"
+                        title={t({ zh: '点击飞镜居中并自动切出 12 Å 局部密度盒', en: 'Click to fly-to residue & auto-carve 12 Å density box' })}
+                      >
+                        <Crosshair className="h-2.5 w-2.5 shrink-0 text-rose-500" />
+                        <span className="truncate font-mono font-semibold">{item.label}</span>
+                        <span className="truncate text-muted-foreground">{item.summary}</span>
+                      </button>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const py = buildCootRefinementScript([item], { structureName: item.fileName })
+                            downloadTextFile(`coot-${item.chainId}-${item.resSeq}.py`, py, 'text/x-python;charset=utf-8')
+                            setStatusMsg(t({ zh: `已导出 ${item.label} Coot Python 片段`, en: `Exported Coot snippet for ${item.label}` }))
+                          }}
+                          className="rounded border border-border/60 px-1 py-0.2 font-mono text-[8px] text-muted-foreground hover:text-foreground"
+                          title={t({ zh: '导出单残基 Coot .py 片段', en: 'Export single-site Coot .py snippet' })}
+                        >
+                          py
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const cxc = buildChimeraXRefinementScript([item], { structureName: item.fileName })
+                            downloadTextFile(`chimerax-${item.chainId}-${item.resSeq}.cxc`, cxc, 'text/plain;charset=utf-8')
+                            setStatusMsg(t({ zh: `已导出 ${item.label} ChimeraX .cxc 片段`, en: `Exported ChimeraX snippet for ${item.label}` }))
+                          }}
+                          className="rounded border border-border/60 px-1 py-0.2 font-mono text-[8px] text-muted-foreground hover:text-foreground"
+                          title={t({ zh: '导出单残基 ChimeraX .cxc 片段', en: 'Export single-site ChimeraX .cxc snippet' })}
+                        >
+                          cxc
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>

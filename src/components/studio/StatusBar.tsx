@@ -159,22 +159,40 @@ function RepWorkerBadge() {
   )
 }
 
-/** v7.5-Phase2：本地精修目录热监听脉冲徽章（窄订阅：空闲时零重渲，监听/暂停时显示目录与最新轮次 Delta） */
+/** v7.5–v7.7：本地精修目录热监听、退化红线脉冲告警与收敛就绪徽章（窄订阅：空闲且无历史时零渲染零重渲） */
 function RefinementWatchBadge() {
   const { t } = useI18n()
   const status = useRefinementWatchStore(s => s.status)
   const dirName = useRefinementWatchStore(s => s.dirName)
   const latest = useRefinementWatchStore(s => s.history[0] ?? null)
-  if (status === 'idle') return null
+  const converged = useRefinementWatchStore(s => s.convergence.converged)
+  const convergeReason = useRefinementWatchStore(s => s.convergence.reason)
+  if (status === 'idle' && !latest) return null
   const isWatching = status === 'watching'
   const isError = status === 'error'
-  const deltaTag = latest
-    ? latest.delta.clashscoreDelta !== null
-      ? ` · ΔClash ${latest.delta.clashscoreDelta > 0 ? '+' : ''}${latest.delta.clashscoreDelta.toFixed(1)}`
-      : latest.delta.globalCaRmsd !== null
-        ? ` · RMSD ${latest.delta.globalCaRmsd.toFixed(2)}Å`
+  const hasRedline = Boolean(latest?.delta.hasRedlineAlert)
+  const firstBreach = latest?.delta.redlineBreaches[0]?.label ?? ''
+  const deltaTag = hasRedline
+    ? ` · ⚠ ${firstBreach}`
+    : converged
+      ? ` · ${t({ zh: '✓ 已收敛可沉积', en: '✓ Ready for Deposition' })}`
+      : latest
+        ? latest.delta.clashscoreDelta !== null
+          ? ` · ΔClash ${latest.delta.clashscoreDelta > 0 ? '+' : ''}${latest.delta.clashscoreDelta.toFixed(1)}`
+          : latest.delta.globalCaRmsd !== null
+            ? ` · RMSD ${latest.delta.globalCaRmsd.toFixed(2)}Å`
+            : ''
         : ''
-    : ''
+  const toneText = isError || hasRedline
+    ? 'text-rose-400'
+    : converged || isWatching
+      ? 'text-emerald-400'
+      : 'text-amber-400'
+  const dotTone = isError || hasRedline
+    ? 'bg-rose-500'
+    : converged || isWatching
+      ? 'bg-emerald-400'
+      : 'bg-amber-400'
   return (
     <button
       type="button"
@@ -182,19 +200,36 @@ function RefinementWatchBadge() {
         const st = useRefinementWatchStore.getState()
         if (st.status === 'watching') st.pauseWatch()
         else if (st.status === 'paused') st.resumeWatch()
+        else useMolStore.getState().setUi({ panel: 'analysis', panelOpen: true })
       }}
       title={t({
-        zh: isWatching ? '本地精修目录实时监听中（点击暂停）' : isError ? '精修目录监听出错（可在评审面板重启）' : '精修目录监听已暂停（点击恢复）',
-        en: isWatching ? 'Live refinement folder watch active (click to pause)' : isError ? 'Refinement folder watch error (restart in Review panel)' : 'Refinement folder watch paused (click to resume)',
+        zh: hasRedline
+          ? `精修退化红线告警：${latest?.delta.redlineBreaches.map(b => b.label).join('；')}（点击打开评审面板查看退化残基队列）`
+          : converged
+            ? `精修已收敛（${convergeReason}）· Ready for Deposition`
+            : isWatching
+              ? '本地精修目录实时监听中（点击暂停）'
+              : isError
+                ? '精修目录监听出错（可在评审面板重启）'
+                : '精修目录监听已暂停（点击恢复）',
+        en: hasRedline
+          ? `Refinement redline alert: ${latest?.delta.redlineBreaches.map(b => b.label).join('; ')} (click to inspect regressed queue)`
+          : converged
+            ? `Refinement Converged (${convergeReason}) · Ready for Deposition`
+            : isWatching
+              ? 'Live refinement folder watch active (click to pause)'
+              : isError
+                ? 'Refinement folder watch error (restart in Review panel)'
+                : 'Refinement folder watch paused (click to resume)',
       })}
       className={cn(
         'status-val hidden shrink-0 cursor-pointer items-center gap-1.5 font-medium transition-opacity hover:opacity-80 md:flex',
-        isWatching ? 'text-emerald-400' : isError ? 'text-rose-400' : 'text-amber-400',
+        toneText,
       )}
     >
-      <Dot tone={isWatching ? 'bg-emerald-400' : isError ? 'bg-rose-400' : 'bg-amber-400'} pulse={isWatching} />
-      <span className="max-w-[200px] truncate">
-        {t({ zh: '监听', en: 'Watch' })}: {latest ? latest.fileName : (dirName ?? 'folder')}{deltaTag}
+      <Dot tone={dotTone} pulse={hasRedline || isWatching} />
+      <span className="max-w-[260px] truncate">
+        {t({ zh: '精修', en: 'Watch' })}: {latest ? latest.fileName : (dirName ?? 'folder')}{deltaTag}
       </span>
     </button>
   )
